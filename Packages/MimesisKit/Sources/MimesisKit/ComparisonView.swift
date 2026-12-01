@@ -1091,6 +1091,7 @@ public struct ComparisonView: View {
         }
         clip.motion?.cancel()
         clip.motion = MotionTrack(url: video, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: mirrored, motion: stored.motion)
+        clip.racketHand = stored.racketHand
         say("3D movement loaded into \(index == 0 ? "A" : "B")")
         #endif
     }

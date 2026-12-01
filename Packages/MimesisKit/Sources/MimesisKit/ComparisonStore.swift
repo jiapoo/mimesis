@@ -191,7 +191,8 @@ public final class ComparisonStore {
             // The body found in 3D goes with its video (made on a Mac, where the tracking runs): an
             // iPhone or iPad opening the project shows it without having to find the body itself.
             if let track = clip.motion, let found = track.found, !found.isEmpty {
-                let stored = StoredMotion(start: track.range.lowerBound, end: track.range.upperBound, mirrored: track.mirrored, motion: found)
+                let stored = StoredMotion(start: track.range.lowerBound, end: track.range.upperBound, mirrored: track.mirrored,
+                                          motion: found, racketHand: clip.racketHand)
                 let file = StoredMotion.fileName(for: name)
                 // (Sealed, as the project's edits are: only Mimesis reads the body in 3D.)
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
@@ -491,6 +492,7 @@ extension Clip {
            let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredMotion.fileName(for: file))),
            let data = ProjectSeal.open(sealed), let stored = try? JSONDecoder().decode(StoredMotion.self, from: data) {
             motion = MotionTrack(url: url, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: stored.mirrored, motion: stored.motion)
+            racketHand = stored.racketHand
         }
         await engine.seekToTime(trimStart)
         return true
@@ -504,6 +506,9 @@ struct StoredMotion: Codable {
     var end: Double
     var mirrored: Bool
     var motion: Motion3D
+    /// The hand that holds the racket, where the tool that made the movement knew it (the racket was
+    /// found in that hand): the racket shows there without choosing.
+    var racketHand: BodySide?
 
     static func fileName(for video: String) -> String { video + ".motion.json" }
 }

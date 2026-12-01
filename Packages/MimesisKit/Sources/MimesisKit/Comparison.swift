@@ -1,4 +1,5 @@
 import AreteMedia
+import MotionCore
 import MotionKit
 import Foundation
 import Observation
@@ -20,6 +21,8 @@ public final class Clip {
     var poseTrack: PoseTrack?
     /// The body followed in 3D through the clip's stretch (the 3D layout).
     var motion: MotionTrack?
+    /// The hand that holds the racket, where the movement says (see `StoredMotion.racketHand`).
+    var racketHand: BodySide?
     public var showsSkeleton = false
     /// The video this clip showed before it was edited (turned, cropped, trimmed), to go back to.
     public var beforeEdit: URL?

@@ -72,6 +72,10 @@ struct StagePane: View {
         .onChange(of: stretches) { _, _ in track() }
         // The hand that grips keeps its speed; the other arm is steadied more.
         .onChange(of: grips) { _, _ in steadyForGrips() }
+        // A movement that says which hand holds the racket: that hand grips, with the racket, unchosen.
+        .onChange(of: loaded.map { $0.clip.racketHand }, initial: true) { _, _ in
+            for item in loaded where grips[item.index] == nil { grips[item.index] = item.clip.racketHand }
+        }
         .onChange(of: loaded.map { $0.clip.motion?.state == .ready }) { _, _ in steadyForGrips() }
     }
 
@@ -118,6 +122,7 @@ struct StagePane: View {
                let data = ProjectSeal.open(sealed),
                let stored = try? JSONDecoder().decode(StoredMotion.self, from: data), stored.mirrored == mirrored {
                 clip.motion = MotionTrack(url: url, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: mirrored, motion: stored.motion)
+                clip.racketHand = stored.racketHand
             }
             if let have = clip.motion, have.url == url, have.range == range, have.mirrored == mirrored { continue }
             // (Kept in the project for the same stretch and way round: used as it is.)
