@@ -76,10 +76,10 @@ public struct MimesisCommands: Commands {
                 .disabled(!menu.hasBoth)
             Button("Report (PDF)…") { menu.pending = .report }
                 .disabled(!menu.hasClips)
-            #if os(macOS)
-            // A movement another tool made for a video (`<video's name>.motion.json`): the Mac's sandbox
-            // lets Mimesis read only the files it's given, so it's picked here rather than found beside
-            // the video.
+            #if os(macOS) && DEBUG
+            // Development builds only: a movement another tool made for a video (`<video's name>.motion.json`),
+            // to try a model before the app runs it. The Mac's sandbox lets Mimesis read only the files
+            // it's given, so it's picked here rather than found beside the video.
             Button("Load 3D Movement into A…") { menu.pending = .loadMotion(0) }
                 .disabled(!menu.hasClips)
             Button("Load 3D Movement into B…") { menu.pending = .loadMotion(1) }

@@ -310,6 +310,10 @@ The five steps below build it.
 - ✅ Engine 0.12.0 (2026-12-01): a loaded movement's turns steadied (the head most, the arms hardly);
       a grip (Continental, Eastern, Semi-Western, Western) and a racket in the gripping hand, chosen
       beside each clip's hand button; a movement can say which way the racket pointed in the video
+- ✅ (2026-12-01) A and B side by side or A above B, chosen by the button beside A | B (the videos,
+      and in 3D); 3D "Apart" gives each body its own stage, with its clip in a corner; "Again" makes
+      the bodies in 3D anew (engine 0.12.1); Load 3D Movement only in development builds; a project's
+      edits and its bodies in 3D are sealed (only Mimesis reads them; from main)
 - ⬜ 3D, the real feel of a movement: decide how to use what GVHMR showed: as it is for personal use
       only, or its ideas (which limb is nearer, the spine's twist) with a model whose licence allows
       selling

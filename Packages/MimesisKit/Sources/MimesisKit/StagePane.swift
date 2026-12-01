@@ -3,13 +3,15 @@ import MotionCore
 import MotionKit
 import SwiftUI
 
-/// The 3D layout (on trial): the clips small on the left, to check against, and the two bodies in 3D
-/// on a stage to look round, moving with the same timeline.
+/// The 3D layout (on trial): the two bodies in 3D, moving with the same timeline, and the clips small
+/// to check against. Together: one stage, one body standing in the other, the clips down the left.
+/// Apart: a stage for each, laid out as A and B are (side by side, or A above B), each with its clip
+/// in a corner; looking round one looks round both.
 struct StagePane: View {
     let comparison: Comparison
 
     @State private var camera = StageCamera.threeQuarter
-    /// One body standing in the other (to compare shapes), or the two side by side.
+    /// One body standing in the other (to compare shapes), or each on its own stage.
     @State private var together = true
     /// Both turned to face the front as their stretch starts, so clips filmed from different sides compare.
     @State private var faceSame = true
@@ -28,26 +30,57 @@ struct StagePane: View {
     }
 
     var body: some View {
-        HStack(spacing: 1) {
-            // The videos themselves, small: what the 3D was made from.
-            VStack(spacing: 1) {
-                ForEach(loaded, id: \.index) { item in
-                    VideoPlayerRepresentable(player: item.clip.engine.player)
-                        .id(ObjectIdentifier(item.clip))
-                        .overlay(alignment: .topLeading) { letter(item.index).padding(8) }
-                        .background(Color.black)
+        GeometryReader { space in
+            let items = loaded
+            Group {
+                if items.count > 1 && !together {
+                    let layout = comparison.stacksPanes(wide: space.size.width >= space.size.height)
+                        ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
+                    layout {
+                        ForEach(items, id: \.index) { item in
+                            stage([item])
+                                // Its clip, small, in a corner under the options.
+                                .overlay(alignment: .topTrailing) {
+                                    video(item)
+                                        .frame(width: 200, height: 120)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .padding(.top, 52).padding(.trailing, 10)
+                                }
+                        }
+                    }
+                    .overlay(alignment: .top) { controls.padding(10) }
+                    .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
+                    .overlay { status }
+                } else {
+                    HStack(spacing: 1) {
+                        // The videos themselves, small: what the 3D was made from.
+                        VStack(spacing: 1) { ForEach(items, id: \.index) { video($0) } }
+                            .frame(maxWidth: 260)
+                        stage(items)
+                            .overlay(alignment: .top) { controls.padding(10) }
+                            .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
+                            .overlay { status }
+                    }
                 }
             }
-            .frame(maxWidth: 260)
-            MotionStage(figures: figures, camera: $camera)
-                .background(Color(red: 0.02, green: 0.04, blue: 0.09))
-                .overlay(alignment: .top) { controls.padding(10) }
-                .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
-                .overlay { status }
         }
         .background(Color.black)
         .onAppear(perform: track)
         .onChange(of: stretches) { _, _ in track() }
+    }
+
+    /// Each clip's body found again from its video, not from what was found or loaded before.
+    private func trackAgain() {
+        #if os(macOS)
+        for item in loaded {
+            let clip = item.clip
+            guard let url = clip.url else { continue }
+            clip.motion?.cancel()
+            clip.motion = MotionTrack(url: url, range: clip.trimStart...max(clip.trimStart + 0.01, clip.end),
+                                      fps: Double(clip.engine.fps > 0 ? clip.engine.fps : 30),
+                                      mirrored: clip.engine.mirroredHorizontally, fresh: true)
+        }
+        #endif
     }
 
     // MARK: The figures
@@ -70,7 +103,8 @@ struct StagePane: View {
             // A movement another tool made for this video, kept beside it (`<video's name>.motion.json`,
             // as a project keeps its own): shown in place of looking for the body here.
             if clip.motion == nil,
-               let data = try? Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent(StoredMotion.fileName(for: url.lastPathComponent))),
+               let sealed = try? Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent(StoredMotion.fileName(for: url.lastPathComponent))),
+               let data = ProjectSeal.open(sealed),
                let stored = try? JSONDecoder().decode(StoredMotion.self, from: data), stored.mirrored == mirrored {
                 clip.motion = MotionTrack(url: url, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: mirrored, motion: stored.motion)
             }
@@ -113,12 +147,23 @@ struct StagePane: View {
         return moved
     }
 
-    private var figures: [StageFigure] {
-        let items = loaded
-        return items.map { item in
-            let side = items.count > 1 && !together ? (item.index == 0 ? -0.7 : 0.7) : 0
-            return StageFigure(id: item.index == 0 ? "A" : "B", pose: pose(item.clip), color: Self.colors[item.index],
-                               offset: side, opacity: items.count > 1 && together && item.index == 1 ? 0.6 : 1,
+    /// A stage with these clips' bodies on it.
+    private func stage(_ items: [(index: Int, clip: Clip)]) -> some View {
+        MotionStage(figures: figures(items), camera: $camera)
+            .background(Color(red: 0.02, green: 0.04, blue: 0.09))
+    }
+
+    private func video(_ item: (index: Int, clip: Clip)) -> some View {
+        VideoPlayerRepresentable(player: item.clip.engine.player)
+            .id(ObjectIdentifier(item.clip))
+            .overlay(alignment: .topLeading) { letter(item.index).padding(8) }
+            .background(Color.black)
+    }
+
+    private func figures(_ items: [(index: Int, clip: Clip)]) -> [StageFigure] {
+        items.map { item in
+            StageFigure(id: item.index == 0 ? "A" : "B", pose: pose(item.clip), color: Self.colors[item.index],
+                               offset: 0, opacity: items.count > 1 && item.index == 1 ? 0.6 : 1,
                                shift: travels ? travel(item.clip) : .zero,
                                // The modelled mannequin (with hands and feet), posed from the tracking.
                                character: BodyCharacter.mannequin,
@@ -156,12 +201,12 @@ struct StagePane: View {
             Spacer(minLength: 0)
             if loaded.count > 1 {
                 Button { withAnimation(.easeOut(duration: 0.2)) { together.toggle() } } label: {
-                    Label(named ? (together ? "Together" : "Side by side") : "", systemImage: together ? "person.2.fill" : "person.2")
+                    Label(named ? (together ? "Together" : "Apart") : "", systemImage: together ? "person.2.fill" : "person.2")
                 }
                 .buttonStyle(ChipStyle(active: together))
                 .fixedSize()
-                .help(together ? "One body stands in the other, to compare their shapes. Click to stand them side by side."
-                      : "The bodies stand side by side. Click to stand one in the other.")
+                .help(together ? "One body stands in the other, to compare their shapes. Click to give each its own stage."
+                      : "Each body on its own stage, laid out as A and B are (the button by A | B puts them side by side or A above B). Click to stand one in the other.")
             }
             ForEach(loaded, id: \.index) { item in
                 let grip = grips[item.index]
@@ -198,6 +243,13 @@ struct StagePane: View {
                 .buttonStyle(ChipStyle(active: faceSame))
                 .fixedSize()
                 .help("Turn each body to face the front as its stretch starts, so clips filmed from different sides compare. Off: as the camera saw them.")
+            #if os(macOS)
+            Button(action: trackAgain) { Label(named ? "Again" : "", systemImage: "arrow.clockwise") }
+                .buttonStyle(ChipStyle(active: false))
+                .fixedSize()
+                .disabled(loaded.contains { if case .preparing = $0.clip.motion?.state { true } else { false } })
+                .help("Make the bodies in 3D again from the videos, as from new (about a minute for ten seconds of video). What was there before is replaced when the project is saved.")
+            #endif
         }
     }
 

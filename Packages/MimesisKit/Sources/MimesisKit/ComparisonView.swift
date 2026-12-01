@@ -631,6 +631,21 @@ public struct ComparisonView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Swap A and B: each video keeps its In/Out, sync points, speed and drawings")
+                    if comparison.layout == .both || comparison.layout == .stage {
+                        let stacked = comparison.stacksPanes(wide: panesSize.width >= panesSize.height)
+                        Button {
+                            withAnimation(.easeOut(duration: 0.25)) { comparison.arrangement = stacked ? .sideBySide : .stacked }
+                        } label: {
+                            Image(systemName: stacked ? "rectangle.split.1x2" : "rectangle.split.2x1")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.85))
+                                .frame(width: 34, height: 30)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(stacked ? "A is above B. Click to put them side by side (the videos, and the bodies in 3D apart)."
+                              : "A and B are side by side. Click to put A above B (the videos, and the bodies in 3D apart).")
+                    }
                 }
             }
             .padding(3)
@@ -1032,9 +1047,9 @@ public struct ComparisonView: View {
 
     /// A body in 3D another tool made for clip A or B (`<video's name>.motion.json`), picked in an Open
     /// panel that starts in the video's folder: shown in place of looking for the body here, and kept in
-    /// the project when it's saved.
+    /// the project when it's saved. Development builds only.
     private func loadMotion(into index: Int) {
-        #if os(macOS)
+        #if os(macOS) && DEBUG
         let clip = comparison.clips[index]
         guard let video = clip.url else { return }
         let expected = StoredMotion.fileName(for: video.lastPathComponent)
@@ -1045,7 +1060,8 @@ public struct ComparisonView: View {
         panel.title = "Load 3D Movement into \(index == 0 ? "A" : "B")"
         panel.message = "A movement made for “\(video.lastPathComponent)” by another tool, such as “\(expected)”."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard let data = try? Data(contentsOf: url), let stored = try? JSONDecoder().decode(StoredMotion.self, from: data),
+        guard let sealed = try? Data(contentsOf: url), let data = ProjectSeal.open(sealed),
+              let stored = try? JSONDecoder().decode(StoredMotion.self, from: data),
               !stored.motion.isEmpty else {
             openProblem = "“\(url.lastPathComponent)” isn't a 3D movement Mimesis can read."
             return
@@ -1230,7 +1246,8 @@ public struct ComparisonView: View {
 
     /// Clip A and clip B (or the overlay), touching.
     private func panes(wide: Bool) -> some View {
-        let layout = wide ? AnyLayout(HStackLayout(spacing: 1)) : AnyLayout(VStackLayout(spacing: 1))
+        // Side by side or one above the other: as chosen, or by the window's shape.
+        let layout = comparison.stacksPanes(wide: wide) ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
         return layout {
             if comparison.layout == .stage {
                 StagePane(comparison: comparison)

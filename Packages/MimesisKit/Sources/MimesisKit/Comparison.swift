@@ -228,6 +228,14 @@ public final class Comparison {
             }
         }
     }
+    /// How A and B are laid out when both show (the videos, and the bodies in 3D apart): side by side,
+    /// one above the other, or (nil, until chosen) by the window's shape.
+    public enum Arrangement: String, Sendable { case sideBySide, stacked }
+    public var arrangement: Arrangement?
+
+    /// Whether A is above B, in a space this wide.
+    func stacksPanes(wide: Bool) -> Bool { arrangement.map { $0 == .stacked } ?? !wide }
+
     /// Which pane the keys and the shared controls act on while not linked.
     public var focus = 0
 

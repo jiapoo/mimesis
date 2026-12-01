@@ -193,7 +193,9 @@ public final class ComparisonStore {
             if let track = clip.motion, let found = track.found, !found.isEmpty {
                 let stored = StoredMotion(start: track.range.lowerBound, end: track.range.upperBound, mirrored: track.mirrored, motion: found)
                 let file = StoredMotion.fileName(for: name)
-                if let data = try? JSONEncoder().encode(stored), (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
+                // (Sealed, as the project's edits are: only Mimesis reads the body in 3D.)
+                if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
+                   (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
                 }
             } else if files.fileExists(atPath: target.appendingPathComponent(StoredMotion.fileName(for: name)).path) {
@@ -486,8 +488,8 @@ extension Clip {
         }
         // The body found in 3D for this video, kept in the project.
         if let videos, let file = state.file,
-           let data = try? Data(contentsOf: videos.appendingPathComponent(StoredMotion.fileName(for: file))),
-           let stored = try? JSONDecoder().decode(StoredMotion.self, from: data) {
+           let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredMotion.fileName(for: file))),
+           let data = ProjectSeal.open(sealed), let stored = try? JSONDecoder().decode(StoredMotion.self, from: data) {
             motion = MotionTrack(url: url, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: stored.mirrored, motion: stored.motion)
         }
         await engine.seekToTime(trimStart)
