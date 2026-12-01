@@ -41,6 +41,12 @@ struct ProjectTests {
         #expect(store.currentName == "Compare")
         #expect(files.fileExists(atPath: file.appendingPathComponent("project.json").path))
         #expect(files.fileExists(atPath: file.appendingPathComponent("mine.mp4").path))
+        // The edits are sealed: nothing readable in the file, and Mimesis reads it back.
+        let sealed = try Data(contentsOf: file.appendingPathComponent("project.json"))
+        #expect(!String(decoding: sealed, as: UTF8.self).contains("Second"))
+        #expect(ProjectSeal.open(sealed).map { String(decoding: $0, as: UTF8.self).contains("Second") } == true)
+        // A project saved before sealing (plain JSON) still opens.
+        #expect(ProjectSeal.open(Data("{}".utf8)) == Data("{}".utf8))
 
         // Edit, and save over it: still one project, one recent.
         comparison.clips[0].syncs = [2.5]

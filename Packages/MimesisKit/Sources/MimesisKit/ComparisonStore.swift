@@ -142,7 +142,8 @@ public final class ComparisonStore {
             let files = FileManager.default
             try files.createDirectory(at: url, withIntermediateDirectories: true)
             let kept = keepVideos(of: comparison, state: state, in: url)
-            let data = try JSONEncoder().encode(kept)
+            // (Sealed: only Mimesis reads a project's edits.)
+            let data = try ProjectSeal.seal(JSONEncoder().encode(kept))
             try data.write(to: url.appendingPathComponent("project.json"), options: .atomic)
             currentURL = url
             note(url)
@@ -218,7 +219,7 @@ public final class ComparisonStore {
     @discardableResult
     public func open(_ url: URL, into comparison: Comparison) async -> Bool {
         let accessing = url.startAccessingSecurityScopedResource()
-        guard let data = try? Data(contentsOf: url.appendingPathComponent("project.json")),
+        guard let sealed = try? Data(contentsOf: url.appendingPathComponent("project.json")), let data = ProjectSeal.open(sealed),
               let state = try? JSONDecoder().decode(ComparisonState.self, from: data) else {
             if accessing { url.stopAccessingSecurityScopedResource() }
             problem = String(localized: "“\(url.lastPathComponent)” isn't a Mimesis project, or can't be read.")
@@ -362,7 +363,7 @@ public final class ComparisonStore {
                 } else {
                     try files.createDirectory(at: target, withIntermediateDirectories: true)
                 }
-                try JSONEncoder().encode(item.state).write(to: target.appendingPathComponent("project.json"))
+                try ProjectSeal.seal(JSONEncoder().encode(item.state)).write(to: target.appendingPathComponent("project.json"))
                 note(target)
             } catch {}
         }
