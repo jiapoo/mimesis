@@ -300,6 +300,13 @@ The five steps below build it.
       part is turned, and the mannequin is posed from that; a movement another tool made for a video
       (`<video's name>.motion.json` beside it) is shown in place of tracking. Seen with GVHMR's forehand,
       for the user's own use: GVHMR's licence keeps it out of a product
+- ✅ Tried NVIDIA's GEM-X (2026-12-01), a body-mesh model whose licence allows selling (weights: NVIDIA
+      Open Model License; its SOMA body: Apache 2.0): on the forehand as good as GVHMR, knees bent and
+      shoulders turned; runs on a Mac, 2 min 43 s for 6 s on the graphics chip (`Tools/gemx_mac` in the
+      engine's repo). Before it ships: read the whole licence and DINOv3's
+- ✅ File › Load 3D Movement into A… / B… (2026-12-01): a movement another tool made for a clip's video,
+      picked in an Open panel (the Mac's sandbox doesn't let Mimesis read one kept beside the video by
+      itself); a movement that covers the clip's stretch isn't looked for again
 - ⬜ 3D, the real feel of a movement: decide how to use what GVHMR showed: as it is for personal use
       only, or its ideas (which limb is nearer, the spine's twist) with a model whose licence allows
       selling

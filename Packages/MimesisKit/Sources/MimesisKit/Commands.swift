@@ -16,6 +16,8 @@ public final class MenuRequests {
     public enum Request: Equatable {
         case new, open, openRecent(RecentProject.ID), save, saveAs, export, edit, swap, undo, redo
         case close, recentProjects, showInFinder, library, liveReplay, report, maskTest, saveThenQuit
+        /// A body in 3D made by another tool, for clip A (0) or B (1).
+        case loadMotion(Int)
     }
 
     public var pending: Request?
@@ -69,6 +71,15 @@ public struct MimesisCommands: Commands {
                 .disabled(!menu.hasBoth)
             Button("Report (PDF)…") { menu.pending = .report }
                 .disabled(!menu.hasClips)
+            #if os(macOS)
+            // A movement another tool made for a video (`<video's name>.motion.json`): the Mac's sandbox
+            // lets Mimesis read only the files it's given, so it's picked here rather than found beside
+            // the video.
+            Button("Load 3D Movement into A…") { menu.pending = .loadMotion(0) }
+                .disabled(!menu.hasClips)
+            Button("Load 3D Movement into B…") { menu.pending = .loadMotion(1) }
+                .disabled(!menu.hasBoth)
+            #endif
             Divider()
             Button("Library…") { menu.pending = .library }
                 .keyboardShortcut("l", modifiers: .command)

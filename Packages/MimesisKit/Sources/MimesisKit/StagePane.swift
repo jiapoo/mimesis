@@ -76,6 +76,11 @@ struct StagePane: View {
             // (Kept in the project for the same stretch and way round: used as it is.)
             if let have = clip.motion, have.found != nil, abs(have.range.lowerBound - range.lowerBound) < 0.02,
                abs(have.range.upperBound - range.upperBound) < 0.02, have.mirrored == mirrored { continue }
+            // (Covering the whole stretch, the way round it's shown, such as one loaded from another
+            // tool: kept, not looked for again.)
+            if let have = clip.motion, have.url == url, have.mirrored == mirrored, let found = have.found,
+               let first = found.times.first, let last = found.times.last,
+               first <= range.lowerBound + 0.05, last >= range.upperBound - 0.05 { continue }
             clip.motion?.cancel()
             clip.motion = MotionTrack(url: url, range: range, fps: Double(clip.engine.fps > 0 ? clip.engine.fps : 30), mirrored: mirrored)
         }

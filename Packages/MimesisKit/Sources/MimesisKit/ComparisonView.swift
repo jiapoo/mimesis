@@ -1,4 +1,5 @@
 import AreteMedia
+import MotionKit
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -848,6 +849,7 @@ public struct ComparisonView: View {
         case .liveReplay: court = true
         case .report: if anyLoaded { reporting = true }
         case .maskTest: maskTest = true
+        case .loadMotion(let index): loadMotion(into: index)
         case .saveThenQuit:
             #if os(macOS)
             saveProject(then: {
@@ -1006,6 +1008,37 @@ public struct ComparisonView: View {
         #else
         pickingProject = true
         importing = 0
+        #endif
+    }
+
+    /// A body in 3D another tool made for clip A or B (`<video's name>.motion.json`), picked in an Open
+    /// panel that starts in the video's folder: shown in place of looking for the body here, and kept in
+    /// the project when it's saved.
+    private func loadMotion(into index: Int) {
+        #if os(macOS)
+        let clip = comparison.clips[index]
+        guard let video = clip.url else { return }
+        let expected = StoredMotion.fileName(for: video.lastPathComponent)
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.canChooseDirectories = false
+        panel.directoryURL = video.deletingLastPathComponent()
+        panel.title = "Load 3D Movement into \(index == 0 ? "A" : "B")"
+        panel.message = "A movement made for “\(video.lastPathComponent)” by another tool, such as “\(expected)”."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let data = try? Data(contentsOf: url), let stored = try? JSONDecoder().decode(StoredMotion.self, from: data),
+              !stored.motion.isEmpty else {
+            openProblem = "“\(url.lastPathComponent)” isn't a 3D movement Mimesis can read."
+            return
+        }
+        let mirrored = clip.engine.mirroredHorizontally
+        guard stored.mirrored == mirrored else {
+            openProblem = "“\(url.lastPathComponent)” was made for the video the other way round. Turn the clip back (Edit Clip) and load it again."
+            return
+        }
+        clip.motion?.cancel()
+        clip.motion = MotionTrack(url: video, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: mirrored, motion: stored.motion)
+        say("3D movement loaded into \(index == 0 ? "A" : "B")")
         #endif
     }
 
