@@ -67,6 +67,14 @@ struct StagePane: View {
         .background(Color.black)
         .onAppear(perform: track)
         .onChange(of: stretches) { _, _ in track() }
+        // The hand that grips keeps its speed; the other arm is steadied more.
+        .onChange(of: grips) { _, _ in steadyForGrips() }
+        .onChange(of: loaded.map { $0.clip.motion?.state == .ready }) { _, _ in steadyForGrips() }
+    }
+
+    /// Each clip's body steadied for the hand chosen to grip (nil: the busier hand).
+    private func steadyForGrips() {
+        for item in loaded { item.clip.motion?.steady(gripping: grips[item.index]) }
     }
 
     /// Each clip's body found again from its video, not from what was found or loaded before.

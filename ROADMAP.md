@@ -314,6 +314,11 @@ The five steps below build it.
       and in 3D); 3D "Apart" gives each body its own stage, with its clip in a corner; "Again" makes
       the bodies in 3D anew (engine 0.12.1); Load 3D Movement only in development builds; a project's
       edits and its bodies in 3D are sealed (only Mimesis reads them; from main)
+- ✅ Steadier head and free arm (2026-12-01, engine 0.12.2): the head steadied in space far more (a
+      player's head stays still through a stroke), the arm that doesn't grip more than the one that
+      does (the hand chosen to grip, else the busier one). On GEM-X's forehand: the head wobbles a
+      seventh as much, the free hand half. Doubling GEM-X's frames (two runs half a frame apart) was
+      tried and hardly helped (`Tools/gemx_mac/interleave.py` in the engine's repo)
 - ⬜ 3D, the real feel of a movement: decide how to use what GVHMR showed: as it is for personal use
       only, or its ideas (which limb is nearer, the spine's twist) with a model whose licence allows
       selling
