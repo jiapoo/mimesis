@@ -10,7 +10,7 @@ let package = Package(
     ],
     dependencies: [
         // Shared with Arete and Imago; the same version as project.yml pins.
-        .package(url: "https://github.com/jiapoo/apple-media", exact: "1.16.0"),
+        .package(url: "https://github.com/jiapoo/apple-media", exact: "1.18.0"),
         // The 3D engine, on trial (branch 3d).
         .package(url: "https://github.com/jiapoo/apple-motion", exact: "0.12.0"),
     ],

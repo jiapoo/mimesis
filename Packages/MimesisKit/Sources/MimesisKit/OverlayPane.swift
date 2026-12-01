@@ -9,6 +9,8 @@ struct OverlayPane: View {
     let comparison: Comparison
     /// "A over B" (click to swap) is in the frame's row: where there's no top bar to hold it (an iPhone).
     var showsBadge = false
+    /// "Mimesis" on the picture (the free version).
+    var showsMark = false
 
     @State private var offsetBase: CGSize?
     @State private var scaleBase: CGFloat?
@@ -18,6 +20,7 @@ struct OverlayPane: View {
     @State private var showingMore = false
     /// Only the picture: the snapshot's box is up, or it's being taken.
     @Environment(\.cleanPicture) private var clean
+    @Environment(\.stills) private var stills
 
     private var ui: OverlayUI { comparison.overlayUI }
     private var picking: Bool { ui.picking }
@@ -152,6 +155,10 @@ struct OverlayPane: View {
         }
         .background(Color.black)
         .clipped()
+        // The free version's mark, on the picture underneath (the two are one picture here).
+        .overlay {
+            if showsMark && stills == nil { MimesisMark(videoSize: base.engine.videoSize) }
+        }
         .overlay(alignment: .top) {
             // Everything the overlay needs, in one row over the picture (the bar underneath is the same
             // in every layout): what touches do, the size or zoom, how see-through the top clip is and
@@ -180,7 +187,7 @@ struct OverlayPane: View {
             }
         }
         .confirmationDialog(
-            "This segment has \(comparison.overlayDrawings) drawing\(comparison.overlayDrawings == 1 ? "" : "s") made in the overlay",
+            "This segment has \(comparison.overlayDrawings) drawings made in the overlay",
             isPresented: Binding(get: { ui.askingToUnlock }, set: { if !$0 { ui.askingToUnlock = false } }),
             titleVisibility: .visible
         ) {
@@ -326,7 +333,7 @@ struct OverlayPane: View {
                             .help("Show everyone found in \(topLetter), not only the person picked")
                     }
                 }
-                RoundButton(symbol: "arrow.clockwise") { top.makeCutout(fresh: true) }
+                RoundButton(symbol: "arrow.clockwise") { if ProStore.shared.allows(.cutout) { top.makeCutout(fresh: true) } }
                     .help("Cut out again, e.g. after changing \(topLetter)'s trim")
             }
             .padding(4)
@@ -351,7 +358,7 @@ struct OverlayPane: View {
 
     private var hint: String? {
         if let problem = ui.problem { return problem }
-        if picking { return "Tap the person in \(topLetter)" }
+        if picking { return String(localized: "Tap the person in \(topLetter)") }
         return nil
     }
 
@@ -372,13 +379,13 @@ struct OverlayPane: View {
         var point = CGPoint(x: (local.x - shown.minX) / shown.width, y: (local.y - shown.minY) / shown.height)
         if top.engine.mirroredHorizontally { point.x = 1 - point.x }
         guard (0...1).contains(point.x), (0...1).contains(point.y) else {
-            ui.problem = "Tap on the person in \(topLetter)."
+            ui.problem = String(localized: "Tap on the person in \(topLetter).")
             return
         }
         if cutout.pick(at: top.engine.currentTime, point: point) {
             ui.picking = false
         } else {
-            ui.problem = "Nobody there: tap on the person in \(topLetter)."
+            ui.problem = String(localized: "Nobody there: tap on the person in \(topLetter).")
         }
     }
 

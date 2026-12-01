@@ -93,7 +93,7 @@ public struct ComparisonView: View {
                 HStack(spacing: 0) {
                 if showsSidebar && !phone {
                     SegmentSidebar(comparison: comparison, onClose: { withAnimation(.easeOut(duration: 0.2)) { showsSidebar = false } },
-                                   onAddTake: { side in takeSide = side; importing = side })
+                                   onAddTake: { side in if ProStore.shared.allows(.takes) { takeSide = side; importing = side } })
                         .frame(width: sidebarWidth)
                         // Drag its right edge to make it wider or narrower.
                         .overlay(alignment: .trailing) { SidebarEdge(width: $sidebarWidth) }
@@ -200,7 +200,7 @@ public struct ComparisonView: View {
                 .overlay(alignment: .leading) {
                     if showsSidebar && phone {
                         SegmentSidebar(comparison: comparison, onClose: { withAnimation(.easeOut(duration: 0.2)) { showsSidebar = false } },
-                                   onAddTake: { side in takeSide = side; importing = side })
+                                   onAddTake: { side in if ProStore.shared.allows(.takes) { takeSide = side; importing = side } })
                             .frame(width: 300)
                             .shadow(color: .black.opacity(0.5), radius: 12)
                             .transition(.move(edge: .leading))
@@ -343,6 +343,17 @@ public struct ComparisonView: View {
         }
         #endif
         .task {
+            #if DEBUG
+            // Debug only: `-Project <path>` opens that project at launch (App Store screenshots).
+            if let path = UserDefaults.standard.string(forKey: "Project") {
+                await store.open(URL(fileURLWithPath: path), into: comparison)
+                markSaved()
+                if let sync = LibrarySync() { library.startSync(sync) }
+                // `-DemoTour YES`: walk through the app by itself, for the App Review screen recording.
+                if UserDefaults.standard.bool(forKey: "DemoTour") { await demoTour() }
+                return
+            }
+            #endif
             if preload.contains(where: { $0 != nil }) {
                 for (index, url) in preload.prefix(2).enumerated() {
                     if let url { await comparison.clips[index].open(url) }
@@ -446,6 +457,8 @@ public struct ComparisonView: View {
         #else
         .sheet(item: $editing) { target in editor(target).frame(minWidth: 860, minHeight: 620) }
         #endif
+        // The Pro sheet: a Pro feature tapped in the free version, or Mimesis Pro from the menu.
+        .modifier(ProSheets())
         .sheet(isPresented: $reporting) {
             ReportView(comparison: comparison, title: store.currentName ?? defaultName)
         }
@@ -494,10 +507,10 @@ public struct ComparisonView: View {
                     if let movie = try await item.loadTransferable(type: PickedMovie.self) {
                         open(movie.url, in: index)
                     } else {
-                        openProblem = "Photos didn't hand over the video. If it's in iCloud, wait for it to download and try again."
+                        openProblem = String(localized: "Photos didn't hand over the video. If it's in iCloud, wait for it to download and try again.")
                     }
                 } catch {
-                    openProblem = "Couldn't get the video from Photos: \(error.localizedDescription)"
+                    openProblem = String(localized: "Couldn't get the video from Photos: \(error.localizedDescription)")
                 }
             }
         }
@@ -667,6 +680,12 @@ public struct ComparisonView: View {
                     Label("Open recent", systemImage: "clock.arrow.circlepath")
                 }
                 Button("Recent projects…", systemImage: "list.bullet.rectangle") { browsing = true }
+                Divider()
+                // Mimesis Pro, and Restore Purchases (App Review looks for it).
+                Button(ProStore.shared.isPro ? "Mimesis Pro ✓" : "Mimesis Pro…", systemImage: "star") { ProStore.shared.showingPro = true }
+                Button("Restore Purchases", systemImage: "arrow.clockwise") {
+                    Task { await ProStore.shared.restore(); ProStore.shared.showingPro = true }
+                }
                 #if os(macOS)
                 if let url = store.currentURL {
                     Button("Show “\(store.currentName ?? "")” in Finder", systemImage: "magnifyingglass") {
@@ -690,7 +709,7 @@ public struct ComparisonView: View {
                 Button("Export video…", systemImage: "film") { exporting = true }
                     .disabled(!comparison.canLink)
                     .shortcut("e", [.command])
-                Button("Report (PDF)…", systemImage: "doc.richtext") { reporting = true }
+                Button("Report (PDF)…", systemImage: "doc.richtext") { if ProStore.shared.allows(.report) { reporting = true } }
                     .disabled(!anyLoaded)
                 #if DEBUG
                 Divider()
@@ -847,7 +866,7 @@ public struct ComparisonView: View {
             #endif
         case .library: showingLibrary = true
         case .liveReplay: court = true
-        case .report: if anyLoaded { reporting = true }
+        case .report: if anyLoaded, ProStore.shared.allows(.report) { reporting = true }
         case .maskTest: maskTest = true
         case .loadMotion(let index): loadMotion(into: index)
         case .saveThenQuit:
@@ -912,7 +931,7 @@ public struct ComparisonView: View {
 
     private func saved() {
         markSaved()
-        say("Saved “\(store.currentName ?? "")”")
+        say(String(localized: "Saved “\(store.currentName ?? "")”"))
     }
 
     /// New, or Close: both clips closed, no project. With something not saved, asks first.
@@ -1002,7 +1021,7 @@ public struct ComparisonView: View {
         panel.allowedContentTypes = [.mimesisProject]
         panel.canChooseDirectories = false
         panel.treatsFilePackagesAsDirectories = false
-        panel.title = "Open Project"
+        panel.title = String(localized: "Open Project")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await store.open(url, into: comparison) }
         #else
@@ -1152,6 +1171,8 @@ public struct ComparisonView: View {
             // B: the skeleton, on the selected clip (both while linked).
             key("b") {
                 let clips = comparison.linked ? comparison.clips.filter(\.isLoaded) : [comparison.focused].compactMap { $0 }
+                // (Turning it off is always allowed; on is Pro.)
+                guard clips.contains(where: \.showsSkeleton) || ProStore.shared.allows(.skeleton) else { return }
                 clips.forEach { $0.toggleSkeleton() }
             }
             // ⌥L: loop, or stop at the end.
@@ -1189,6 +1210,13 @@ public struct ComparisonView: View {
                 key(.leftArrow) { comparison.step(-1) }
                 key(.rightArrow) { comparison.step(1) }
                 key(.home) { comparison.pause(); Task { await comparison.seek(to: comparison.range.lowerBound) } }
+                // The speed of both together (a single clip's are in `MovistKeys`).
+                key("x") { comparison.nudgeLinkedSpeed(-0.1) }
+                key("c") { comparison.nudgeLinkedSpeed(0.1) }
+                key("z") { comparison.linkedSpeed = 1 }
+                key("`", [.option]) { comparison.linkedSpeed = 0.5 }
+                key("1", [.option]) { comparison.linkedSpeed = 1 }
+                key("2", [.option]) { comparison.linkedSpeed = 2 }
             }
             .hidden()
             .disabled(comparison.typing)
@@ -1208,7 +1236,7 @@ public struct ComparisonView: View {
                 StagePane(comparison: comparison)
             }
             if comparison.layout == .overlay {
-                OverlayPane(comparison: comparison, showsBadge: phone)
+                OverlayPane(comparison: comparison, showsBadge: phone, showsMark: !ProStore.shared.isPro)
                     .dropDestination(for: URL.self) { urls, _ in
                         let videos = urls.filter { isVideo($0) || isProject($0) }
                         guard !videos.isEmpty else { return false }
@@ -1240,7 +1268,9 @@ public struct ComparisonView: View {
                     onRevert: { revert(index) },
                     onDraw: {
                         comparison.drawing = comparison.drawing == .clip(index) ? nil : .clip(index)
-                    })
+                    },
+                    // The free version's mark: on one clip, the right one (the lower one, stacked).
+                    showsMark: !ProStore.shared.isPro && index == paneIndices.last(where: { comparison.clips[$0].isLoaded }))
                 // A pane belongs to its video: after A and B are swapped it's made again, so its player
                 // view shows the right video (kept, it stayed on the old one and went black).
                 .id(ObjectIdentifier(comparison.clips[index]))
@@ -1268,6 +1298,54 @@ public struct ComparisonView: View {
             comparison.focus = 0
         }
     }
+
+    #if DEBUG
+    /// Debug only: the App Review recording's steps, one after another (`-DemoTour YES` with `-Project`).
+    private func demoTour() async {
+        #if os(macOS)
+        // The window's number, for `screencapture -l` to record just this window.
+        if let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) {
+            FileHandle.standardError.write(Data("WINDOW \(window.windowNumber)\n".utf8))
+        }
+        #endif
+        func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        await wait(4)  // (the recording starts)
+        // Both clips linked, playing together in slow motion, twice through.
+        comparison.layout = .both
+        comparison.linked = true
+        comparison.linkedSpeed = 0.5
+        await comparison.seek(to: comparison.range.lowerBound)
+        comparison.togglePlay()
+        await wait(9)
+        comparison.pause()
+        // The trophy position: the angles and notes.
+        await comparison.seek(to: comparison.range.lowerBound + 0.9)
+        await wait(4)
+        // One over the other.
+        withAnimation(.easeOut(duration: 0.2)) { comparison.layout = .overlay }
+        await wait(4)
+        withAnimation(.easeOut(duration: 0.2)) { comparison.layout = .both }
+        await wait(1.5)
+        // Drawing.
+        comparison.toggleDrawingBoth()
+        await wait(4)
+        comparison.toggleDrawingBoth()
+        await wait(1)
+        // A snapshot: the box, then taking it.
+        frameSnapshot()
+        await wait(3)
+        takeSnapshot()
+        await wait(3)
+        // A Pro feature in the free version: the Pro sheet, with Restore Purchases.
+        ProStore.shared.paywall = .skeleton
+        await wait(6)
+        ProStore.shared.paywall = nil
+        await wait(2)
+        #if os(macOS)
+        FileHandle.standardError.write(Data("TOUR DONE\n".utf8))
+        #endif
+    }
+    #endif
 
     // MARK: Snapshot
 
@@ -1304,8 +1382,8 @@ public struct ComparisonView: View {
             let image = SnapshotCapture.take(picture, size: size, box: box, scale: displayScale)
             comparison.addSnapshot(image: image)
             withAnimation(.easeOut(duration: 0.15)) { snapBox = nil }
-            say(image == nil ? "Snapshot kept, without its picture: it couldn't be made"
-                : "Snapshot kept: it's in the sidebar, and in the report")
+            say(image == nil ? String(localized: "Snapshot kept, without its picture: it couldn't be made")
+                : String(localized: "Snapshot kept: it's in the sidebar, and in the report"))
         }
     }
 
@@ -1320,19 +1398,19 @@ extension Comparison.Layout {
         case .both: "A | B"
         case .left: "A"
         case .right: "B"
-        case .overlay: "Overlay"
-        case .stage: "3D"
+        case .overlay: String(localized: "Overlay")
+        case .stage: String(localized: "3D")
         }
     }
 
     /// What it shows, for its button's tooltip.
     var explanation: String {
         switch self {
-        case .both: "Both clips, side by side (⌘1)"
-        case .left: "Clip A only, the whole window (⌘2)"
-        case .right: "Clip B only, the whole window (⌘3)"
-        case .overlay: "One clip over the other, see-through (needs both clips) (⌘4)"
-        case .stage: "The bodies in 3D, to look at from any side (on trial) (⌘5)"
+        case .both: String(localized: "Both clips, side by side (⌘1)")
+        case .left: String(localized: "Clip A only, the whole window (⌘2)")
+        case .right: String(localized: "Clip B only, the whole window (⌘3)")
+        case .overlay: String(localized: "One clip over the other, see-through (needs both clips) (⌘4)")
+        case .stage: String(localized: "The bodies in 3D, to look at from any side (on trial) (⌘5)")
         }
     }
 
@@ -1468,8 +1546,8 @@ struct SavedComparisonsView: View {
     }
 
     #if os(macOS)
-    private let deleteLabel = "Move to Trash"
-    private let deleteMessage = "The project file, with its copies of the videos, goes to the Trash. The original videos aren't touched."
+    private let deleteLabel = String(localized: "Move to Trash")
+    private let deleteMessage = String(localized: "The project file, with its copies of the videos, goes to the Trash. The original videos aren't touched.")
 
     private func reveal(_ item: RecentProject) {
         guard let url = store.location(of: item) else { return }
@@ -1477,7 +1555,7 @@ struct SavedComparisonsView: View {
     }
     #else
     private let deleteLabel = "Delete"
-    private let deleteMessage = "The project file, with its copies of the videos, is deleted. The original videos aren't touched."
+    private let deleteMessage = String(localized: "The project file, with its copies of the videos, is deleted. The original videos aren't touched.")
     #endif
 }
 

@@ -182,11 +182,11 @@ public final class Comparison {
         public var id: Self { self }
         public var title: String {
             switch self {
-            case .both: "Both"
-            case .left: "Left"
-            case .right: "Right"
-            case .overlay: "Overlay"
-            case .stage: "3D"
+            case .both: String(localized: "Both")
+            case .left: String(localized: "Left")
+            case .right: String(localized: "Right")
+            case .overlay: String(localized: "Overlay")
+            case .stage: String(localized: "3D")
             }
         }
     }
@@ -217,7 +217,7 @@ public final class Comparison {
     public internal(set) var takes: [[Take]] = [[], []]
     public internal(set) var takeIndex = [0, 0]
     /// The segments (see `Segment`); the clips show `segments[segmentIndex]`.
-    public internal(set) var segments = [Segment(name: "Segment 1")]
+    public internal(set) var segments = [Segment(name: String(localized: "Segment 1"))]
     public internal(set) var segmentIndex = 0
     public var layout: Layout = .both {
         didSet {
@@ -322,6 +322,12 @@ public final class Comparison {
     /// The speed both clips play at while linked, on top of each one's own speed (0.25× for slow motion).
     public var linkedSpeed: Double = 1 {
         didSet { if isPlaying { applyRates() } }
+    }
+
+    /// The linked speed up or down by `delta`, to the nearest 0.1×, within 0.1×–2× (as a single clip's
+    /// speed keys do).
+    public func nudgeLinkedSpeed(_ delta: Double) {
+        linkedSpeed = min(2, max(0.1, ((linkedSpeed + delta) * 10).rounded() / 10))
     }
 
     public private(set) var isPlaying = false

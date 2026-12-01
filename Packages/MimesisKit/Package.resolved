@@ -1,13 +1,13 @@
 {
-  "originHash" : "b2001bb6c4461a6c12aa7814d91468dbe2dd76256fad70fb9b4cd68629f62a08",
+  "originHash" : "853438ec2a80e8d2104b2e94e3f71bdfa6b9525c89490526c43e4521aa22544d",
   "pins" : [
     {
       "identity" : "apple-media",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jiapoo/apple-media",
       "state" : {
-        "revision" : "bcfab444c914281ff7fe6ca6d5668da9e9debf28",
-        "version" : "1.16.0"
+        "revision" : "dc06384b928f3deceae7211dcf261cf401f3ed8a",
+        "version" : "1.18.0"
       }
     },
     {

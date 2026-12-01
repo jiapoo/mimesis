@@ -11,7 +11,7 @@ final class Exporter {
     enum Style: String, CaseIterable, Identifiable {
         case sideBySide, overlay
         var id: Self { self }
-        var title: String { self == .sideBySide ? "Side by side" : "Overlay" }
+        var title: String { self == .sideBySide ? String(localized: "Side by side") : String(localized: "Overlay") }
     }
 
     private(set) var progress: Double?
@@ -23,7 +23,7 @@ final class Exporter {
 
     func start(_ comparison: Comparison, style: Style) {
         guard comparison.canLink, let plan = Plan(comparison, style: style) else {
-            problem = "Open both clips first."
+            problem = String(localized: "Open both clips first.")
             return
         }
         file = nil
@@ -80,6 +80,8 @@ private struct Plan: @unchecked Sendable {
     let masks: [CGImage?]
     let tinted: Bool
     let name: String
+    /// The free version's "Mimesis", bottom right of the right-hand picture (nil with Pro).
+    var mark: CGImage?
 
     @MainActor init?(_ comparison: Comparison, style: Exporter.Style) {
         let range = comparison.range
@@ -116,6 +118,7 @@ private struct Plan: @unchecked Sendable {
         }
         name = comparison.clips.compactMap(\.url).map { $0.deletingPathExtension().lastPathComponent }
             .joined(separator: " vs ")
+        if !ProStore.shared.isPro { mark = ProStore.shared.markImage(forHeight: outputSize().height) }
     }
 
     func render(progress: @Sendable (Double) -> Void) async throws -> URL {
@@ -162,7 +165,7 @@ private struct Plan: @unchecked Sendable {
             var buffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
             guard let buffer else { continue }
-            context.render(image, to: buffer, bounds: CGRect(origin: .zero, size: size), colorSpace: space)
+            context.render(withMark(image, in: size), to: buffer, bounds: CGRect(origin: .zero, size: size), colorSpace: space)
             adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: CMTimeScale(Exporter.frameRate)))
             progress(Double(index + 1) / Double(count))
         }
@@ -231,6 +234,27 @@ private struct Plan: @unchecked Sendable {
         return placed.composited(over: under).cropped(to: canvas).composited(over: Self.black(size))
     }
 
+    /// `image` with the free version's mark in the bottom right corner of the right-hand picture (side by
+    /// side: clip B; the overlay: the picture underneath), as on screen.
+    private func withMark(_ image: CIImage, in size: CGSize) -> CIImage {
+        guard let mark else { return image }
+        let area = style == .sideBySide
+            ? Self.fitted(b.size, in: CGRect(x: size.width / 2, y: 0, width: size.width / 2, height: size.height))
+            : Self.fitted(topIsA ? b.size : a.size, in: CGRect(origin: .zero, size: size))
+        let w = CGFloat(mark.width), h = CGFloat(mark.height), inset = h * 0.55
+        return CIImage(cgImage: mark)
+            .transformed(by: CGAffineTransform(translationX: area.maxX - w - inset, y: area.minY + inset * 0.6))
+            .composited(over: image)
+    }
+
+    /// Where a picture of `size` sits, fitted and centred, in `rect`.
+    private static func fitted(_ size: CGSize, in rect: CGRect) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return rect }
+        let scale = min(rect.width / size.width, rect.height / size.height)
+        let w = size.width * scale, h = size.height * scale
+        return CGRect(x: rect.minX + (rect.width - w) / 2, y: rect.minY + (rect.height - h) / 2, width: w, height: h)
+    }
+
     private static func fit(_ image: CIImage, in rect: CGRect) -> CIImage {
         let extent = image.extent
         let scale = min(rect.width / extent.width, rect.height / extent.height)
@@ -286,7 +310,7 @@ struct ExportView: View {
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.nameFieldStringValue = file.lastPathComponent
         panel.canCreateDirectories = true
-        panel.title = "Save Video"
+        panel.title = String(localized: "Save Video")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try? FileManager.default.removeItem(at: url)
@@ -294,7 +318,7 @@ struct ExportView: View {
             NSWorkspace.shared.activateFileViewerSelecting([url])
             dismiss()
         } catch {
-            exporter.problem = "Couldn't save the video: \(error.localizedDescription)"
+            exporter.problem = String(localized: "Couldn't save the video: \(error.localizedDescription)")
         }
     }
     #endif
@@ -307,8 +331,7 @@ struct ExportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Export video").font(.title2.weight(.semibold))
-            Text("The linked span, both clips lined up at their sync points, at \(speedText(comparison.linkedSpeed)) "
-                 + "(set the speed on the transport for slow motion).")
+            Text("The linked span, both clips lined up at their sync points, at \(speedText(comparison.linkedSpeed)) (set the speed on the transport for slow motion).")
                 .font(.callout).foregroundStyle(.secondary)
             Picker("Layout", selection: $style) {
                 ForEach(Exporter.Style.allCases) { Text($0.title).tag($0) }

@@ -396,7 +396,7 @@ struct Transport: View {
     private var linkedStatus: String {
         var parts = [comparison.segment.name, clock(max(0, comparison.position - comparison.range.lowerBound))]
         if let section = comparison.section {
-            parts.append("phase \(section.index) of \(section.count)")
+            parts.append(String(localized: "phase \(section.index) of \(section.count)"))
         }
         // Whichever clip is being slowed (or sped up) to match, and by how much, where the playhead is.
         for (letter, clip) in zip(["A", "B"], comparison.clips) {
@@ -422,7 +422,7 @@ struct Transport: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help("Playback speed")
+        .help("Playback speed (X slower, C faster, Z back to 1×)")
         .popover(isPresented: $showingSpeed, arrowEdge: .bottom) {
             // Arete's own speed slider: the speed on top, notches at 0.1, 0.5, 1, 1.5 and 2×.
             VerticalSpeedSlider(speed: Float(speed), accent: Theme.accent) { setSpeed(Double($0)) }
