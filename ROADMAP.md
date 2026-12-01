@@ -307,6 +307,9 @@ The five steps below build it.
 - ✅ File › Load 3D Movement into A… / B… (2026-12-01): a movement another tool made for a clip's video,
       picked in an Open panel (the Mac's sandbox doesn't let Mimesis read one kept beside the video by
       itself); a movement that covers the clip's stretch isn't looked for again
+- ✅ Engine 0.12.0 (2026-12-01): a loaded movement's turns steadied (the head most, the arms hardly);
+      a grip (Continental, Eastern, Semi-Western, Western) and a racket in the gripping hand, chosen
+      beside each clip's hand button; a movement can say which way the racket pointed in the video
 - ⬜ 3D, the real feel of a movement: decide how to use what GVHMR showed: as it is for personal use
       only, or its ideas (which limb is nearer, the spine's twist) with a model whose licence allows
       selling

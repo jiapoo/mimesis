@@ -19,6 +19,8 @@ struct StagePane: View {
     /// Which hand grips in each clip (holds the racket, the bat, the club): chosen by hand, since the
     /// tracking can't tell (on two serves the busier wrist was the tossing one).
     @State private var grips: [BodySide?] = [nil, nil]
+    /// How each clip's racket is held, in its gripping hand (which way the strings face against the palm).
+    @State private var gripStyles: [GripStyle] = [.eastern, .eastern]
 
     private static let colors: [Color] = [Theme.accent, Color(red: 0.3, green: 0.85, blue: 1)]
     private var loaded: [(index: Int, clip: Clip)] {
@@ -120,8 +122,10 @@ struct StagePane: View {
                                shift: travels ? travel(item.clip) : .zero,
                                // The modelled mannequin (with hands and feet), posed from the tracking.
                                character: BodyCharacter.mannequin,
-                               // The hand chosen for this clip grips (as round a handle); the other rests.
-                               grip: grips[item.index])
+                               // The hand chosen for this clip grips (as round a handle) and holds a
+                               // racket, the way its grip says; the other rests.
+                               grip: grips[item.index],
+                               racket: grips[item.index] == nil ? nil : gripStyles[item.index])
         }
     }
 
@@ -169,6 +173,22 @@ struct StagePane: View {
                 .buttonStyle(ChipStyle(active: grip != nil))
                 .fixedSize()
                 .help("Which hand grips in clip \(item.index == 0 ? "A" : "B") (holds the racket): its fingers close round a handle. Click for left, right, or neither.")
+                if grip != nil {
+                    let style = gripStyles[item.index]
+                    Menu {
+                        ForEach(GripStyle.allCases, id: \.self) { choice in
+                            Button { gripStyles[item.index] = choice } label: {
+                                if choice == style { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
+                            }
+                        }
+                    } label: {
+                        Label(named ? style.name : "", systemImage: "tennis.racket")
+                    }
+                    .menuIndicator(.hidden)
+                    .buttonStyle(ChipStyle(active: true))
+                    .fixedSize()
+                    .help("How clip \(item.index == 0 ? "A" : "B")'s racket is held: the grip turns the strings' face against the palm. Continental is the most open, Western the most closed.")
+                }
             }
             Button { travels.toggle() } label: { Label(named ? "Travel" : "", systemImage: "figure.walk") }
                 .buttonStyle(ChipStyle(active: travels))
