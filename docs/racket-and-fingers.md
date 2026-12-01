@@ -1,0 +1,79 @@
+# The racket by hand, and the fingers on the grip
+
+Two questions from 1 December 2026, answered before GEM-X goes into the Mac app. Neither is built yet:
+both come after GEM-X.
+
+## 1. Can we place the racket by hand? What tools would it take?
+
+Yes, and it's the surest way to a racket that looks right in 3D. From one camera a racket tilted
+towards the camera and one tilted away look almost the same, so the fit from the video
+(`Tools/gemx_mac/racket_swing.py` in the engine's repo) matches the picture but often gets the depth
+wrong. A person turning the 3D view sees the depth at once.
+
+### How it would work (development builds only)
+
+1. Pick a handful of moments in the stroke: ready, end of the backswing, the racket drop, contact,
+   the follow-through. About 5–8 a stroke.
+2. At each, in the 3D view, turn the racket in the hand by dragging, and look from Front, Side and Top
+   with the video beside it.
+3. Mimesis fills the frames between with one smooth swing (the same curve as the whole-swing fit), so
+   it can't flip or jump.
+4. Where it's still wrong, add another moment there.
+
+### What has to be built
+
+| Piece | What it is | Size |
+|---|---|---|
+| A turning handle on the racket | Drag to turn the racket about the hand; a twist for the strings' facing | The biggest piece |
+| Key moments on the timeline | Marks to jump to, move or delete | Small |
+| Filling between them | A smooth curve of turns through the key moments (the engine has what's needed) | Small |
+| Keeping it | In the movement inside the project, sealed like the rest | Small |
+| Optional, later: fit to the video | Keeps your key moments exactly and lets the video fit the frames between (Python today, so a development tool) | Medium |
+
+About 3–5 sessions for the first four.
+
+### A bonus
+
+Every racket placed by hand is exact 3D from a real video: what a racket model needs to be tested on
+(and trained on). Ten or twenty strokes done by hand make a good test set for it.
+
+## 2. How do the fingers grip the racket? Can we adjust them?
+
+Yes. The mannequin has every finger joint (each finger and the thumb in three parts, `LeftHandIndex1`
+to `LeftHandIndex3` and so on), so each can be turned.
+
+### Today
+
+The gripping hand's fingers are closed by set angles, the same for every grip (`BodyCharacter.curl` in
+the engine): the fingers wrapped, the little finger tighter, the thumb across. They aren't fitted to
+the handle, and the grip chosen (Continental, Eastern, Semi-Western, Western) turns only the racket, not
+the hand on it.
+
+### What would make it right
+
+1. **The fingers closed onto the handle.** Each finger's joints turned until its pads touch the
+   handle's surface (a 3.2 cm eight-sided handle), so the fingers wrap the handle rather than a set
+   angle. Worked out by the engine for every pose, so it holds whatever the wrist does.
+2. **A hand shape for each grip.** What changes between grips is where the hand sits round the handle:
+   which bevel the base of the first finger and the heel of the hand rest on (Continental bevel 2,
+   Eastern 3, Semi-Western 4, Western 5, for a right-hander). So each grip turns the hand round the
+   handle by an eighth of a turn a bevel, and the racket's face follows, as a real grip does.
+3. **A few settings, not finger-by-finger dragging** (development builds first):
+   - the "trigger finger": the first finger spread up the handle, or not;
+   - how far up the handle the hand sits (at the butt, or choked up);
+   - the thumb: wrapped round, or along the handle;
+   - how tight: relaxed between strokes, firm at contact.
+
+   Dragging single finger joints is fiddly and seldom needed; these four cover what a coach looks at.
+4. **The other hand** rests half open, or (on a two-handed backhand) holds the handle above the first:
+   a later step.
+
+About 2–3 sessions, and it goes with placing the racket by hand: the hand and the racket then always
+agree, which they don't today (the hand comes from GEM-X and the racket from the video).
+
+## Order
+
+1. GEM-X in the Mac app (now).
+2. Fingers closed onto the handle, a hand shape for each grip.
+3. The racket by hand.
+4. Later: a racket model trained on our own drawn pictures, tested on the rackets placed by hand.
