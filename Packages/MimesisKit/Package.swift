@@ -12,7 +12,7 @@ let package = Package(
         // Shared with Arete and Imago; the same version as project.yml pins.
         .package(url: "https://github.com/jiapoo/apple-media", exact: "1.18.0"),
         // The 3D engine, on trial (branch 3d).
-        .package(url: "https://github.com/jiapoo/apple-motion", exact: "0.12.4"),
+        .package(url: "https://github.com/jiapoo/apple-motion", exact: "0.12.5"),
     ],
     targets: [
         .target(name: "MimesisKit", dependencies: [
