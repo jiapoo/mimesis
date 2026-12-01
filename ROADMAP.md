@@ -324,6 +324,8 @@ The five steps below build it.
       forehand within 2.5 px, contact and edge-on included; `Tools/gemx_mac/racket_fit.py`); a part
       that leaves its path for a few frames and comes back (the head where the racket hides the face,
       the free arm behind the body) is put back on it before steadying
+- ✅ 3D is a toggle beside the layouts (⌘5), with each of them (2026-12-01): A | B a stage each (side
+      by side or A above B), A or B alone, Overlay one body standing in the other
 - ⬜ 3D, the real feel of a movement: decide how to use what GVHMR showed: as it is for personal use
       only, or its ideas (which limb is nearer, the spine's twist) with a model whose licence allows
       selling

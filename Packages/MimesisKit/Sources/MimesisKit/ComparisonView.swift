@@ -534,7 +534,7 @@ public struct ComparisonView: View {
         case .both: [0, 1]
         case .left: [0]
         case .right: [1]
-        case .overlay, .stage: []
+        case .overlay: []
         }
     }
 
@@ -618,6 +618,24 @@ public struct ComparisonView: View {
                     .opacity(unavailable ? 0.4 : 1)
                     .help(layout.explanation)
                 }
+                // 3D, on or off, with whichever layout: the bodies in place of the videos.
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { comparison.in3D.toggle() }
+                } label: {
+                    Text("3D")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(comparison.in3D ? Theme.onAccent : Color.white.opacity(0.75))
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 40, minHeight: 30)
+                        .background(comparison.in3D ? Theme.accent : .clear, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(comparison.in3D ? 0 : 0.25), lineWidth: 1))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(!anyLoaded)
+                .help(comparison.in3D
+                      ? "The bodies in 3D, as the layout shows them: A | B a stage each, A or B alone, Overlay one in the other (on trial). Click for the videos (⌘5)."
+                      : "The bodies in 3D in place of the videos, as the layout shows them (on trial) (⌘5)")
                 if bothLoaded {
                     Rectangle().fill(Color.white.opacity(0.15)).frame(width: 1, height: 16).padding(.horizontal, 3)
                     Button {
@@ -631,7 +649,7 @@ public struct ComparisonView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Swap A and B: each video keeps its In/Out, sync points, speed and drawings")
-                    if comparison.layout == .both || comparison.layout == .stage {
+                    if comparison.layout == .both {
                         let stacked = comparison.stacksPanes(wide: panesSize.width >= panesSize.height)
                         Button {
                             withAnimation(.easeOut(duration: 0.25)) { comparison.arrangement = stacked ? .sideBySide : .stacked }
@@ -1202,6 +1220,11 @@ public struct ComparisonView: View {
                     withAnimation(.easeOut(duration: 0.2)) { choose(layout) }
                 }
             }
+            // ⌘5: the bodies in 3D, on or off.
+            key("5", [.command]) {
+                guard anyLoaded else { return }
+                withAnimation(.easeOut(duration: 0.2)) { comparison.in3D.toggle() }
+            }
             // ⌘0: the whole frame again (zoomed or moved).
             key("0", [.command]) { withAnimation(.easeOut(duration: 0.2)) { comparison.clips.forEach { $0.resetView() } } }
             // (On the Mac ⌘Z and ⇧⌘Z are caught before the Edit menu: see the key monitor.)
@@ -1249,10 +1272,10 @@ public struct ComparisonView: View {
         // Side by side or one above the other: as chosen, or by the window's shape.
         let layout = comparison.stacksPanes(wide: wide) ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
         return layout {
-            if comparison.layout == .stage {
+            if comparison.in3D {
                 StagePane(comparison: comparison)
             }
-            if comparison.layout == .overlay {
+            if comparison.layout == .overlay && !comparison.in3D {
                 OverlayPane(comparison: comparison, showsBadge: phone, showsMark: !ProStore.shared.isPro)
                     .dropDestination(for: URL.self) { urls, _ in
                         let videos = urls.filter { isVideo($0) || isProject($0) }
@@ -1261,7 +1284,7 @@ public struct ComparisonView: View {
                         return true
                     }
             }
-            ForEach(paneIndices, id: \.self) { index in
+            ForEach(comparison.in3D ? [] : paneIndices, id: \.self) { index in
                 ClipPane(
                     clip: comparison.clips[index],
                     letter: index == 0 ? "A" : "B",
@@ -1416,7 +1439,6 @@ extension Comparison.Layout {
         case .left: "A"
         case .right: "B"
         case .overlay: String(localized: "Overlay")
-        case .stage: String(localized: "3D")
         }
     }
 
@@ -1427,7 +1449,6 @@ extension Comparison.Layout {
         case .left: String(localized: "Clip A only, the whole window (⌘2)")
         case .right: String(localized: "Clip B only, the whole window (⌘3)")
         case .overlay: String(localized: "One clip over the other, see-through (needs both clips) (⌘4)")
-        case .stage: String(localized: "The bodies in 3D, to look at from any side (on trial) (⌘5)")
         }
     }
 
@@ -1437,7 +1458,6 @@ extension Comparison.Layout {
         case .left: "a.square"
         case .right: "b.square"
         case .overlay: "square.2.layers.3d"
-        case .stage: "cube.transparent"
         }
     }
 }

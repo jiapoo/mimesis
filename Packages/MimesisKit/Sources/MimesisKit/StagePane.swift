@@ -3,16 +3,14 @@ import MotionCore
 import MotionKit
 import SwiftUI
 
-/// The 3D layout (on trial): the two bodies in 3D, moving with the same timeline, and the clips small
-/// to check against. Together: one stage, one body standing in the other, the clips down the left.
-/// Apart: a stage for each, laid out as A and B are (side by side, or A above B), each with its clip
-/// in a corner; looking round one looks round both.
+/// The bodies in 3D (on trial), in place of the videos, as the layout chosen shows them: A | B, a stage
+/// for each (side by side, or A above B), each with its clip in a corner; A or B, that one alone;
+/// Overlay, one body standing in the other, the clips down the left. Looking round one stage looks
+/// round all; they move with the same timeline.
 struct StagePane: View {
     let comparison: Comparison
 
     @State private var camera = StageCamera.threeQuarter
-    /// One body standing in the other (to compare shapes), or each on its own stage.
-    @State private var together = true
     /// Both turned to face the front as their stretch starts, so clips filmed from different sides compare.
     @State private var faceSame = true
     /// Each body moves across the floor as it did in its video (roughly: from one camera); off, it
@@ -25,9 +23,14 @@ struct StagePane: View {
     @State private var gripStyles: [GripStyle] = [.eastern, .eastern]
 
     private static let colors: [Color] = [Theme.accent, Color(red: 0.3, green: 0.85, blue: 1)]
+    /// The clips the layout shows: A, B, or both.
     private var loaded: [(index: Int, clip: Clip)] {
-        comparison.clips.enumerated().filter { $0.element.isLoaded }.map { (index: $0.offset, clip: $0.element) }
+        comparison.clips.enumerated().filter { item in
+            item.element.isLoaded && (comparison.layout == .left ? item.offset == 0 : comparison.layout == .right ? item.offset == 1 : true)
+        }.map { (index: $0.offset, clip: $0.element) }
     }
+    /// One body standing in the other: the overlay's way.
+    private var together: Bool { comparison.layout == .overlay }
 
     var body: some View {
         GeometryReader { space in
@@ -207,15 +210,6 @@ struct StagePane: View {
             .background(Color.black.opacity(0.45), in: Capsule())
             .fixedSize()
             Spacer(minLength: 0)
-            if loaded.count > 1 {
-                Button { withAnimation(.easeOut(duration: 0.2)) { together.toggle() } } label: {
-                    Label(named ? (together ? "Together" : "Apart") : "", systemImage: together ? "person.2.fill" : "person.2")
-                }
-                .buttonStyle(ChipStyle(active: together))
-                .fixedSize()
-                .help(together ? "One body stands in the other, to compare their shapes. Click to give each its own stage."
-                      : "Each body on its own stage, laid out as A and B are (the button by A | B puts them side by side or A above B). Click to stand one in the other.")
-            }
             ForEach(loaded, id: \.index) { item in
                 let grip = grips[item.index]
                 Button {

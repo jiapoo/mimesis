@@ -177,8 +177,6 @@ public final class Clip {
 public final class Comparison {
     public enum Layout: String, CaseIterable, Identifiable {
         case both, left, right, overlay
-        /// The two bodies in 3D, on a stage to look round (on trial).
-        case stage
         public var id: Self { self }
         public var title: String {
             switch self {
@@ -186,7 +184,6 @@ public final class Comparison {
             case .left: String(localized: "Left")
             case .right: String(localized: "Right")
             case .overlay: String(localized: "Overlay")
-            case .stage: String(localized: "3D")
             }
         }
     }
@@ -228,6 +225,10 @@ public final class Comparison {
             }
         }
     }
+    /// The bodies in 3D in place of the videos (on trial), as the layout shows them: A | B a stage
+    /// each, A or B alone, the overlay one standing in the other.
+    public var in3D = false
+
     /// How A and B are laid out when both show (the videos, and the bodies in 3D apart): side by side,
     /// one above the other, or (nil, until chosen) by the window's shape.
     public enum Arrangement: String, Sendable { case sideBySide, stacked }
@@ -349,7 +350,7 @@ public final class Comparison {
         case .both: clips.filter(\.isLoaded)
         case .left: clips[0].isLoaded ? [clips[0]] : []
         case .right: clips[1].isLoaded ? [clips[1]] : []
-        case .overlay, .stage: clips.filter(\.isLoaded)
+        case .overlay: clips.filter(\.isLoaded)
         }
     }
 
