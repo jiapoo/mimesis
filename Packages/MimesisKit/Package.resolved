@@ -1,5 +1,5 @@
 {
-  "originHash" : "8b91c5bf04cef131a2e3b0b53e38257309eb9371e8e587263831d8f719e3b716",
+  "originHash" : "ea490809bc170c972430d37d83932c005cc9be0b8299f448280343d960d9a5b0",
   "pins" : [
     {
       "identity" : "apple-media",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jiapoo/apple-motion",
       "state" : {
-        "revision" : "ee1ea4c4083323a044fb61a5e793f96bd0514590",
-        "version" : "0.12.2"
+        "revision" : "2c24f15e91d203891f56815b771e96bfc148b00b",
+        "version" : "0.12.4"
       }
     }
   ],

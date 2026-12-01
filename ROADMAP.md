@@ -319,6 +319,11 @@ The five steps below build it.
       does (the hand chosen to grip, else the busier one). On GEM-X's forehand: the head wobbles a
       seventh as much, the free hand half. Doubling GEM-X's frames (two runs half a frame apart) was
       tried and hardly helped (`Tools/gemx_mac/interleave.py` in the engine's repo)
+- ✅ The racket from the video, and detours out (2026-12-01, engine 0.12.3–0.12.4): SAM 2 follows the
+      racket, our racket is fitted to its outline (which way it points and its strings face; on the
+      forehand within 2.5 px, contact and edge-on included; `Tools/gemx_mac/racket_fit.py`); a part
+      that leaves its path for a few frames and comes back (the head where the racket hides the face,
+      the free arm behind the body) is put back on it before steadying
 - ⬜ 3D, the real feel of a movement: decide how to use what GVHMR showed: as it is for personal use
       only, or its ideas (which limb is nearer, the spine's twist) with a model whose licence allows
       selling
