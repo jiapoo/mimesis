@@ -48,7 +48,7 @@ struct StagePane: View {
     /// How big the handle is drawn, in points from its middle to an arrow's tip.
     @AppStorage("stageGizmoSize") private var gizmoSize = 160.0
     /// How long a new stretch is made, in seconds.
-    @AppStorage("stageStretchLength") private var stretchLength = 5.0
+    @AppStorage("stageStretchSeconds") private var stretchLength = 0.5
     /// The clip's player cut out, over the stage: to set the body and racket against.
     @AppStorage("stageShowsReference") private var showsReference = false
     @State private var referenceOffset = CGSize.zero
@@ -346,16 +346,15 @@ struct StagePane: View {
         Task { await clip.engine.seekToTime(to) }
     }
 
-    /// A new stretch from the frame shown, `stretchLength` long (ending at the clip's end, or starting
-    /// earlier when there's too little left), chosen.
+    /// A new stretch starting at the frame shown, `stretchLength` long (0.5 s at first; cut at the clip's
+    /// end), chosen.
     private func newStretch(_ clip: Clip) {
         let at = layer(clip), frame = clip.frameLength
         let first = clip.trimStart, last = max(clip.trimStart, clip.end)
-        var from = (now(clip) / frame).rounded() * frame
-        var to = min(last, from + stretchLength)
-        if to - from < min(stretchLength, last - first) * 0.5 { from = max(first, to - stretchLength); to = last }
-        from = max(first, from)
-        let made = JointSpan(start: from, end: max(from + frame, to))
+        var from = min(max(first, (now(clip) / frame).rounded() * frame), last)
+        // (On the clip's very last frame: it starts a frame before, so it's a stretch, not a single frame.)
+        if last - from < frame { from = max(first, last - frame) }
+        let made = JointSpan(start: from, end: min(last, from + stretchLength))
         clip.layers[at].spans.append(made)
         spanID = made.id
         seek(clip, to: from)
@@ -863,21 +862,21 @@ struct StagePane: View {
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
                 Menu {
-                    ForEach([1.0, 2, 3, 5, 10], id: \.self) { s in
+                    ForEach([0.25, 0.5, 1, 2, 5], id: \.self) { s in
                         Button { stretchLength = s } label: {
-                            if stretchLength == s { Label("\(Int(s)) s", systemImage: "checkmark") } else { Text("\(Int(s)) s") }
+                            if stretchLength == s { Label(Self.seconds(s), systemImage: "checkmark") } else { Text(Self.seconds(s)) }
                         }
                     }
-                } label: { Text("\(Int(stretchLength)) s").monospacedDigit() }
+                } label: { Text(Self.seconds(stretchLength)).monospacedDigit() }
                     .menuIndicator(.visible)
                     .fixedSize()
-                    .help("How long a new stretch is made: from the frame shown on.")
+                    .help("How long a new stretch is made (0.5 s at first): from the frame shown on.")
                 Button {
                     editOn = true
                     newStretch(clip)
                 } label: { Label("New", systemImage: "plus") }
                     .keyboardShortcut("n", modifiers: [.option])
-                    .help("Make a new stretch from the frame shown, \(Int(stretchLength)) s long (⌥N), and choose it. Edit is turned on. Or drag along the timeline below to make one of any length.")
+                    .help("Make a new stretch starting at the frame shown, \(Self.seconds(stretchLength)) long (⌥N), and choose it. Edit is turned on. Or drag along the timeline below to make one of any length.")
             }
             .controlSize(.small)
             GeometryReader { space in
@@ -996,6 +995,11 @@ struct StagePane: View {
                 }
             }
         }
+    }
+
+    /// Seconds said short: "0.25 s", "0.5 s", "2 s".
+    private static func seconds(_ s: Double) -> String {
+        s == s.rounded() ? "\(Int(s)) s" : String(format: "%g s", s)
     }
 
     /// A time as the clip's frame number.
