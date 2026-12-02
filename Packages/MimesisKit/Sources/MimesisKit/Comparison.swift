@@ -403,10 +403,15 @@ public final class Comparison {
         min(max(warp(clip).time(at: u), clip.trimStart), clip.end)
     }
 
-    /// The clip that runs to the end of the linked span (the longer one): the timeline is read from
-    /// it, and the other is kept in line with it.
+    /// The one clip shown, where the layout shows one (A or B alone, the videos or in 3D): the linked
+    /// timeline is then its own span, so play stops at its end rather than running on for the other.
+    private var alone: Clip? { layout == .left ? a : layout == .right ? b : nil }
+
+    /// The clip that runs to the end of the linked span (the longer one, or the one shown alone): the
+    /// timeline is read from it, and the other is kept in line with it.
     var lead: Clip {
-        warp(b).u(at: b.end) > warp(a).u(at: a.end) + 0.0005 ? b : a
+        if let alone { return alone }
+        return warp(b).u(at: b.end) > warp(a).u(at: a.end) + 0.0005 ? b : a
     }
 
     private var follower: Clip { lead === a ? b : a }
@@ -427,10 +432,16 @@ public final class Comparison {
         return warp(lead).u(at: lead.engine.currentTime)
     }
 
-    /// The linked span: from the two starts to the end of the longer clip's stretch.
+    /// The linked span: from the two starts to the end of the longer clip's stretch (one clip shown
+    /// alone: its own stretch).
     public var range: ClosedRange<Double> {
         guard a.isLoaded, b.isLoaded else { return 0...0 }
         let wa = warp(a), wb = warp(b)
+        if let alone {
+            let w = alone === a ? wa : wb
+            let low = w.u(at: alone.trimStart)
+            return low...max(low, w.u(at: alone.end))
+        }
         let low = max(wa.u(at: a.trimStart), wb.u(at: b.trimStart))
         let high = max(wa.u(at: a.end), wb.u(at: b.end))
         return low...max(low, high)

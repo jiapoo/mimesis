@@ -22,13 +22,10 @@ struct StagePane: View {
     /// Which hand grips in each clip (holds the racket, the bat, the club): chosen by hand, since the
     /// tracking can't tell (on two serves the busier wrist was the tossing one).
     @State private var grips: [BodySide?] = [nil, nil]
-    /// The clip whose hand is being set by hand (its finger joints), and the joint chosen: a finger
-    /// (`Index`) and its part, 1 the knuckle to 3 the end.
+    /// The clip being set by hand.
     @State private var adjusting: Int?
-    @State private var finger = "Index"
-    @State private var part = 1
-    /// What's being set by hand: the body, the fingers, the racket, or how the racket looks.
-    @State private var adjustTab = AdjustTab.racket
+    /// What's being set by hand: the body (its fingers too), the racket, or how the racket looks.
+    @State private var adjustTab = AdjustTab.body
     /// The point on the body being moved (its joint's whole name): dragging it turns the joint before it.
     @State private var bodyPoint = "RightForeArm"
     /// Dragging the racket moves it by itself (else turns it in the hand); up and down only.
@@ -46,6 +43,17 @@ struct StagePane: View {
     /// Where each floating video has been dragged to, from its corner.
     @State private var videoOffsets: [CGSize] = [.zero, .zero]
     @State private var videoDragFrom: [CGSize?] = [nil, nil]
+    /// Each floating video's width, how far it's zoomed in (1: the whole picture) and where it's slid to then.
+    @State private var videoWidths: [CGFloat] = [240, 240]
+    @State private var videoZooms: [CGFloat] = [1, 1]
+    @State private var videoPans: [CGSize] = [.zero, .zero]
+    @State private var videoSizeFrom: [CGFloat?] = [nil, nil]
+    @State private var videoZoomFrom: [CGFloat?] = [nil, nil]
+    @State private var videoPanFrom: [CGSize?] = [nil, nil]
+    /// The dots on the joints while setting the body by hand: shown or not, their colour and size.
+    @AppStorage("stageShowsDots") private var showsDots = true
+    @AppStorage("stageDotColor") private var dotHex = "#33CCFF"
+    @AppStorage("stageDotSize") private var dotSize = 9.0
 
     private static let colors: [Color] = [Theme.accent, Color(red: 0.3, green: 0.85, blue: 1)]
     /// The clips the layout shows: A, B, or both.
@@ -58,6 +66,32 @@ struct StagePane: View {
     private var together: Bool { comparison.layout == .overlay }
 
     var body: some View {
+        GeometryReader { outer in
+            // While setting by hand, its panel: down the right side, or under the stage where it's narrow.
+            let wide = outer.size.width >= 760
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                stages
+                if adjustedBody != nil {
+                    adjustPanel
+                        .frame(width: wide ? 340 : nil, height: wide ? nil : outer.size.height * 0.45)
+                }
+            }
+        }
+        .background(Color.black)
+        .onAppear(perform: track)
+        .onChange(of: stretches) { _, _ in track() }
+        // The hand that grips keeps its speed; the other arm is steadied more.
+        .onChange(of: grips) { _, _ in steadyForGrips() }
+        // A movement that says which hand holds the racket: that hand grips, with the racket, unchosen.
+        .onChange(of: loaded.map { $0.clip.racketHand }, initial: true) { _, _ in
+            for item in loaded where grips[item.index] == nil { grips[item.index] = item.clip.racketHand }
+        }
+        .onChange(of: loaded.map { $0.clip.motion?.state == .ready }) { _, _ in steadyForGrips() }
+    }
+
+    /// The stage or stages, with the videos and what's over them.
+    private var stages: some View {
         GeometryReader { space in
             let items = loaded
             Group {
@@ -69,14 +103,13 @@ struct StagePane: View {
                             stage([item])
                                 // Its clip, small, in a corner under the options: drag it where it's wanted.
                                 .overlay(alignment: .topTrailing) {
-                                    if showsVideo { floating(item, width: 200)
+                                    if showsVideo { floating(item)
                                         .padding(.top, 52).padding(.trailing, 10) }
                                 }
                         }
                     }
                     .overlay(alignment: .top) { controls.padding(10) }
                     .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
-                    .overlay(alignment: .bottomTrailing) { adjustPanel.padding(.trailing, 12).padding(.bottom, 150) }
                     .overlay { status }
                 } else {
                     HStack(spacing: 1) {
@@ -98,28 +131,17 @@ struct StagePane: View {
                         stage(items)
                             .overlay(alignment: .topTrailing) {
                                 if showsVideo && videoFloats {
-                                    VStack(alignment: .trailing, spacing: 8) { ForEach(items, id: \.index) { floating($0, width: 240) } }
+                                    VStack(alignment: .trailing, spacing: 8) { ForEach(items, id: \.index) { floating($0) } }
                                         .padding(.top, 52).padding(.trailing, 10)
                                 }
                             }
                             .overlay(alignment: .top) { controls.padding(10) }
                             .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
-                            .overlay(alignment: .bottomTrailing) { adjustPanel.padding(.trailing, 12).padding(.bottom, 150) }
                             .overlay { status }
                     }
                 }
             }
         }
-        .background(Color.black)
-        .onAppear(perform: track)
-        .onChange(of: stretches) { _, _ in track() }
-        // The hand that grips keeps its speed; the other arm is steadied more.
-        .onChange(of: grips) { _, _ in steadyForGrips() }
-        // A movement that says which hand holds the racket: that hand grips, with the racket, unchosen.
-        .onChange(of: loaded.map { $0.clip.racketHand }, initial: true) { _, _ in
-            for item in loaded where grips[item.index] == nil { grips[item.index] = item.clip.racketHand }
-        }
-        .onChange(of: loaded.map { $0.clip.motion?.state == .ready }) { _, _ in steadyForGrips() }
     }
 
     /// Each clip's body steadied for the hand chosen to grip (nil: the busier hand).
@@ -144,13 +166,12 @@ struct StagePane: View {
     // MARK: Set by hand
 
     /// What's being set by hand.
-    enum AdjustTab: Int { case body, fingers, racket, look }
+    enum AdjustTab: Int { case body, racket, look }
 
     /// How close the camera comes for each: the whole body, the hand, the racket.
     private static func distance(_ tab: AdjustTab) -> Double {
         switch tab {
         case .body: 1.9
-        case .fingers: 0.45
         case .racket: 1.3
         case .look: 1.0
         }
@@ -190,6 +211,14 @@ struct StagePane: View {
         return shown.isFinite ? shown : asked
     }
 
+    /// How the gripping hand holds on at the time shown: the grip, its finger joints as set for the
+    /// whole clip, then as the layers set them at this moment.
+    private func held(_ clip: Clip) -> HandGrip {
+        var hold = clip.hold
+        hold.fingers = clip.layers.fingers(at: now(clip), base: clip.hold.fingers)
+        return hold
+    }
+
     /// Half a frame: a moment set within it is the one here.
     private static let near = 0.5 / 30
 
@@ -212,10 +241,11 @@ struct StagePane: View {
     private func placement(_ clip: Clip, side: BodySide, pose: Pose3D) -> RacketPlacement? {
         let t = now(clip)
         if let placed = clip.layers.racket(at: t) { return placed }
-        guard let character = BodyCharacter.mannequin, let held = character.racket(pose, side: side, hold: clip.hold, edits: clip.edits(at: t)),
-              let turn = character.racketTurn(pose, side: side, hold: clip.hold, along: held.along, face: held.face, edits: clip.edits(at: t))
+        let hold = held(clip)
+        guard let character = BodyCharacter.mannequin, let shown = character.racket(pose, side: side, hold: hold, edits: clip.edits(at: t)),
+              let turn = character.racketTurn(pose, side: side, hold: hold, along: shown.along, face: shown.face, edits: clip.edits(at: t))
         else { return nil }
-        return RacketPlacement(turn: turn, size: held.size)
+        return RacketPlacement(turn: turn, size: shown.size)
     }
 
     /// The racket set by hand at the time shown, in the layer set into: that moment changed, or a new one made.
@@ -235,17 +265,39 @@ struct StagePane: View {
         clip.layers = clip.layers.setting(joint, total: total, at: now(clip), in: at, near: Self.near)
     }
 
-    /// What can be picked and dragged on the stage while a clip is set by hand: the body's points,
-    /// the gripping hand's finger joints, and the racket's head.
+    /// The finger joint (`Index2`) a point on the gripping hand turns, if it's one: the fingers' bends
+    /// go with the grip, so they never go into the handle.
+    private func fingerJoint(turnedBy point: String, side: BodySide?) -> String? {
+        guard let side, let joint = BodyCharacter.mannequin?.parent(of: point) else { return nil }
+        let prefix = (side == .left ? "Left" : "Right") + "Hand"
+        guard joint.hasPrefix(prefix), joint.count > prefix.count else { return nil }
+        return String(joint.dropFirst(prefix.count))
+    }
+
+    /// A point on the body dragged to the line under the pointer: the joint before it turned (a finger
+    /// of the gripping hand bent), at this moment, in the layer set into.
+    private func drag(_ clip: Clip, point: String, side: BodySide?, pose: Pose3D, to ray: StageRay) {
+        guard let character = BodyCharacter.mannequin, let joint = character.parent(of: point) else { return }
+        let t = now(clip), edits = clip.edits(at: t)
+        if let side, let finger = fingerJoint(turnedBy: point, side: side) {
+            guard let total = character.aimFinger(pose, side: side, hold: held(clip), joint: finger, at: ray, edits: edits) else { return }
+            setFinger(clip, finger, total: total)
+        } else if let total = character.aimJoint(joint, end: point, pose, grip: side, hold: side == nil ? nil : held(clip), edits: edits, at: ray) {
+            setJoint(clip, joint, total: total)
+        }
+    }
+
+    /// A finger joint's bend at the time shown, the whole clip's and every layer's added up, set in the layer set into.
+    private func setFinger(_ clip: Clip, _ finger: String, total: FingerBend) {
+        let at = layer(clip)
+        clip.layers = clip.layers.setting(finger: finger, total: total, at: now(clip), in: at, base: clip.hold.fingers, near: Self.near)
+    }
+
+    /// What can be picked and dragged on the stage while a clip is set by hand: the body's points
+    /// (fingers too) as dots, and the racket's head.
     private var editing: StageEditing? {
         guard let (index, clip, side, _) = adjustedBody, let character = BodyCharacter.mannequin else { return nil }
-        let prefix = side == .left ? "LeftHand" : "RightHand"
-        var pickable: [String] = []
-        switch adjustTab {
-        case .body: pickable = character.draggableJoints
-        case .fingers: if side != nil { pickable = HandGrip.fingerJoints.map { prefix + $0 } }
-        case .racket, .look: break
-        }
+        var pickable: [String] = adjustTab == .body ? character.draggableJoints : []
         if side != nil { pickable.append(StageEditing.racket) }
         return StageEditing(
             figure: index == 0 ? "A" : "B",
@@ -253,25 +305,22 @@ struct StagePane: View {
             pick: { name in
                 if name == StageEditing.racket {
                     if adjustTab != .look { adjustTab = .racket }
-                } else if adjustTab == .body {
+                } else {
                     bodyPoint = name
-                } else if let digit = name.last.flatMap({ Int(String($0)) }) {
-                    finger = String(name.dropFirst(prefix.count).dropLast())
-                    part = digit
                 }
             },
             drag: { name, ray, ended in
                 guard let (_, _, side, pose) = adjustedBody, let character = BodyCharacter.mannequin else { return }
-                let t = now(clip), edits = clip.edits(at: t)
+                let edits = clip.edits(at: now(clip))
                 if name == StageEditing.racket {
                     guard let side, let placed = placement(clip, side: side, pose: pose) else { return }
                     racketMoving = !ended
                     if movesRacket {
                         // Moved by itself, on the flat facing the camera through where it's held (or up
                         // and down only): the hand stays.
-                        guard let held = character.racket(pose, side: side, hold: clip.hold, placed: placed, edits: edits, clear: false) else { return }
-                        let start = racketDrag ?? (point: ray.meeting(planeThrough: held.butt, normal: -ray.direction) ?? held.butt,
-                                                    lift: placed.lift, normal: -ray.direction, butt: held.butt)
+                        guard let shown = character.racket(pose, side: side, hold: held(clip), placed: placed, edits: edits, clear: false) else { return }
+                        let start = racketDrag ?? (point: ray.meeting(planeThrough: shown.butt, normal: -ray.direction) ?? shown.butt,
+                                                    lift: placed.lift, normal: -ray.direction, butt: shown.butt)
                         racketDrag = start
                         guard let at = ray.meeting(planeThrough: start.butt, normal: start.normal) else { return }
                         var moved = at - start.point
@@ -279,58 +328,55 @@ struct StagePane: View {
                         var now = placed
                         now.lift = start.lift + moved
                         setRacket(clip, now)
-                    } else if let now = character.aimRacket(pose, side: side, hold: clip.hold, placed: placed, at: ray, edits: edits) {
+                    } else if let now = character.aimRacket(pose, side: side, hold: held(clip), placed: placed, at: ray, edits: edits) {
                         setRacket(clip, now)
                     }
                     if ended { racketDrag = nil }
-                } else if adjustTab == .body {
-                    guard let joint = character.parent(of: name),
-                          let total = character.aimJoint(joint, end: name, pose, grip: side, hold: side == nil ? nil : clip.hold, edits: edits, at: ray)
-                    else { return }
-                    setJoint(clip, joint, total: total)
-                } else if let side, let bend = character.aimFinger(pose, side: side, hold: clip.hold, joint: finger + "\(part)", at: ray, edits: edits) {
-                    clip.hold.fingers[finger + "\(part)"] = bend
+                } else {
+                    drag(clip, point: name, side: side, pose: pose, to: ray)
                 }
-            })
+            },
+            dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: showsDots)
     }
 
-    /// The panel for the clip being set by hand: its layers, then the body, its fingers, its racket, or
-    /// how the racket looks.
+    /// The panel for the clip being set by hand, down the side of the stage: its layers, then the body
+    /// (every joint, the fingers too), the racket, or how the racket looks.
     @ViewBuilder private var adjustPanel: some View {
         if let (index, clip, side, pose) = adjustedBody {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text("Clip \(index == 0 ? "A" : "B")").font(.headline)
-                    Picker("Set", selection: $adjustTab) {
-                        Text("Body").tag(AdjustTab.body)
-                        if side != nil {
-                            Text("Fingers").tag(AdjustTab.fingers)
-                            Text("Racket").tag(AdjustTab.racket)
-                            Text("Look").tag(AdjustTab.look)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .help("Set the body's joints, the gripping hand's fingers, the racket, or how the racket looks.")
-                }
-                if adjustTab != .look && adjustTab != .fingers { layerControls(clip) }
-                switch adjustTab {
-                case .body: bodyControls(clip, side: side, pose: pose)
-                case .fingers: fingerControls(clip)
-                case .racket: if let side { racketControls(clip, side: side, pose: pose) }
-                case .look: lookControls(clip)
-                }
-                HStack {
                     Spacer()
                     Button("Done") { adjust(index) }
                         .keyboardShortcut(.defaultAction)
+                        .controlSize(.small)
                         .help("Stop setting by hand, and step back. What you set is kept in the project (apart from the movement found from the video) when it's saved.")
                 }
-                .controlSize(.small)
+                .padding(12)
+                Picker("Set", selection: $adjustTab) {
+                    Text("Body").tag(AdjustTab.body)
+                    if side != nil {
+                        Text("Racket").tag(AdjustTab.racket)
+                        Text("Look").tag(AdjustTab.look)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 12)
+                .help("Set the body's joints (the fingers too), the racket, or how the racket looks.")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if adjustTab != .look { layerControls(clip) }
+                        switch adjustTab {
+                        case .body: bodyControls(clip, side: side, pose: pose)
+                        case .racket: if let side { racketControls(clip, side: side, pose: pose) }
+                        case .look: lookControls(clip)
+                        }
+                    }
+                    .padding(12)
+                }
             }
-            .padding(12)
-            .frame(width: 360)
-            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Color(white: 0.09))
             .foregroundStyle(.white)
             .onChange(of: adjustTab) { _, tab in camera.distance = Self.distance(tab) }
         }
@@ -456,64 +502,181 @@ struct StagePane: View {
 
     // MARK: Body
 
-    private static func spoken(_ joint: String) -> String {
-        var name = joint.replacingOccurrences(of: "_End", with: "")
-        let words: [(String, String)] = [("HeadTop", "Top of the head"), ("HandMiddle1", "Hand"), ("ForeArm", "Elbow to wrist"),
-                                         ("UpLeg", "Hip"), ("ToeBase", "Toes"), ("Spine2", "Chest"), ("Spine1", "Middle of the back"),
-                                         ("Spine", "Lower back"), ("Shoulder", "Shoulder blade"), ("Arm", "Elbow"), ("Leg", "Knee"),
-                                         ("Foot", "Ankle"), ("Hand", "Wrist"), ("Neck", "Neck"), ("Head", "Head")]
-        var side = ""
-        if name.hasPrefix("Left") { side = "Left "; name.removeFirst(4) }
-        if name.hasPrefix("Right") { side = "Right "; name.removeFirst(5) }
-        for (key, said) in words where name == key { return side + (side.isEmpty ? said : said.lowercased()) }
-        return side + name
+    /// A joint's name as said: where it is on the body (`RightForeArm` turns at the right elbow).
+    private static func label(_ joint: String) -> String {
+        var name = joint, side = ""
+        if name.hasPrefix("Left") { side = "Left "; name.removeFirst(4) } else if name.hasPrefix("Right") { side = "Right "; name.removeFirst(5) }
+        if name.hasPrefix("Hand"), name.count > 4, let digit = name.last.flatMap({ Int(String($0)) }) {
+            let finger = String(name.dropFirst(4).dropLast())
+            let fingers = ["Thumb": "thumb", "Index": "first finger", "Middle": "middle finger", "Ring": "ring finger", "Pinky": "little finger"]
+            let parts = [1: "knuckle", 2: "middle joint", 3: "end joint"]
+            let said = (fingers[finger] ?? finger) + ", " + (parts[digit] ?? "")
+            return side.isEmpty ? said.prefix(1).uppercased() + said.dropFirst() : side + said
+        }
+        let words = ["Hips": "Hips (the whole body)", "Spine": "Lower back", "Spine1": "Middle of the back", "Spine2": "Chest",
+                     "Neck": "Neck", "Head": "Head", "Shoulder": "shoulder blade", "Arm": "shoulder", "ForeArm": "elbow",
+                     "Hand": "wrist", "UpLeg": "hip", "Leg": "knee", "Foot": "ankle"]
+        let said = words[name] ?? name
+        return side.isEmpty ? said : side + said
     }
+
+    /// The joints that can be turned by hand, in groups down the body, each with the point dragged to
+    /// turn it (the end of its part: the wrist for the elbow).
+    private static let jointGroups: [(name: String, joints: [(joint: String, point: String)])] = {
+        guard let character = BodyCharacter.mannequin else { return [] }
+        // (A joint with more than one part beyond it is dragged by its main one: the chest by the neck,
+        // the hips by the lower back, the wrist by the middle finger's knuckle.)
+        var points: [String: String] = [:]
+        for point in character.draggableJoints {
+            guard let joint = character.parent(of: point) else { continue }
+            let main = point.hasSuffix("Shoulder") || point.hasSuffix("UpLeg")
+            if points[joint] == nil || !main && (points[joint]!.hasSuffix("Shoulder") || points[joint]!.hasSuffix("UpLeg")) { points[joint] = point }
+        }
+        let order = character.draggableJoints.compactMap { character.parent(of: $0) }
+        var seen: Set<String> = []
+        let joints = order.filter { seen.insert($0).inserted }
+        func group(_ test: (String) -> Bool) -> [(joint: String, point: String)] {
+            joints.filter(test).compactMap { j in points[j].map { (j, $0) } }
+        }
+        func limb(_ side: String, _ parts: [String]) -> (String) -> Bool { { j in parts.contains { j == side + $0 } } }
+        func hand(_ side: String) -> (String) -> Bool { { j in j.hasPrefix(side + "Hand") && j.count > (side + "Hand").count } }
+        return [
+            ("Body and head", group { !$0.hasPrefix("Left") && !$0.hasPrefix("Right") }),
+            ("Right arm", group(limb("Right", ["Shoulder", "Arm", "ForeArm", "Hand"]))),
+            ("Right hand", group(hand("Right"))),
+            ("Left arm", group(limb("Left", ["Shoulder", "Arm", "ForeArm", "Hand"]))),
+            ("Left hand", group(hand("Left"))),
+            ("Right leg", group(limb("Right", ["UpLeg", "Leg", "Foot"]))),
+            ("Left leg", group(limb("Left", ["UpLeg", "Leg", "Foot"]))),
+        ]
+    }()
+
+    @State private var openGroups: Set<String> = ["Body and head", "Right arm", "Left arm"]
 
     @ViewBuilder private func bodyControls(_ clip: Clip, side: BodySide?, pose: Pose3D) -> some View {
         let character = BodyCharacter.mannequin
         let turned = character?.parent(of: bodyPoint)
-        let hold = side == nil ? nil : clip.hold
-        Text("Click a point on the body (\(Self.touch ? "tap" : "click")), then drag it: the joint before it turns, and everything beyond goes with it. Set at this moment, in this layer.")
+        let finger = fingerJoint(turnedBy: bodyPoint, side: side)
+        Text("\(Self.touch ? "Tap" : "Click") a dot on the body or a joint below, then drag the white dot: the joint turns, and everything beyond goes with it. Set at this moment, in this layer.")
             .font(.caption).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         HStack {
-            Text(Self.spoken(bodyPoint)).font(.callout.weight(.semibold))
+            Text(turned.map(Self.label) ?? "–").font(.callout.weight(.semibold))
             Spacer()
             steps(clip)
         }
-        HStack {
-            Text("Twist").frame(width: 50, alignment: .leading)
-            ForEach([-10, -2, 2, 10], id: \.self) { degrees in
-                Button("\(degrees > 0 ? "+" : "")\(degrees)°") {
-                    guard let character, let turned, let total = character.twistJoint(turned, end: bodyPoint, pose, grip: side, hold: hold,
-                                                                                    edits: clip.edits(at: now(clip)), by: Float(degrees)) else { return }
-                    setJoint(clip, turned, total: total)
+        if let finger, let side {
+            let now = held(clip).fingers[finger] ?? FingerBend()
+            let bend = Binding<Float>(get: { now.bend }, set: { setFinger(clip, finger, total: FingerBend(bend: $0.rounded(), spread: now.spread)) })
+            let spread = Binding<Float>(get: { now.spread }, set: { setFinger(clip, finger, total: FingerBend(bend: now.bend, spread: $0.rounded())) })
+            HStack {
+                Text("Bend").frame(width: 50, alignment: .leading)
+                Slider(value: bend, in: -60...60)
+                    .help("Close the joint towards the palm (right) or open it (left), on top of how the grip closes it. It stops at the handle.")
+                Text("\(Int(bend.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
+            }
+            HStack {
+                Text("Spread").frame(width: 50, alignment: .leading)
+                Slider(value: spread, in: -30...30)
+                    .help("Turn the joint sideways: towards the thumb (right) or away from it (left).")
+                Text("\(Int(spread.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
+            }
+            Text("The \(side == .left ? "left" : "right") hand holds the racket: its fingers never go into the handle.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if let turned {
+            ForEach([("Bend", BodyCharacter.TurnWay.bend, "forwards or back"), ("Side", .side, "to one side or the other"),
+                     ("Twist", .twist, "about the part's own length")], id: \.0) { name, way, said in
+                HStack(spacing: 4) {
+                    Text(name).frame(width: 50, alignment: .leading)
+                    ForEach([-10, -2, 2, 10], id: \.self) { degrees in
+                        Button("\(degrees > 0 ? "+" : "")\(degrees)°") {
+                            guard let character, let total = character.turnJoint(turned, end: bodyPoint, way, pose, grip: side,
+                                                                              hold: side == nil ? nil : held(clip), edits: clip.edits(at: now(clip)),
+                                                                              by: Float(degrees)) else { return }
+                            setJoint(clip, turned, total: total)
+                        }
+                        .help("Turn the \(Self.label(turned).lowercased()) \(abs(degrees))° \(said).")
+                    }
                 }
-                .help("Turn the part that ends at this point about its own length, \(abs(degrees))° \(degrees > 0 ? "one way" : "the other way"): the point stays, what's beyond it turns.")
+                .controlSize(.small)
             }
         }
-        .controlSize(.small)
         HStack {
             Button("Here") {
                 guard let turned else { return }
-                let at = layer(clip)
-                clip.layers[at].set(turned, simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), at: now(clip), near: Self.near)
+                let at = layer(clip), t = now(clip)
+                if let finger { clip.layers[at].set(finger: finger, FingerBend(), at: t, near: Self.near) }
+                else { clip.layers[at].set(turned, simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), at: t, near: Self.near) }
             }
-            .disabled(turned == nil || !(clip.layers.indices.contains(clip.layer)
-                                         && (clip.layers[clip.layer].joints[turned ?? ""] ?? []).contains { abs($0.time - now(clip)) < Self.near }))
             .help("Remove this joint's moment here, in this layer: it swings from the moment before to the one after.")
             Button("This joint") {
                 guard let turned, clip.layers.indices.contains(clip.layer) else { return }
-                clip.layers[clip.layer].joints[turned] = nil
+                if let finger { clip.layers[clip.layer].fingers[finger] = nil } else { clip.layers[clip.layer].joints[turned] = nil }
             }
-            .disabled(turned == nil || !(clip.layers.indices.contains(clip.layer) && clip.layers[clip.layer].joints[turned ?? ""] != nil))
-            .help("Put this joint back as the video has it all through the clip, in this layer.")
+            .help("Put this joint back as the video (or the grip) has it all through the clip, in this layer.")
             Button("Whole body") {
                 guard clip.layers.indices.contains(clip.layer) else { return }
                 clip.layers[clip.layer].joints = [:]
+                clip.layers[clip.layer].fingers = [:]
             }
-            .disabled(!(clip.layers.indices.contains(clip.layer) && !clip.layers[clip.layer].joints.isEmpty))
-            .help("Put every joint back as the video has it, in this layer (the racket set in it stays).")
+            .help("Put every joint and finger back as the video and the grip have them, in this layer (the racket set in it stays).")
+        }
+        .controlSize(.small)
+        .disabled(turned == nil)
+        Divider().padding(.vertical, 2)
+        jointList(clip, side: side)
+        Divider().padding(.vertical, 2)
+        dotControls
+    }
+
+    /// Every joint that can be turned, in groups: the one chosen highlighted; one with a moment set in
+    /// this layer has a dot.
+    private func jointList(_ clip: Clip, side: BodySide?) -> some View {
+        let chosen = BodyCharacter.mannequin?.parent(of: bodyPoint)
+        let layer = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer] : nil
+        let prefix = side.map { ($0 == .left ? "Left" : "Right") + "Hand" }
+        return VStack(alignment: .leading, spacing: 2) {
+            ForEach(Self.jointGroups, id: \.name) { group in
+                DisclosureGroup(isExpanded: Binding(get: { openGroups.contains(group.name) },
+                                                    set: { if $0 { openGroups.insert(group.name) } else { openGroups.remove(group.name) } })) {
+                    ForEach(group.joints, id: \.joint) { item in
+                        let finger = prefix.flatMap { p in item.joint.hasPrefix(p) && item.joint.count > p.count ? String(item.joint.dropFirst(p.count)) : nil }
+                        let set = finger.map { layer?.fingers[$0] != nil } ?? (layer?.joints[item.joint] != nil)
+                        Button {
+                            bodyPoint = item.point
+                        } label: {
+                            HStack {
+                                Text(Self.label(item.joint))
+                                Spacer()
+                                if set { Circle().fill(Self.color(dotHex)).frame(width: 6, height: 6) }
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(item.joint == chosen ? Theme.accent.opacity(0.35) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Choose the \(Self.label(item.joint).lowercased()), then drag the white dot on the body to turn it\(set ? ". It's set in this layer." : ".")")
+                    }
+                } label: {
+                    Text(group.name).font(.callout.weight(.semibold))
+                }
+            }
+        }
+        .font(.callout)
+    }
+
+    /// The dots on the joints: shown or not, their colour and size.
+    private var dotControls: some View {
+        HStack {
+            Toggle("Dots", isOn: $showsDots)
+                .help("Show a dot on every joint you can drag (the chosen one white and bigger).")
+            ColorPicker("", selection: hexColor($dotHex), supportsOpacity: false)
+                .labelsHidden()
+                .disabled(!showsDots)
+                .help("The dots' colour.")
+            Slider(value: $dotSize, in: 5...20)
+                .disabled(!showsDots)
+                .help("How big the dots are.")
         }
         .controlSize(.small)
     }
@@ -525,52 +688,6 @@ struct StagePane: View {
         #else
         false
         #endif
-    }
-
-    // MARK: Fingers
-
-    @ViewBuilder private func fingerControls(_ clip: Clip) -> some View {
-        let key = finger + "\(part)"
-        let bend = Binding<Float>(get: { clip.hold.fingers[key]?.bend ?? 0 },
-                                  set: { clip.hold.fingers[key, default: FingerBend()].bend = $0.rounded() })
-        let spread = Binding<Float>(get: { clip.hold.fingers[key]?.spread ?? 0 },
-                                    set: { clip.hold.fingers[key, default: FingerBend()].spread = $0.rounded() })
-        Text("\(Self.touch ? "Tap" : "Click") a joint on the hand, then drag it; or choose it here. The fingers hold the same all through the clip.")
-            .font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        Picker("Finger", selection: $finger) {
-            ForEach(Self.fingerNames, id: \.key) { Text($0.name).tag($0.key) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .help("The finger to set. Its joint has a yellow dot on the stage.")
-        Picker("Joint", selection: $part) {
-            Text("Knuckle").tag(1)
-            Text("Middle").tag(2)
-            Text("End").tag(3)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .help("Which joint of the finger: the knuckle, the middle one, or the one by the tip.")
-        HStack {
-            Text("Bend").frame(width: 50, alignment: .leading)
-            Slider(value: bend, in: -60...60)
-                .help("Close the joint towards the palm (right) or open it (left), on top of how the grip closes it. It stops at the handle.")
-            Text("\(Int(bend.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
-        }
-        HStack {
-            Text("Spread").frame(width: 50, alignment: .leading)
-            Slider(value: spread, in: -30...30)
-                .help("Turn the joint sideways: towards the thumb (right) or away from it (left).")
-            Text("\(Int(spread.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
-        }
-        HStack {
-            Button("This joint") { clip.hold.fingers[key] = nil }
-                .help("Put this joint back as the grip closes it.")
-            Button("Whole hand") { clip.hold.fingers = [:] }
-                .help("Put every finger joint of this hand back as the grip closes it.")
-        }
-        .controlSize(.small)
     }
 
     // MARK: Racket
@@ -609,7 +726,7 @@ struct StagePane: View {
         HStack {
             Button {
                 guard let character = BodyCharacter.mannequin, let p = placement(clip, side: side, pose: pose),
-                      let (edits, now) = character.handToRacket(pose, side: side, hold: clip.hold, placed: p, edits: clip.edits(at: self.now(clip)))
+                      let (edits, now) = character.handToRacket(pose, side: side, hold: held(clip), placed: p, edits: clip.edits(at: self.now(clip)))
                 else { return }
                 let before = clip.edits(at: self.now(clip))
                 for (joint, turn) in edits where before[joint] != turn { setJoint(clip, joint, total: turn) }
@@ -826,23 +943,40 @@ struct StagePane: View {
             .background(Color(red: 0.02, green: 0.04, blue: 0.09))
     }
 
-    /// A clip's video floating over the stage: dragged by its bar to where it's wanted; docked again
+    /// A clip's video floating over the stage: dragged by its bar to where it's wanted, made bigger or
+    /// smaller by its corner, zoomed in (pinch, or the buttons) and slid about when zoomed; docked again
     /// beside the stage where there's one stage.
-    private func floating(_ item: (index: Int, clip: Clip), width: CGFloat) -> some View {
+    private func floating(_ item: (index: Int, clip: Clip)) -> some View {
         let i = item.index
+        let w = videoWidths[i], h = w * 0.6, zoom = videoZooms[i]
+        func zoomed(_ z: CGFloat) {
+            let z = min(6, max(1, z))
+            videoZooms[i] = z
+            videoPans[i] = clampedPan(videoPans[i], zoom: z, width: w, height: h)
+        }
         return VStack(spacing: 0) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Capsule().fill(Color.white.opacity(0.5)).frame(width: 28, height: 4)
                 Spacer()
+                Button { zoomed(zoom / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }
+                    .disabled(zoom <= 1)
+                    .help("Zoom out of the video.")
+                Button { zoomed(zoom * 1.5) } label: { Image(systemName: "plus.magnifyingglass") }
+                    .disabled(zoom >= 6)
+                    .help("Zoom into the video (or pinch it). Zoomed in, drag the picture to look round it.")
+                if zoom > 1 {
+                    Button { videoZooms[i] = 1; videoPans[i] = .zero } label: { Text("1×").font(.caption.weight(.semibold)) }
+                        .help("See the whole picture again.")
+                }
                 if !(loaded.count > 1 && !together) {
                     Button { videoFloats = false; videoOffsets = [.zero, .zero] } label: { Image(systemName: "pip.enter") }
-                        .buttonStyle(.plain)
                         .help("Put the video back beside the 3D.")
                 }
             }
+            .buttonStyle(.plain)
             .padding(.horizontal, 8)
-            .frame(height: 18)
-            .background(Color.black.opacity(0.7))
+            .frame(width: w, height: 22)
+            .background(Color.black.opacity(0.75))
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { drag in
@@ -852,12 +986,63 @@ struct StagePane: View {
                 }
                 .onEnded { _ in videoDragFrom[i] = nil })
             .help("Drag the video by this bar to put it anywhere over the 3D.")
-            video(item).frame(width: width, height: width * 0.6)
+            ZStack {
+                video(item)
+                    .frame(width: w, height: h)
+                    .scaleEffect(zoom)
+                    .offset(videoPans[i])
+                    .frame(width: w, height: h)
+                    .clipped()
+                // Over the picture: pinch to zoom, and (zoomed in) drag to slide it.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 1)
+                        .onChanged { drag in
+                            guard videoZooms[i] > 1 else { return }
+                            let start = videoPanFrom[i] ?? videoPans[i]
+                            videoPanFrom[i] = start
+                            videoPans[i] = clampedPan(CGSize(width: start.width + drag.translation.width, height: start.height + drag.translation.height),
+                                                      zoom: videoZooms[i], width: w, height: h)
+                        }
+                        .onEnded { _ in videoPanFrom[i] = nil })
+                    .simultaneousGesture(MagnifyGesture()
+                        .onChanged { pinch in
+                            let start = videoZoomFrom[i] ?? videoZooms[i]
+                            videoZoomFrom[i] = start
+                            zoomed(start * pinch.magnification)
+                        }
+                        .onEnded { _ in videoZoomFrom[i] = nil })
+            }
+            .frame(width: w, height: h)
+            // The corner to make it bigger or smaller (it grows towards the left and down).
+            .overlay(alignment: .bottomLeading) {
+                Image(systemName: "arrow.up.right.and.arrow.down.left")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 22, height: 22)
+                    .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+                    .padding(3)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { drag in
+                            let start = videoSizeFrom[i] ?? videoWidths[i]
+                            videoSizeFrom[i] = start
+                            videoWidths[i] = min(1000, max(140, start - drag.translation.width))
+                            videoPans[i] = clampedPan(videoPans[i], zoom: videoZooms[i], width: videoWidths[i], height: videoWidths[i] * 0.6)
+                        }
+                        .onEnded { _ in videoSizeFrom[i] = nil })
+                    .help("Drag this corner to make the video bigger or smaller.")
+            }
         }
         .foregroundStyle(.white)
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .shadow(radius: 6)
         .offset(videoOffsets[i])
+    }
+
+    /// A zoomed picture's slide kept so its edges never come inside the frame.
+    private func clampedPan(_ pan: CGSize, zoom: CGFloat, width: CGFloat, height: CGFloat) -> CGSize {
+        let x = (zoom - 1) * width / 2, y = (zoom - 1) * height / 2
+        return CGSize(width: min(x, max(-x, pan.width)), height: min(y, max(-y, pan.height)))
     }
 
     private func video(_ item: (index: Int, clip: Clip)) -> some View {
@@ -877,7 +1062,7 @@ struct StagePane: View {
                                // The hand chosen for this clip grips (as round a handle) and holds a
                                // racket, the way its grip says; the other rests.
                                grip: grips[item.index],
-                               racket: grips[item.index] == nil ? nil : item.clip.hold)
+                               racket: grips[item.index] == nil ? nil : held(item.clip))
         }.enumerated().map { at, figure in
             var figure = figure
             let clip = items[at].clip
@@ -891,7 +1076,6 @@ struct StagePane: View {
                 let side = grips[index]
                 switch adjustTab {
                 case .body: figure.marked = bodyPoint
-                case .fingers: figure.marked = side.map { ($0 == .left ? "LeftHand" : "RightHand") + finger + "\(part)" }
                 case .racket, .look: figure.marked = side.map { $0 == .left ? "LeftHand" : "RightHand" }
                 }
                 figure.moving = racketMoving

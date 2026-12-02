@@ -636,6 +636,19 @@ public struct ComparisonView: View {
                 .help(comparison.in3D
                       ? "The bodies in 3D, as the layout shows them: A | B a stage each, A or B alone, Overlay one in the other (on trial). Click for the videos (⌘5)."
                       : "The bodies in 3D in place of the videos, as the layout shows them (on trial) (⌘5)")
+                // One clip shown: its sound, on or off, a click away.
+                if comparison.shown.count == 1, let clip = comparison.shown.first {
+                    Rectangle().fill(Color.white.opacity(0.15)).frame(width: 1, height: 16).padding(.horizontal, 3)
+                    Button { clip.engine.isMuted.toggle() } label: {
+                        Image(systemName: clip.engine.isMuted ? "speaker.slash" : "speaker.wave.2")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.85))
+                            .frame(width: 34, height: 30)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(clip.engine.isMuted ? "The sound is off. Click to hear the video." : "The sound is on. Click to turn it off.")
+                }
                 if bothLoaded {
                     Rectangle().fill(Color.white.opacity(0.15)).frame(width: 1, height: 16).padding(.horizontal, 3)
                     Button {
