@@ -1,9 +1,11 @@
 import AreteMedia
 import Foundation
+import MotionKit
 import Observation
 
 /// Undo and redo for every edit to the comparison: its segments (their In/Out, sync points, speeds,
-/// drawings and overlay placement), adding, renaming and removing them (⌘Z, ⇧⌘Z).
+/// drawings and overlay placement), adding, renaming and removing them, and what's set by hand in 3D
+/// (joints, fingers, the racket and how it looks) (⌘Z, ⇧⌘Z).
 ///
 /// Rather than each edit saying what it changed, the comparison's edits are looked at a moment after
 /// they stop changing (`record`), and the state before is kept. So a sync point dragged across fifty
@@ -14,6 +16,33 @@ final class EditHistory {
         var urls: [URL?]
         var segments: [Segment]
         var index: Int
+        /// Each clip's settings by hand in 3D.
+        var adjusted: [Adjusted]
+    }
+
+    /// What's set by hand in 3D for a clip, as a whole (which layer is set into goes with it, but
+    /// choosing another isn't an edit).
+    struct Adjusted: Equatable {
+        var hold: HandGrip
+        var layers: [EditLayer]
+        var layer: Int
+        var look: RacketLook
+
+        @MainActor init(_ clip: Clip) {
+            hold = clip.hold
+            layers = clip.layers
+            layer = clip.layer
+            look = clip.racketLook
+        }
+
+        func same(as other: Adjusted) -> Bool { hold == other.hold && layers == other.layers && look == other.look }
+
+        @MainActor func apply(to clip: Clip) {
+            clip.hold = hold
+            clip.layers = layers
+            clip.layer = layer
+            clip.racketLook = look
+        }
     }
 
     private var undos: [State] = []
@@ -31,7 +60,8 @@ final class EditHistory {
 
     static func state(of comparison: Comparison) -> State {
         comparison.storeSegment()
-        return State(urls: comparison.clips.map(\.url), segments: comparison.segments, index: comparison.segmentIndex)
+        return State(urls: comparison.clips.map(\.url), segments: comparison.segments, index: comparison.segmentIndex,
+                     adjusted: comparison.clips.map(Adjusted.init))
     }
 
     /// Notes the comparison as it is now: after an edit, the state before it can be undone.
@@ -51,7 +81,7 @@ final class EditHistory {
             return
         }
         // Only another segment chosen: nothing to undo.
-        if before.segments == now.segments { return }
+        if before.segments == now.segments && zip(before.adjusted, now.adjusted).allSatisfy({ $0.same(as: $1) }) { return }
         undos.append(before)
         if undos.count > 200 { undos.removeFirst() }
         redos.removeAll()
@@ -79,6 +109,7 @@ final class EditHistory {
         current = state
         revision += 1
         comparison.segments = state.segments
+        for (clip, adjusted) in zip(comparison.clips, state.adjusted) { adjusted.apply(to: clip) }
         // (Which clip is on top is the comparison's, kept in every segment alike.)
         if let top = state.segments.first?.placement.top { comparison.overlayTop = top }
         comparison.loadSegment(min(state.index, state.segments.count - 1))
