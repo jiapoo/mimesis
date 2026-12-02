@@ -39,6 +39,16 @@ struct StagePane: View {
     /// deep at worst (metres); while checking, how far through (0 to 1).
     @State private var intoBody: (clip: Int, times: [Double], worst: Float)?
     @State private var checking: Double?
+    /// The handles over what's chosen (the racket, or a joint): arrows to move it, rings to turn it, or
+    /// both; along the stage's axes, or its own.
+    @AppStorage("stageGizmo") private var gizmoMode = GizmoMode.turn
+    @AppStorage("stageGizmoLocal") private var localAxes = false
+    /// What was set when a drag on a handle began: the joints then, and the racket.
+    @State private var gizmoFrom: (edits: JointEdits, placed: RacketPlacement?)?
+    /// The joints shown on the body while setting it (dots, and the marks of what's set): all, or none.
+    @AppStorage("stageShowsJoints") private var showsJoints = true
+
+    enum GizmoMode: String, CaseIterable { case move, turn, both, off }
     /// Dragging the racket moves it by itself (else turns it in the hand); up and down only.
     @State private var movesRacket = false
     @AppStorage("stageRacketLiftOnly") private var liftOnly = true
@@ -429,9 +439,57 @@ struct StagePane: View {
                     drag(clip, point: name, side: side, pose: pose, to: ray)
                 }
             },
-            dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: showsDots || bodyPoint != nil,
-            edited: adjustTab == .body ? editedJoints(clip, side: side).compactMap { Self.pointOf[$0] } : [],
-            editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: showsOriginal)
+            dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: showsJoints && (showsDots || bodyPoint != nil),
+            edited: adjustTab == .body && showsJoints ? editedJoints(clip, side: side).compactMap { Self.pointOf[$0] } : [],
+            editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: showsOriginal,
+            gizmo: gizmo(clip, side: side), racketChosen: adjustTab == .racket, chosenColor: Self.color(editedHex))
+    }
+
+    /// The handles over what's chosen, while Edit is on: the racket (in the Racket tab) to move and
+    /// turn about where it's held; a joint (chosen, in a stretch) to turn, everything beyond going with it.
+    private func gizmo(_ clip: Clip, side: BodySide?) -> StageGizmo? {
+        guard editOn, gizmoMode != .off, let (_, _, _, pose) = adjustedBody, let character = BodyCharacter.mannequin else { return nil }
+        let t = now(clip)
+        if adjustTab == .racket, let side {
+            let hold = held(clip)
+            guard let placed = placement(clip, side: side, pose: pose),
+                  let pivot = character.racketPivot(pose, side: side, hold: hold, placed: placed, edits: clip.edits(at: t), clear: !racketMoving)
+            else { return nil }
+            return StageGizmo(origin: pivot.grip, axes: localAxes ? [pivot.across, pivot.along, pivot.face] : [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                              moves: gizmoMode != .turn, turns: gizmoMode != .move, size: 90) { change, ended in
+                let from = gizmoFrom ?? (clip.edits(at: now(clip)), placement(clip, side: side, pose: pose))
+                gizmoFrom = ended ? nil : from
+                racketMoving = !ended
+                guard var start = from.placed else { return }
+                switch change {
+                case .move(let axis, let by):
+                    start.lift += axis * by
+                    setRacket(clip, start)
+                case .turn(let axis, let by):
+                    if let turned = character.racketTurned(start, pose, side: side, hold: held(clip), edits: from.edits, about: axis, by: by) {
+                        setRacket(clip, turned)
+                    }
+                }
+            }
+        }
+        if adjustTab == .body, let point = bodyPoint, let joint = character.parent(of: point), fingerJoint(turnedBy: point, side: side) == nil,
+           canSetJoints(clip) {
+            let hold = side == nil ? nil : held(clip), edits = clip.edits(at: t)
+            guard let at = character.place(of: joint, pose, grip: side, hold: hold, edits: edits) else { return nil }
+            var axes: [SIMD3<Float>] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+            if localAxes, let own = character.jointAxes(joint, end: point, pose, grip: side, hold: hold, edits: edits) {
+                axes = [own.bend, own.twist, own.side]
+            }
+            return StageGizmo(origin: at, axes: axes, moves: false, turns: true, size: 70) { change, ended in
+                let from = gizmoFrom ?? (clip.edits(at: now(clip)), nil)
+                gizmoFrom = ended ? nil : from
+                guard case .turn(let axis, let by) = change,
+                      let total = character.turnJoint(joint, about: axis, pose, grip: side, hold: side == nil ? nil : held(clip), edits: from.edits, by: by)
+                else { return }
+                setJoint(clip, joint, total: total)
+            }
+        }
+        return nil
     }
 
     /// The panel for the clip being set by hand, down the side of the stage: its layers, then the body
@@ -442,6 +500,10 @@ struct StagePane: View {
                 HStack {
                     Text("Clip \(index == 0 ? "A" : "B")").font(.headline)
                     Spacer()
+                    Button { showsJoints.toggle() } label: { Image(systemName: showsJoints ? "circle.grid.cross" : "circle.grid.cross.fill") }
+                        .buttonStyle(.borderless)
+                        .keyboardShortcut("j", modifiers: [])
+                        .help(showsJoints ? "Hide every joint's dot and mark on the body (J)." : "Show the joints' dots and marks on the body again (J).")
                     Toggle(isOn: $editOn) { Label("Edit", systemImage: editOn ? "pencil" : "pencil.slash") }
                         .toggleStyle(.button)
                         .tint(editOn ? Theme.accent : nil)
@@ -465,6 +527,7 @@ struct StagePane: View {
                 .labelsHidden()
                 .padding(.horizontal, 12)
                 .help("Set the body's joints (the fingers too), the racket, or how the racket looks.")
+                if adjustTab != .look { gizmoControls.padding(.horizontal, 12).padding(.top, 8) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         if adjustTab != .look { layerControls(clip) }
@@ -481,6 +544,41 @@ struct StagePane: View {
             .foregroundStyle(.white)
             .onChange(of: adjustTab) { _, tab in camera.distance = Self.distance(tab) }
         }
+    }
+
+    /// The handles over what's chosen: arrows to move it (W), rings to turn it (E), both (R), or none
+    /// (Q); along the stage's axes or its own.
+    private var gizmoControls: some View {
+        HStack(spacing: 8) {
+            Picker("Handles", selection: $gizmoMode) {
+                Label("Move", systemImage: "move.3d").tag(GizmoMode.move)
+                Label("Turn", systemImage: "rotate.3d").tag(GizmoMode.turn)
+                Label("Both", systemImage: "cube.transparent").tag(GizmoMode.both)
+                Label("Off", systemImage: "nosign").tag(GizmoMode.off)
+            }
+            .pickerStyle(.segmented)
+            .labelStyle(.iconOnly)
+            .help("The handles over what's chosen: arrows to move it along an axis (W), rings to turn it about one (E), both (R), or none (Q). Joints only turn. Red, green and blue are X, Y and Z.")
+            Picker("Axes", selection: $localAxes) {
+                Text("World").tag(false)
+                Text("Own").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .help("The handles along the stage's axes (World: X across, Y up, Z towards the front), or the chosen thing's own (a joint: bend, along the part, side; the racket: across its face, along it, the way its strings face).")
+            // (The keys of 3D programs.)
+            Group {
+                Button("") { gizmoMode = .move }.keyboardShortcut("w", modifiers: []).help("Arrows to move (W).")
+                Button("") { gizmoMode = .turn }.keyboardShortcut("e", modifiers: []).help("Rings to turn (E).")
+                Button("") { gizmoMode = .both }.keyboardShortcut("r", modifiers: []).help("Arrows and rings (R).")
+                Button("") { gizmoMode = .off }.keyboardShortcut("q", modifiers: []).help("No handles (Q).")
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
+        .controlSize(.small)
+        .disabled(!editOn)
     }
 
     // MARK: Layers
@@ -623,20 +721,71 @@ struct StagePane: View {
         Task { await clip.engine.seekToTime(t) }
     }
 
-    /// The chosen stretch, close up: its frames from start to end (a tick each, the ones set brighter,
-    /// the chosen joint's in its colour), to go along frame by frame; its ends set again; how it eases
-    /// back to the video beyond them; deleted.
+    /// Every stretch with joints set in this layer, in order: click one to choose it (its close-up
+    /// opens) and go to its start.
+    @ViewBuilder private func spanList(_ clip: Clip) -> some View {
+        let spans = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer].spans.sorted { $0.start < $1.start } : []
+        if !spans.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Stretches").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(Array(spans.enumerated()), id: \.element.id) { n, span in
+                    let chosen = span.id == spanID
+                    let count = span.joints.count + span.fingers.count
+                    HStack(spacing: 6) {
+                        Button {
+                            spanID = span.id
+                            Task { await clip.engine.seekToTime(span.start) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("\(n + 1)").font(.caption.weight(.bold)).frame(width: 18, height: 18)
+                                    .background(Theme.accent.opacity(chosen ? 0.9 : 0.35), in: RoundedRectangle(cornerRadius: 4))
+                                Text(String(format: "%.2f – %.2f s", span.start, span.end)).monospacedDigit()
+                                Spacer()
+                                Text("\(count) joint\(count == 1 ? "" : "s"), \(span.times.count) frame\(span.times.count == 1 ? "" : "s")")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(chosen ? Theme.accent.opacity(0.25) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Stretch \(n + 1): click to open it and go to its start.")
+                        if editOn {
+                            Button(role: .destructive) {
+                                clip.layers[clip.layer].spans.removeAll { $0.id == span.id }
+                                if chosen { spanID = nil }
+                            } label: { Image(systemName: "trash") }
+                                .buttonStyle(.borderless)
+                                .help("Delete stretch \(n + 1) and everything set in it.")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A time as the clip's frame number.
+    private func frameNumber(_ t: Double, _ clip: Clip) -> Int { Int((t / clip.frameLength).rounded()) }
+
+    /// The chosen stretch, close up: the stretch and a little either side (following the time shown
+    /// beyond it), a tick each frame, the frames set (the chosen joint's in its colour); click or drag to
+    /// go along, frame by frame on past its ends; its ends dragged, or set to the frame; how it eases
+    /// back to the video; deleted.
     @ViewBuilder private func spanEditor(_ clip: Clip, side: BodySide?) -> some View {
         if let (at, i, span) = chosenSpan(clip) {
-            let t = now(clip), inside = span.contains(t, near: Self.near)
+            let t = now(clip), inside = span.contains(t, near: Self.near), frame = clip.frameLength
             let joint = bodyPoint.flatMap { BodyCharacter.mannequin?.parent(of: $0) }
             let mine = joint.map { keyTimes(span, $0, side: side) } ?? []
-            let length = max(1e-6, span.end - span.start), frame = clip.frameLength
+            let pad = max(6 * frame, (span.end - span.start) * 0.3)
+            let from = max(clip.trimStart, min(span.start - pad, t - 2 * frame))
+            let to = min(max(clip.trimStart + 0.01, clip.end), max(span.end + pad, t + 2 * frame))
+            let length = max(1e-6, to - from)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "timeline.selection").foregroundStyle(Theme.accent)
                     Text("Stretch").font(.callout.weight(.semibold))
-                    Text(String(format: "%.2f – %.2f s", span.start, span.end)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    Text("frame \(frameNumber(t, clip))").font(.caption).monospacedDigit().foregroundStyle(inside ? Color.secondary : Color.orange)
                     Spacer()
                     Button { spanID = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                         .buttonStyle(.plain)
@@ -644,14 +793,22 @@ struct StagePane: View {
                 }
                 GeometryReader { space in
                     let w = space.size.width
-                    let x = { (s: Double) -> CGFloat in CGFloat((s - span.start) / length) * w }
+                    let x = { (s: Double) -> CGFloat in CGFloat((s - from) / length) * w }
+                    let time = { (x: CGFloat) -> Double in from + Double(min(max(0, x), w) / max(1, w)) * length }
                     let frames = Int((length / frame).rounded())
                     ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 4).fill(Theme.accent.opacity(0.22)).frame(height: 24)
-                        if frames > 0 && frames <= 150 {
+                        Rectangle().fill(Color.white.opacity(0.05)).frame(height: 30)
+                        Rectangle().fill(Theme.accent.opacity(0.28))
+                            .frame(width: max(2, x(span.end) - x(span.start)), height: 30)
+                            .offset(x: x(span.start))
+                        if frames > 0 && frames <= 240 {
                             ForEach(0...frames, id: \.self) { k in
-                                Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 8)
-                                    .offset(x: x(span.start + Double(k) * frame))
+                                let at = (from / frame).rounded(.up) * frame + Double(k) * frame
+                                if at <= to {
+                                    let tenth = frameNumber(at, clip) % 10 == 0
+                                    Rectangle().fill(Color.white.opacity(tenth ? 0.4 : 0.16)).frame(width: 1, height: tenth ? 12 : 7)
+                                        .offset(x: x(at), y: 11)
+                                }
                             }
                         }
                         ForEach(span.times, id: \.self) { k in
@@ -660,28 +817,44 @@ struct StagePane: View {
                                 .frame(width: on ? 4 : 2, height: on ? 20 : 14)
                                 .offset(x: x(k) - (on ? 2 : 1))
                         }
-                        if inside {
-                            Rectangle().fill(Color.yellow).frame(width: 2, height: 28).offset(x: x(min(span.end, max(span.start, t))) - 1)
+                        // The ends, to drag.
+                        ForEach([true, false], id: \.self) { isStart in
+                            let edge = isStart ? span.start : span.end
+                            Capsule().fill(Color.white)
+                                .frame(width: 6, height: 30)
+                                .overlay(Capsule().stroke(Theme.accent, lineWidth: 1.5))
+                                .offset(x: x(edge) - 3)
+                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("closeUp"))
+                                    .onChanged { drag in
+                                        guard editOn else { return }
+                                        let snapped = (time(drag.location.x) / frame).rounded() * frame
+                                        if isStart { reshape(clip, at, i, start: min(snapped, span.end)) } else { reshape(clip, at, i, end: max(snapped, span.start)) }
+                                        Task { await clip.engine.seekToTime(snapped) }
+                                    })
+                                .help(isStart ? "The stretch's start: drag it (Edit on)." : "The stretch's end: drag it (Edit on).")
                         }
+                        Rectangle().fill(Color.yellow).frame(width: 2, height: 36).offset(x: x(t) - 1)
+                            .allowsHitTesting(false)
                     }
-                    .frame(height: 28)
+                    .frame(height: 36)
                     .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                        let to = span.start + Double(min(max(0, drag.location.x), w) / max(1, w)) * length
-                        Task { await clip.engine.seekToTime(to) }
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("closeUp")).onChanged { drag in
+                        let snapped = (time(drag.location.x) / frame).rounded() * frame
+                        Task { await clip.engine.seekToTime(snapped) }
                     })
                 }
-                .frame(height: 28)
-                .help("The stretch close up, a tick each frame: white, a frame with joints set; \(joint == nil ? "" : "in colour, the chosen joint's; ")click or drag to go along it.")
+                .coordinateSpace(name: "closeUp")
+                .frame(height: 36)
+                .help("The stretch close up (the bright band) and a little either side, a tick each frame (longer every tenth): white, a frame with joints set; \(joint == nil ? "" : "in colour, the chosen joint's; ")click or drag to go to a frame; drag the white ends to move them.")
                 HStack(spacing: 6) {
                     Button { Task { await clip.engine.seekToTime(span.start) } } label: { Image(systemName: "backward.end") }
                         .help("To the stretch's first frame.")
-                    Button { Task { await clip.engine.seekToTime(max(span.start, t - frame)) } } label: { Image(systemName: "chevron.left") }
-                        .disabled(t <= span.start + Self.near)
-                        .help("One frame back.")
-                    Button { Task { await clip.engine.seekToTime(min(span.end, t + frame)) } } label: { Image(systemName: "chevron.right") }
-                        .disabled(t >= span.end - Self.near)
-                        .help("One frame on.")
+                    Button { Task { await clip.engine.seekToTime(max(clip.trimStart, t - frame)) } } label: { Image(systemName: "chevron.left") }
+                        .keyboardShortcut(.leftArrow, modifiers: [.option])
+                        .help("One frame back (⌥←), past the stretch's start too.")
+                    Button { Task { await clip.engine.seekToTime(min(clip.end, t + frame)) } } label: { Image(systemName: "chevron.right") }
+                        .keyboardShortcut(.rightArrow, modifiers: [.option])
+                        .help("One frame on (⌥→), past the stretch's end too.")
                     Button { Task { await clip.engine.seekToTime(span.end) } } label: { Image(systemName: "forward.end") }
                         .help("To the stretch's last frame.")
                     Spacer()
@@ -695,21 +868,40 @@ struct StagePane: View {
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
+                // Its ends, to the frame.
+                Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 4) {
+                    ForEach([true, false], id: \.self) { isStart in
+                        let edge = isStart ? span.start : span.end
+                        GridRow {
+                            Text(isStart ? "Start" : "End").frame(width: 34, alignment: .leading)
+                            Text("frame \(frameNumber(edge, clip))").monospacedDigit()
+                            Text(String(format: "%.3f s", edge)).monospacedDigit().foregroundStyle(.secondary)
+                            HStack(spacing: 2) {
+                                Button { nudgeEdge(clip, at, i, start: isStart, by: -frame) } label: { Image(systemName: "minus") }
+                                    .help("\(isStart ? "Start" : "End") one frame earlier.")
+                                Button { nudgeEdge(clip, at, i, start: isStart, by: frame) } label: { Image(systemName: "plus") }
+                                    .help("\(isStart ? "Start" : "End") one frame later.")
+                                Button(isStart ? "Here" : "Here") {
+                                    if isStart { reshape(clip, at, i, start: min(t, span.end)) } else { reshape(clip, at, i, end: max(t, span.start)) }
+                                }
+                                .help(isStart ? "Start the stretch at the frame shown." : "End the stretch at the frame shown.")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                .font(.caption)
+                .controlSize(.small)
+                .disabled(!editOn)
                 HStack(spacing: 6) {
-                    Button("Start here") { reshape(clip, at, i, start: t) }
-                        .disabled(t >= span.end)
-                        .help("Begin the stretch at this frame (frames set before it are let go).")
-                    Button("End here") { reshape(clip, at, i, end: t) }
-                        .disabled(t <= span.start)
-                        .help("End the stretch at this frame (frames set after it are let go).")
-                    Picker("Eases", selection: Binding(get: { span.fade }, set: { clip.layers[at].spans[i].fade = $0 })) {
-                        Text("Cut").tag(0.0)
-                        Text("Ease 0.1 s").tag(0.1)
-                        Text("Ease ¼ s").tag(0.25)
+                    Picker("Beyond its ends", selection: Binding(get: { span.fade }, set: { clip.layers[at].spans[i].fade = $0 })) {
+                        Text("Cut back").tag(0.0)
+                        Text("Ease back 0.1 s").tag(0.1)
+                        Text("Ease back ¼ s").tag(0.25)
                     }
                     .labelsHidden()
                     .fixedSize()
-                    .help("Beyond its ends: straight back to the video (cut), or eased back to it over a little time.")
+                    .help("Beyond its ends: straight back to the video, or eased back to it over a little time.")
                     Spacer()
                     Button(role: .destructive) {
                         clip.layers[at].spans.remove(at: i)
@@ -720,12 +912,23 @@ struct StagePane: View {
                 .controlSize(.small)
                 .disabled(!editOn)
                 if !inside {
-                    Text("This frame is outside the stretch: go into it to set the joints.")
+                    Text("This frame is outside the stretch: joints can be set only in it (or move its ends here).")
                         .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(8)
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    /// A stretch's start (or end) a frame earlier or later, kept in the clip and before (after) the other end.
+    private func nudgeEdge(_ clip: Clip, _ at: Int, _ i: Int, start: Bool, by step: Double) {
+        let span = clip.layers[at].spans[i]
+        if start {
+            reshape(clip, at, i, start: min(span.end, max(clip.trimStart, span.start + step)))
+        } else {
+            reshape(clip, at, i, end: max(span.start, min(clip.end, span.end + step)))
         }
     }
 
@@ -884,6 +1087,7 @@ struct StagePane: View {
         let edited = editedJoints(clip, side: side)
         let settable = canSetJoints(clip)
         jointTimeline(clip)
+        spanList(clip)
         spanEditor(clip, side: side)
         if chosenSpan(clip) == nil {
             Text(editOn ? "Drag along the timeline to choose a stretch of the clip (or click one). Set the joints at its start, its end and any frames between: they're worked out smoothly from those, and nothing outside it changes."
@@ -1281,6 +1485,22 @@ struct StagePane: View {
 
     @ViewBuilder private func racketSetControls(_ clip: Clip, side: BodySide, pose: Pose3D) -> some View {
         let here = keyHere(clip)
+        HStack {
+            Text("Hand on the handle").frame(alignment: .leading)
+            Spacer()
+            Button { clip.hold.chokedUp = max(-0.03, clip.hold.chokedUp - 0.005) } label: { Image(systemName: "arrow.down") }
+                .disabled(clip.hold.chokedUp <= -0.03 + 1e-4)
+                .help("The hand half a centimetre nearer the butt: less of the handle below it.")
+            Text(String(format: "%+.1f cm", clip.hold.chokedUp * 100)).monospacedDigit().frame(width: 58)
+            Button { clip.hold.chokedUp = min(0.06, clip.hold.chokedUp + 0.005) } label: { Image(systemName: "arrow.up") }
+                .disabled(clip.hold.chokedUp >= 0.06 - 1e-4)
+                .help("The hand half a centimetre further up the handle (choked up): more of the handle below it.")
+            Button("0") { clip.hold.chokedUp = 0 }
+                .disabled(clip.hold.chokedUp == 0)
+                .help("The hand where it usually is: the butt against the heel of the hand.")
+        }
+        .controlSize(.small)
+        .help("Where the hand holds the handle, all through the clip.")
         let keys = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer].racket : []
         let placed = placement(clip, side: side, pose: pose)
         let size = Binding<Float>(get: { placed?.size ?? 1 },
