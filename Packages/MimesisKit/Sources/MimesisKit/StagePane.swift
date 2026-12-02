@@ -27,7 +27,7 @@ struct StagePane: View {
     /// What's being set by hand: the body (its fingers too), the racket, or how the racket looks.
     @State private var adjustTab = AdjustTab.body
     /// The point on the body being moved (its joint's whole name): dragging it turns the joint before it.
-    @State private var bodyPoint = "RightForeArm"
+    @State private var bodyPoint: String?
     /// Dragging the racket moves it by itself (else turns it in the hand); up and down only.
     @State private var movesRacket = false
     @AppStorage("stageRacketLiftOnly") private var liftOnly = true
@@ -41,7 +41,8 @@ struct StagePane: View {
     /// The videos float over the stage (dragged where wanted) instead of standing beside it.
     @AppStorage("stageVideoFloats") private var videoFloats = false
     /// Where each floating video has been dragged to, from its corner.
-    @State private var videoOffsets: [CGSize] = [.zero, .zero]
+    /// Where each floating video's top left is on its stage (nil: the top right).
+    @State private var videoOrigins: [CGPoint?] = [nil, nil]
     @State private var videoDragFrom: [CGSize?] = [nil, nil]
     /// Each floating video's width, how far it's zoomed in (1: the whole picture) and where it's slid to then.
     @State private var videoWidths: [CGFloat] = [240, 240]
@@ -54,6 +55,19 @@ struct StagePane: View {
     @AppStorage("stageShowsDots") private var showsDots = true
     @AppStorage("stageDotColor") private var dotHex = "#33CCFF"
     @AppStorage("stageDotSize") private var dotSize = 9.0
+    /// A joint set by hand: marked where it is now, and (on) where it was; the body as found, faint, behind.
+    @AppStorage("stageEditedColor") private var editedHex = "#FF9F0A"
+    @AppStorage("stageOriginalColor") private var originalHex = "#B0B0B0"
+    @AppStorage("stageShowsOriginal") private var showsOriginal = true
+    @AppStorage("stageShowsGhost") private var showsGhost = false
+    /// Undo and redo of what's set by hand: each step the clip's settings before it. A step is taken
+    /// when a change settles (a drag let go, a slider let go, a button).
+    @State private var undoSteps: [(clip: Int, before: Adjustments)] = []
+    @State private var redoSteps: [(clip: Int, after: Adjustments)] = []
+    @State private var undoBase: [Int: Adjustments] = [:]
+    @State private var undoTask: Task<Void, Never>?
+    @State private var dragging = false
+    @State private var sliding = false
 
     private static let colors: [Color] = [Theme.accent, Color(red: 0.3, green: 0.85, blue: 1)]
     /// The clips the layout shows: A, B, or both.
@@ -101,10 +115,9 @@ struct StagePane: View {
                     layout {
                         ForEach(items, id: \.index) { item in
                             stage([item])
-                                // Its clip, small, in a corner under the options: drag it where it's wanted.
-                                .overlay(alignment: .topTrailing) {
-                                    if showsVideo { floating(item)
-                                        .padding(.top, 52).padding(.trailing, 10) }
+                                // Its clip, small, floating over its stage: drag it where it's wanted.
+                                .overlay {
+                                    if showsVideo { GeometryReader { g in floating(item, in: g.size, slot: 0) } }
                                 }
                         }
                     }
@@ -118,21 +131,30 @@ struct StagePane: View {
                             VStack(spacing: 1) {
                                 ForEach(items, id: \.index) { item in
                                     video(item)
+                                        .allowsHitTesting(false)
+                                        // Pressed and held: it floats over the 3D, to be dragged anywhere.
+                                        .overlay {
+                                            Color.clear
+                                                .contentShape(Rectangle())
+                                                .onLongPressGesture(minimumDuration: 0.3) { float() }
+                                                .help("Press and hold the video to float it over the 3D: then drag it anywhere, make it bigger or smaller by its corner, and zoom into it.")
+                                        }
                                         .overlay(alignment: .topTrailing) {
-                                            Button { videoFloats = true } label: { Image(systemName: "pip.exit") }
+                                            Button { float() } label: { Image(systemName: "pip.exit") }
                                                 .buttonStyle(ChipStyle(active: false))
                                                 .padding(6)
-                                                .help("Float the video over the 3D, to drag it where you want it.")
+                                                .help("Float the video over the 3D, to drag it where you want it (or press and hold the video).")
                                         }
                                 }
                             }
                             .frame(maxWidth: 260)
                         }
                         stage(items)
-                            .overlay(alignment: .topTrailing) {
+                            .overlay {
                                 if showsVideo && videoFloats {
-                                    VStack(alignment: .trailing, spacing: 8) { ForEach(items, id: \.index) { floating($0) } }
-                                        .padding(.top, 52).padding(.trailing, 10)
+                                    GeometryReader { g in
+                                        ForEach(Array(items.enumerated()), id: \.element.index) { slot, item in floating(item, in: g.size, slot: slot) }
+                                    }
                                 }
                             }
                             .overlay(alignment: .top) { controls.padding(10) }
@@ -297,7 +319,8 @@ struct StagePane: View {
     /// (fingers too) as dots, and the racket's head.
     private var editing: StageEditing? {
         guard let (index, clip, side, _) = adjustedBody, let character = BodyCharacter.mannequin else { return nil }
-        var pickable: [String] = adjustTab == .body ? character.draggableJoints : []
+        // A joint chosen: only it (and the racket); none: every joint, to choose one.
+        var pickable: [String] = adjustTab == .body ? (bodyPoint.map { [$0] } ?? character.draggableJoints) : []
         if side != nil { pickable.append(StageEditing.racket) }
         return StageEditing(
             figure: index == 0 ? "A" : "B",
@@ -306,10 +329,12 @@ struct StagePane: View {
                 if name == StageEditing.racket {
                     if adjustTab != .look { adjustTab = .racket }
                 } else {
-                    bodyPoint = name
+                    choose(name)
                 }
             },
             drag: { name, ray, ended in
+                dragging = !ended
+                defer { if ended { commitUndo() } }
                 guard let (_, _, side, pose) = adjustedBody, let character = BodyCharacter.mannequin else { return }
                 let edits = clip.edits(at: now(clip))
                 if name == StageEditing.racket {
@@ -336,7 +361,9 @@ struct StagePane: View {
                     drag(clip, point: name, side: side, pose: pose, to: ray)
                 }
             },
-            dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: showsDots)
+            dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: showsDots || bodyPoint != nil,
+            edited: adjustTab == .body ? editedJoints(clip, side: side).compactMap { Self.pointOf[$0] } : [],
+            editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: showsOriginal)
     }
 
     /// The panel for the clip being set by hand, down the side of the stage: its layers, then the body
@@ -347,6 +374,14 @@ struct StagePane: View {
                 HStack {
                     Text("Clip \(index == 0 ? "A" : "B")").font(.headline)
                     Spacer()
+                    Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                        .keyboardShortcut("z", modifiers: .command)
+                        .disabled(!undoSteps.contains { $0.clip == index })
+                        .help("Undo what you last set by hand (⌘Z).")
+                    Button { redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                        .disabled(!redoSteps.contains { $0.clip == index })
+                        .help("Redo what you undid (⇧⌘Z).")
                     Button("Done") { adjust(index) }
                         .keyboardShortcut(.defaultAction)
                         .controlSize(.small)
@@ -379,6 +414,16 @@ struct StagePane: View {
             .background(Color(white: 0.09))
             .foregroundStyle(.white)
             .onChange(of: adjustTab) { _, tab in camera.distance = Self.distance(tab) }
+            // A change settled: a step to undo.
+            .onChange(of: adjustments(clip)) { _, _ in
+                undoTask?.cancel()
+                undoTask = Task {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled else { return }
+                    commitUndo()
+                }
+            }
+            .onAppear { if undoBase[index] == nil { undoBase[index] = adjustments(clip) } }
         }
     }
 
@@ -520,163 +565,280 @@ struct StagePane: View {
         return side.isEmpty ? said : side + said
     }
 
-    /// The joints that can be turned by hand, in groups down the body, each with the point dragged to
-    /// turn it (the end of its part: the wrist for the elbow).
-    private static let jointGroups: [(name: String, joints: [(joint: String, point: String)])] = {
+    /// A joint in the tree: the joint that turns, the point dragged to turn it (the end of its part:
+    /// the wrist for the elbow), and its name within its group.
+    struct JointItem: Hashable {
+        var joint: String
+        var point: String
+        var name: String
+    }
+
+    /// The joints that can be turned by hand, down the body: each group a chain from the body out
+    /// (a hand: a row for each finger, from the knuckle to the end).
+    private static let jointTree: [(name: String, icon: String, rows: [[JointItem]])] = {
         guard let character = BodyCharacter.mannequin else { return [] }
-        // (A joint with more than one part beyond it is dragged by its main one: the chest by the neck,
-        // the hips by the lower back, the wrist by the middle finger's knuckle.)
+        let point = pointOf
+        func item(_ joint: String, _ name: String) -> JointItem? { point[joint].map { JointItem(joint: joint, point: $0, name: name) } }
+        func rows(_ list: [(String, String)]) -> [[JointItem]] { list.compactMap { item($0.0, $0.1) }.map { [$0] } }
+        _ = character
+        var tree: [(String, String, [[JointItem]])] = [
+            ("Body and head", "figure.stand", rows([("Hips", "Hips (the whole body)"), ("Spine", "Lower back"), ("Spine1", "Middle of the back"),
+                                                    ("Spine2", "Chest"), ("Neck", "Neck"), ("Head", "Head")])),
+        ]
+        for side in ["Right", "Left"] {
+            tree.append(("\(side) arm", "figure.arms.open", rows([(side + "Shoulder", "Shoulder blade"), (side + "Arm", "Shoulder"),
+                                                                    (side + "ForeArm", "Elbow"), (side + "Hand", "Wrist")])))
+            let fingers = [("Thumb", "Thumb"), ("Index", "First"), ("Middle", "Middle"), ("Ring", "Ring"), ("Pinky", "Little")]
+            tree.append(("\(side) hand", "hand.raised", fingers.map { f, name in
+                (1...3).compactMap { item(side + "Hand" + f + "\($0)", name) }
+            }.filter { !$0.isEmpty }))
+        }
+        for side in ["Right", "Left"] {
+            tree.append(("\(side) leg", "figure.walk", rows([(side + "UpLeg", "Hip"), (side + "Leg", "Knee"), (side + "Foot", "Ankle")])))
+        }
+        return tree.map { (name: $0.0, icon: $0.1, rows: $0.2) }
+    }()
+
+    /// The point dragged to turn each joint: the end of its part (a joint with more than one part
+    /// beyond it by its main one: the chest by the neck, the hips by the lower back, the wrist by the
+    /// middle finger's knuckle).
+    private static let pointOf: [String: String] = {
+        guard let character = BodyCharacter.mannequin else { return [:] }
         var points: [String: String] = [:]
         for point in character.draggableJoints {
             guard let joint = character.parent(of: point) else { continue }
-            let main = point.hasSuffix("Shoulder") || point.hasSuffix("UpLeg")
-            if points[joint] == nil || !main && (points[joint]!.hasSuffix("Shoulder") || points[joint]!.hasSuffix("UpLeg")) { points[joint] = point }
+            let side = point.hasSuffix("Shoulder") || point.hasSuffix("UpLeg")
+            if points[joint] == nil || !side && (points[joint]!.hasSuffix("Shoulder") || points[joint]!.hasSuffix("UpLeg")) { points[joint] = point }
         }
-        let order = character.draggableJoints.compactMap { character.parent(of: $0) }
-        var seen: Set<String> = []
-        let joints = order.filter { seen.insert($0).inserted }
-        func group(_ test: (String) -> Bool) -> [(joint: String, point: String)] {
-            joints.filter(test).compactMap { j in points[j].map { (j, $0) } }
-        }
-        func limb(_ side: String, _ parts: [String]) -> (String) -> Bool { { j in parts.contains { j == side + $0 } } }
-        func hand(_ side: String) -> (String) -> Bool { { j in j.hasPrefix(side + "Hand") && j.count > (side + "Hand").count } }
-        return [
-            ("Body and head", group { !$0.hasPrefix("Left") && !$0.hasPrefix("Right") }),
-            ("Right arm", group(limb("Right", ["Shoulder", "Arm", "ForeArm", "Hand"]))),
-            ("Right hand", group(hand("Right"))),
-            ("Left arm", group(limb("Left", ["Shoulder", "Arm", "ForeArm", "Hand"]))),
-            ("Left hand", group(hand("Left"))),
-            ("Right leg", group(limb("Right", ["UpLeg", "Leg", "Foot"]))),
-            ("Left leg", group(limb("Left", ["UpLeg", "Leg", "Foot"]))),
-        ]
+        return points
     }()
 
-    @State private var openGroups: Set<String> = ["Body and head", "Right arm", "Left arm"]
+    /// The joints turned by hand at the time shown (by any layer that's on, or the fingers for the whole clip).
+    private func editedJoints(_ clip: Clip, side: BodySide?) -> Set<String> {
+        var out = Set(clip.edits(at: now(clip)).filter { abs($0.value.angle) > 0.005 }.keys)
+        if let side {
+            let prefix = (side == .left ? "Left" : "Right") + "Hand"
+            for (finger, bend) in held(clip).fingers where !bend.isZero { out.insert(prefix + finger) }
+        }
+        return out
+    }
+
+    @State private var openGroups: Set<String> = ["Body and head", "Right arm"]
 
     @ViewBuilder private func bodyControls(_ clip: Clip, side: BodySide?, pose: Pose3D) -> some View {
         let character = BodyCharacter.mannequin
-        let turned = character?.parent(of: bodyPoint)
-        let finger = fingerJoint(turnedBy: bodyPoint, side: side)
-        Text("\(Self.touch ? "Tap" : "Click") a dot on the body or a joint below, then drag the white dot: the joint turns, and everything beyond goes with it. Set at this moment, in this layer.")
-            .font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        HStack {
-            Text(turned.map(Self.label) ?? "–").font(.callout.weight(.semibold))
-            Spacer()
-            steps(clip)
-        }
-        if let finger, let side {
-            let now = held(clip).fingers[finger] ?? FingerBend()
-            let bend = Binding<Float>(get: { now.bend }, set: { setFinger(clip, finger, total: FingerBend(bend: $0.rounded(), spread: now.spread)) })
-            let spread = Binding<Float>(get: { now.spread }, set: { setFinger(clip, finger, total: FingerBend(bend: now.bend, spread: $0.rounded())) })
-            HStack {
-                Text("Bend").frame(width: 50, alignment: .leading)
-                Slider(value: bend, in: -60...60)
-                    .help("Close the joint towards the palm (right) or open it (left), on top of how the grip closes it. It stops at the handle.")
-                Text("\(Int(bend.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
-            }
-            HStack {
-                Text("Spread").frame(width: 50, alignment: .leading)
-                Slider(value: spread, in: -30...30)
-                    .help("Turn the joint sideways: towards the thumb (right) or away from it (left).")
-                Text("\(Int(spread.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
-            }
-            Text("The \(side == .left ? "left" : "right") hand holds the racket: its fingers never go into the handle.")
-                .font(.caption).foregroundStyle(.secondary)
-        } else if let turned {
-            ForEach([("Bend", BodyCharacter.TurnWay.bend, "forwards or back"), ("Side", .side, "to one side or the other"),
-                     ("Twist", .twist, "about the part's own length")], id: \.0) { name, way, said in
-                HStack(spacing: 4) {
-                    Text(name).frame(width: 50, alignment: .leading)
-                    ForEach([-10, -2, 2, 10], id: \.self) { degrees in
-                        Button("\(degrees > 0 ? "+" : "")\(degrees)°") {
-                            guard let character, let total = character.turnJoint(turned, end: bodyPoint, way, pose, grip: side,
-                                                                              hold: side == nil ? nil : held(clip), edits: clip.edits(at: now(clip)),
-                                                                              by: Float(degrees)) else { return }
-                            setJoint(clip, turned, total: total)
-                        }
-                        .help("Turn the \(Self.label(turned).lowercased()) \(abs(degrees))° \(said).")
-                    }
+        let turned = bodyPoint.flatMap { character?.parent(of: $0) }
+        let finger = bodyPoint.flatMap { fingerJoint(turnedBy: $0, side: side) }
+        let edited = editedJoints(clip, side: side)
+        if let turned, let point = bodyPoint {
+            HStack(spacing: 6) {
+                if edited.contains(turned) {
+                    Rectangle().fill(Self.color(editedHex)).frame(width: 8, height: 8).rotationEffect(.degrees(45))
+                        .help("This joint is set by hand here.")
                 }
-                .controlSize(.small)
+                Text(Self.label(turned)).font(.callout.weight(.semibold))
+                Button { bodyPoint = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Choose another joint: every joint shows as a dot again (Esc).")
+                Spacer()
+                steps(clip)
             }
+            Text("Drag the white dot on the body: only this joint turns, and everything beyond it goes with it. Set at this moment, in this layer.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let finger, let side {
+                let now = held(clip).fingers[finger] ?? FingerBend()
+                let bend = Binding<Float>(get: { now.bend }, set: { setFinger(clip, finger, total: FingerBend(bend: $0.rounded(), spread: now.spread)) })
+                let spread = Binding<Float>(get: { now.spread }, set: { setFinger(clip, finger, total: FingerBend(bend: now.bend, spread: $0.rounded())) })
+                HStack {
+                    Text("Bend").frame(width: 50, alignment: .leading)
+                    Slider(value: bend, in: -60...60, onEditingChanged: { sliding = $0; if !$0 { commitUndo() } })
+                        .help("Close the joint towards the palm (right) or open it (left), on top of how the grip closes it. It stops at the handle.")
+                    Text("\(Int(bend.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
+                }
+                HStack {
+                    Text("Spread").frame(width: 50, alignment: .leading)
+                    Slider(value: spread, in: -30...30, onEditingChanged: { sliding = $0; if !$0 { commitUndo() } })
+                        .help("Turn the joint sideways: towards the thumb (right) or away from it (left).")
+                    Text("\(Int(spread.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
+                }
+                Text("The \(side == .left ? "left" : "right") hand holds the racket: its fingers never go into the handle.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach([("Bend", BodyCharacter.TurnWay.bend, "forwards or back"), ("Side", .side, "to one side or the other"),
+                         ("Twist", .twist, "about the part's own length")], id: \.0) { name, way, said in
+                    HStack(spacing: 4) {
+                        Text(name).frame(width: 50, alignment: .leading)
+                        ForEach([-10, -2, 2, 10], id: \.self) { degrees in
+                            Button("\(degrees > 0 ? "+" : "")\(degrees)°") {
+                                guard let character, let total = character.turnJoint(turned, end: point, way, pose, grip: side,
+                                                                                  hold: side == nil ? nil : held(clip), edits: clip.edits(at: now(clip)),
+                                                                                  by: Float(degrees)) else { return }
+                                setJoint(clip, turned, total: total)
+                            }
+                            .help("Turn the \(Self.label(turned).lowercased()) \(abs(degrees))° \(said).")
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+            HStack {
+                Button("Here") {
+                    let at = layer(clip), t = now(clip)
+                    if let finger { clip.layers[at].set(finger: finger, FingerBend(), at: t, near: Self.near) }
+                    else { clip.layers[at].set(turned, simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), at: t, near: Self.near) }
+                }
+                .help("Remove this joint's moment here, in this layer: it swings from the moment before to the one after.")
+                Button("All through") {
+                    guard clip.layers.indices.contains(clip.layer) else { return }
+                    if let finger { clip.layers[clip.layer].fingers[finger] = nil } else { clip.layers[clip.layer].joints[turned] = nil }
+                }
+                .help("Put this joint back as the video (or the grip) has it all through the clip, in this layer.")
+                Spacer()
+                Button("Whole body") {
+                    guard clip.layers.indices.contains(clip.layer) else { return }
+                    clip.layers[clip.layer].joints = [:]
+                    clip.layers[clip.layer].fingers = [:]
+                }
+                .help("Put every joint and finger back as the video and the grip have them, in this layer (the racket set in it stays).")
+            }
+            .controlSize(.small)
+        } else {
+            Text("Choose a joint below, or \(Self.touch ? "tap" : "click") its dot on the body. Then only that joint shows, and you drag it to turn it.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        HStack {
-            Button("Here") {
-                guard let turned else { return }
-                let at = layer(clip), t = now(clip)
-                if let finger { clip.layers[at].set(finger: finger, FingerBend(), at: t, near: Self.near) }
-                else { clip.layers[at].set(turned, simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), at: t, near: Self.near) }
-            }
-            .help("Remove this joint's moment here, in this layer: it swings from the moment before to the one after.")
-            Button("This joint") {
-                guard let turned, clip.layers.indices.contains(clip.layer) else { return }
-                if let finger { clip.layers[clip.layer].fingers[finger] = nil } else { clip.layers[clip.layer].joints[turned] = nil }
-            }
-            .help("Put this joint back as the video (or the grip) has it all through the clip, in this layer.")
-            Button("Whole body") {
-                guard clip.layers.indices.contains(clip.layer) else { return }
-                clip.layers[clip.layer].joints = [:]
-                clip.layers[clip.layer].fingers = [:]
-            }
-            .help("Put every joint and finger back as the video and the grip have them, in this layer (the racket set in it stays).")
-        }
-        .controlSize(.small)
-        .disabled(turned == nil)
         Divider().padding(.vertical, 2)
-        jointList(clip, side: side)
+        jointTree(clip, side: side, edited: edited)
         Divider().padding(.vertical, 2)
-        dotControls
+        markControls
     }
 
-    /// Every joint that can be turned, in groups: the one chosen highlighted; one with a moment set in
-    /// this layer has a dot.
-    private func jointList(_ clip: Clip, side: BodySide?) -> some View {
-        let chosen = BodyCharacter.mannequin?.parent(of: bodyPoint)
-        let layer = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer] : nil
-        let prefix = side.map { ($0 == .left ? "Left" : "Right") + "Hand" }
-        return VStack(alignment: .leading, spacing: 2) {
-            ForEach(Self.jointGroups, id: \.name) { group in
+    /// Every joint that can be turned, in groups down the body: the one chosen highlighted, those set
+    /// by hand here marked with a diamond (and counted on their group).
+    private func jointTree(_ clip: Clip, side: BodySide?, edited: Set<String>) -> some View {
+        let chosen = bodyPoint.flatMap { BodyCharacter.mannequin?.parent(of: $0) }
+        let mark = Self.color(editedHex)
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(Self.jointTree, id: \.name) { group in
+                let count = group.rows.flatMap { $0 }.filter { edited.contains($0.joint) }.count
+                let holdsRacket = side.map { group.name == ($0 == .left ? "Left hand" : "Right hand") } ?? false
                 DisclosureGroup(isExpanded: Binding(get: { openGroups.contains(group.name) },
                                                     set: { if $0 { openGroups.insert(group.name) } else { openGroups.remove(group.name) } })) {
-                    ForEach(group.joints, id: \.joint) { item in
-                        let finger = prefix.flatMap { p in item.joint.hasPrefix(p) && item.joint.count > p.count ? String(item.joint.dropFirst(p.count)) : nil }
-                        let set = finger.map { layer?.fingers[$0] != nil } ?? (layer?.joints[item.joint] != nil)
-                        Button {
-                            bodyPoint = item.point
-                        } label: {
-                            HStack {
-                                Text(Self.label(item.joint))
-                                Spacer()
-                                if set { Circle().fill(Self.color(dotHex)).frame(width: 6, height: 6) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(group.rows, id: \.self) { row in
+                            if row.count == 1, let item = row.first {
+                                jointRow(item, chosen: chosen == item.joint, edited: edited.contains(item.joint), mark: mark)
+                            } else if let first = row.first {
+                                // A finger: its knuckle, middle and end joints side by side.
+                                HStack(spacing: 4) {
+                                    Text(first.name).frame(width: 52, alignment: .leading).foregroundStyle(.secondary)
+                                    ForEach(Array(row.enumerated()), id: \.element) { k, item in
+                                        let on = chosen == item.joint
+                                        Button { choose(item.point) } label: {
+                                            HStack(spacing: 3) {
+                                                Text(["Knuckle", "Middle", "End"][min(2, k)])
+                                                if edited.contains(item.joint) {
+                                                    Rectangle().fill(mark).frame(width: 6, height: 6).rotationEffect(.degrees(45))
+                                                }
+                                            }
+                                            .font(.caption)
+                                            .padding(.horizontal, 6).padding(.vertical, 3)
+                                            .frame(maxWidth: .infinity)
+                                            .background(on ? Theme.accent.opacity(0.45) : Color.white.opacity(0.07), in: Capsule())
+                                            .contentShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("The \(Self.label(item.joint).lowercased())\(edited.contains(item.joint) ? ": set by hand here" : "").")
+                                    }
+                                }
+                                .padding(.leading, 14)
                             }
-                            .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(item.joint == chosen ? Theme.accent.opacity(0.35) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .help("Choose the \(Self.label(item.joint).lowercased()), then drag the white dot on the body to turn it\(set ? ". It's set in this layer." : ".")")
                     }
+                    .padding(.top, 2)
                 } label: {
-                    Text(group.name).font(.callout.weight(.semibold))
+                    HStack(spacing: 6) {
+                        Image(systemName: group.icon).frame(width: 18).foregroundStyle(.secondary)
+                        Text(group.name).font(.callout.weight(.semibold))
+                        if holdsRacket { Image(systemName: "tennis.racket").font(.caption).foregroundStyle(.secondary) }
+                        Spacer()
+                        if count > 0 {
+                            Text("\(count) set").font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(mark.opacity(0.85), in: Capsule())
+                                .foregroundStyle(.black)
+                                .help("\(count) joint\(count == 1 ? "" : "s") here set by hand at this moment.")
+                        }
+                    }
                 }
             }
         }
         .font(.callout)
     }
 
-    /// The dots on the joints: shown or not, their colour and size.
-    private var dotControls: some View {
-        HStack {
-            Toggle("Dots", isOn: $showsDots)
-                .help("Show a dot on every joint you can drag (the chosen one white and bigger).")
-            ColorPicker("", selection: hexColor($dotHex), supportsOpacity: false)
-                .labelsHidden()
-                .disabled(!showsDots)
-                .help("The dots' colour.")
-            Slider(value: $dotSize, in: 5...20)
-                .disabled(!showsDots)
-                .help("How big the dots are.")
+    /// One joint of a chain: a line down the left joins it to the joints before and after it.
+    private func jointRow(_ item: JointItem, chosen: Bool, edited: Bool, mark: Color) -> some View {
+        Button { choose(item.point) } label: {
+            HStack(spacing: 8) {
+                Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1.5)
+                Circle().fill(chosen ? Color.white : Color.white.opacity(0.35)).frame(width: 6, height: 6)
+                Text(item.name)
+                Spacer()
+                if edited { Rectangle().fill(mark).frame(width: 7, height: 7).rotationEffect(.degrees(45)) }
+            }
+            .padding(.leading, 12).padding(.trailing, 6)
+            .frame(height: 24)
+            .background(chosen ? Theme.accent.opacity(0.4) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Choose the \(item.name.lowercased()), then drag its white dot on the body\(edited ? ". Set by hand here (the diamond)." : ".")")
+    }
+
+    /// A joint chosen to set: only it shows on the body, and its group opens.
+    private func choose(_ point: String) {
+        bodyPoint = point
+        if let joint = BodyCharacter.mannequin?.parent(of: point),
+           let group = Self.jointTree.first(where: { $0.rows.flatMap { $0 }.contains { $0.joint == joint } }) {
+            openGroups.insert(group.name)
+        }
+    }
+
+    /// What shows on the body while setting it: the dots, where a joint set by hand is now and where it
+    /// was, the body as it was found; their colours and size.
+    private var markControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Show").font(.callout.weight(.semibold))
+            HStack {
+                Toggle("Dots", isOn: $showsDots)
+                    .help("With no joint chosen, a dot on every joint you can choose.")
+                Spacer()
+                ColorPicker("", selection: hexColor($dotHex), supportsOpacity: false).labelsHidden()
+                    .help("The dots' colour (the chosen one is white).")
+            }
+            HStack {
+                Toggle("Set by hand", isOn: .constant(true)).disabled(true)
+                    .help("A joint set by hand is marked with a diamond where it is now.")
+                Spacer()
+                ColorPicker("", selection: hexColor($editedHex), supportsOpacity: false).labelsHidden()
+                    .help("The colour of a joint set by hand, where it is now.")
+            }
+            HStack {
+                Toggle("Where it was", isOn: $showsOriginal)
+                    .help("A ring where each joint set by hand was, joined to where it is now by a dotted line.")
+                Spacer()
+                ColorPicker("", selection: hexColor($originalHex), supportsOpacity: false).labelsHidden()
+                    .help("The colour of where a joint was.")
+            }
+            Toggle("The body as found", isOn: $showsGhost)
+                .help("The body as found in the video, faint, behind the one set by hand: to see all that's changed at once.")
+            HStack {
+                Text("Size")
+                Slider(value: $dotSize, in: 5...20)
+                    .help("How big the dots and marks are.")
+            }
         }
         .controlSize(.small)
     }
@@ -943,17 +1105,33 @@ struct StagePane: View {
             .background(Color(red: 0.02, green: 0.04, blue: 0.09))
     }
 
-    /// A clip's video floating over the stage: dragged by its bar to where it's wanted, made bigger or
-    /// smaller by its corner, zoomed in (pinch, or the buttons) and slid about when zoomed; docked again
-    /// beside the stage where there's one stage.
-    private func floating(_ item: (index: Int, clip: Clip)) -> some View {
+    /// The docked videos float over the 3D, each where it stood (the top left, one under the other).
+    private func float() {
+        videoOrigins = [CGPoint(x: 10, y: 52), CGPoint(x: 10, y: 52 + videoWidths[0] * 0.6 + 40)]
+        withAnimation(.easeOut(duration: 0.2)) { videoFloats = true }
+    }
+
+    /// A clip's video floating over the stage (a space `size` big): dragged by its bar or by the picture
+    /// to anywhere (it's kept on the stage), made bigger or smaller by its bottom-right corner, zoomed in
+    /// (pinch, or the buttons) and slid about when zoomed; docked again beside the stage where there's
+    /// one stage.
+    private func floating(_ item: (index: Int, clip: Clip), in size: CGSize, slot: Int) -> some View {
         let i = item.index
-        let w = videoWidths[i], h = w * 0.6, zoom = videoZooms[i]
+        let w = min(videoWidths[i], max(140, size.width - 20)), h = w * 0.6, zoom = videoZooms[i]
+        // Where it is: as dragged, else in the top right, one under the other.
+        let origin = kept(videoOrigins[i] ?? CGPoint(x: size.width - w - 10, y: 52 + CGFloat(slot) * (h + 32)), width: w, height: h + 22, in: size)
         func zoomed(_ z: CGFloat) {
             let z = min(6, max(1, z))
             videoZooms[i] = z
             videoPans[i] = clampedPan(videoPans[i], zoom: z, width: w, height: h)
         }
+        let move = DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { drag in
+                let start = videoDragFrom[i].map { CGPoint(x: $0.width, y: $0.height) } ?? origin
+                videoDragFrom[i] = CGSize(width: start.x, height: start.y)
+                videoOrigins[i] = kept(CGPoint(x: start.x + drag.translation.width, y: start.y + drag.translation.height), width: w, height: h + 22, in: size)
+            }
+            .onEnded { _ in videoDragFrom[i] = nil }
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Capsule().fill(Color.white.opacity(0.5)).frame(width: 28, height: 4)
@@ -969,7 +1147,7 @@ struct StagePane: View {
                         .help("See the whole picture again.")
                 }
                 if !(loaded.count > 1 && !together) {
-                    Button { videoFloats = false; videoOffsets = [.zero, .zero] } label: { Image(systemName: "pip.enter") }
+                    Button { withAnimation(.easeOut(duration: 0.2)) { videoFloats = false } } label: { Image(systemName: "pip.enter") }
                         .help("Put the video back beside the 3D.")
                 }
             }
@@ -978,14 +1156,8 @@ struct StagePane: View {
             .frame(width: w, height: 22)
             .background(Color.black.opacity(0.75))
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { drag in
-                    let start = videoDragFrom[i] ?? videoOffsets[i]
-                    videoDragFrom[i] = start
-                    videoOffsets[i] = CGSize(width: start.width + drag.translation.width, height: start.height + drag.translation.height)
-                }
-                .onEnded { _ in videoDragFrom[i] = nil })
-            .help("Drag the video by this bar to put it anywhere over the 3D.")
+            .gesture(move)
+            .help("Drag the video by this bar (or by the picture) to put it anywhere over the 3D.")
             ZStack {
                 video(item)
                     .frame(width: w, height: h)
@@ -993,18 +1165,20 @@ struct StagePane: View {
                     .offset(videoPans[i])
                     .frame(width: w, height: h)
                     .clipped()
-                // Over the picture: pinch to zoom, and (zoomed in) drag to slide it.
+                    .allowsHitTesting(false)
+                // Over the picture: drag to move it (zoomed in, to look round the picture), pinch to zoom.
                 Color.clear
                     .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 1)
-                        .onChanged { drag in
-                            guard videoZooms[i] > 1 else { return }
-                            let start = videoPanFrom[i] ?? videoPans[i]
-                            videoPanFrom[i] = start
-                            videoPans[i] = clampedPan(CGSize(width: start.width + drag.translation.width, height: start.height + drag.translation.height),
-                                                      zoom: videoZooms[i], width: w, height: h)
-                        }
-                        .onEnded { _ in videoPanFrom[i] = nil })
+                    .gesture(videoZooms[i] > 1
+                        ? DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { drag in
+                                let start = videoPanFrom[i] ?? videoPans[i]
+                                videoPanFrom[i] = start
+                                videoPans[i] = clampedPan(CGSize(width: start.width + drag.translation.width, height: start.height + drag.translation.height),
+                                                          zoom: videoZooms[i], width: w, height: h)
+                            }
+                            .onEnded { _ in videoPanFrom[i] = nil }
+                        : move)
                     .simultaneousGesture(MagnifyGesture()
                         .onChanged { pinch in
                             let start = videoZoomFrom[i] ?? videoZooms[i]
@@ -1014,19 +1188,21 @@ struct StagePane: View {
                         .onEnded { _ in videoZoomFrom[i] = nil })
             }
             .frame(width: w, height: h)
-            // The corner to make it bigger or smaller (it grows towards the left and down).
-            .overlay(alignment: .bottomLeading) {
-                Image(systemName: "arrow.up.right.and.arrow.down.left")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 22, height: 22)
-                    .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+            // The corner to make it bigger or smaller.
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 26, height: 26)
+                    .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
                     .padding(3)
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { drag in
-                            let start = videoSizeFrom[i] ?? videoWidths[i]
+                            let start = videoSizeFrom[i] ?? w
                             videoSizeFrom[i] = start
-                            videoWidths[i] = min(1000, max(140, start - drag.translation.width))
+                            // (Wider by the drag across or down, whichever is more.)
+                            let grow = max(drag.translation.width, drag.translation.height / 0.6)
+                            videoWidths[i] = min(max(140, size.width - origin.x - 4), max(140, start + grow))
                             videoPans[i] = clampedPan(videoPans[i], zoom: videoZooms[i], width: videoWidths[i], height: videoWidths[i] * 0.6)
                         }
                         .onEnded { _ in videoSizeFrom[i] = nil })
@@ -1036,7 +1212,12 @@ struct StagePane: View {
         .foregroundStyle(.white)
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .shadow(radius: 6)
-        .offset(videoOffsets[i])
+        .offset(x: origin.x, y: origin.y)
+    }
+
+    /// A floating video's top left kept so that it stays on the stage.
+    private func kept(_ p: CGPoint, width: CGFloat, height: CGFloat, in size: CGSize) -> CGPoint {
+        CGPoint(x: min(max(0, size.width - width), max(0, p.x)), y: min(max(0, size.height - height), max(0, p.y)))
     }
 
     /// A zoomed picture's slide kept so its edges never come inside the frame.
@@ -1079,9 +1260,77 @@ struct StagePane: View {
                 case .racket, .look: figure.marked = side.map { $0 == .left ? "LeftHand" : "RightHand" }
                 }
                 figure.moving = racketMoving
+                var unset = clip.hold
+                unset.fingers = [:]
+                figure.unsetHold = unset
             }
             return figure
         }
+        .flatMap { figure -> [StageFigure] in
+            // The body as found, faint, behind the one set by hand.
+            guard showsGhost, adjustTab == .body, let index = adjusting, figure.id == (index == 0 ? "A" : "B") else { return [figure] }
+            var ghost = figure
+            ghost.id = figure.id + " as found"
+            ghost.color = .gray
+            ghost.opacity = 0.25
+            ghost.edits = [:]
+            ghost.racket = figure.unsetHold
+            ghost.placed = nil
+            ghost.marked = nil
+            return [ghost, figure]
+        }
+    }
+
+    // MARK: Undo
+
+    /// What's set by hand for a clip, as a whole: to undo to.
+    struct Adjustments: Equatable {
+        var hold: HandGrip
+        var layers: [EditLayer]
+        var layer: Int
+        var look: RacketLook
+    }
+
+    private func adjustments(_ clip: Clip) -> Adjustments {
+        Adjustments(hold: clip.hold, layers: clip.layers, layer: clip.layer, look: clip.racketLook)
+    }
+
+    private func restore(_ a: Adjustments, to clip: Clip) {
+        clip.hold = a.hold
+        clip.layers = a.layers
+        clip.layer = a.layer
+        clip.racketLook = a.look
+    }
+
+    /// What's set now, against the last step: a new step when it's changed (not while dragging).
+    private func commitUndo() {
+        guard !dragging, !sliding, let index = adjusting, let clip = loaded.first(where: { $0.index == index })?.clip else { return }
+        let now = adjustments(clip)
+        guard let before = undoBase[index] else { undoBase[index] = now; return }
+        guard before != now else { return }
+        undoSteps.append((index, before))
+        if undoSteps.count > 200 { undoSteps.removeFirst() }
+        redoSteps.removeAll { $0.clip == index }
+        undoBase[index] = now
+    }
+
+    private func undo() {
+        commitUndo()
+        guard let index = adjusting, let at = undoSteps.lastIndex(where: { $0.clip == index }),
+              let clip = loaded.first(where: { $0.index == index })?.clip else { return }
+        let step = undoSteps.remove(at: at)
+        redoSteps.append((index, adjustments(clip)))
+        restore(step.before, to: clip)
+        undoBase[index] = step.before
+    }
+
+    private func redo() {
+        guard let index = adjusting, let at = redoSteps.lastIndex(where: { $0.clip == index }),
+              let clip = loaded.first(where: { $0.index == index })?.clip else { return }
+        let step = redoSteps.remove(at: at)
+        undoSteps.append((index, adjustments(clip)))
+        restore(step.after, to: clip)
+        undoBase[index] = step.after
     }
 
     // MARK: Over the stage

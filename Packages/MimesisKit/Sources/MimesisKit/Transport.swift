@@ -24,6 +24,7 @@ struct Transport: View {
     var onSnapshot: () -> Void = {}
     var onCancelFrame: () -> Void = {}
     @Environment(Library.self) private var library
+    @State private var showingVolume = false
     @State private var showingSpeed = false
     @State private var showingClipTools = false
     @State private var barWidth: CGFloat = 0
@@ -131,6 +132,7 @@ struct Transport: View {
                 .help("Draw on the clips: lines, arrows, circles and angles on the frames on screen (D)")
                 // Undo and redo are in the top bar; an iPhone has none, so they're here.
                 if compact { UndoButtons(comparison: comparison, size: 30) }
+                volumeControl
                 speedSlider
                 if let extras { extras }
             }
@@ -404,6 +406,56 @@ struct Transport: View {
             if abs(pace - 1) > 0.005 { parts.append("\(letter) at \(speedText(pace))") }
         }
         return parts.joined(separator: "  ·  ")
+    }
+
+    /// The clips on screen: what the sound control turns up, down or off.
+    private var heard: [Clip] { comparison.shown }
+    private var muted: Bool { heard.allSatisfy(\.engine.isMuted) }
+    private var volume: Double { heard.isEmpty ? 1 : Double(heard.map(\.engine.volume).reduce(0, +)) / Double(heard.count) }
+
+    /// The sound: a speaker to turn it on or off, and how loud (a slider beside it; on an iPhone, in
+    /// a small panel from the speaker, held).
+    @ViewBuilder private var volumeControl: some View {
+        if !heard.isEmpty {
+            let level = Binding<Double>(get: { muted ? 0 : volume }, set: { value in
+                for clip in heard {
+                    clip.engine.volume = Float(value)
+                    clip.engine.isMuted = value < 0.01
+                }
+            })
+            HStack(spacing: 4) {
+                RoundButton(symbol: muted ? "speaker.slash.fill" : volume < 0.4 ? "speaker.wave.1.fill" : "speaker.wave.2.fill",
+                            active: !muted, size: compact ? 30 : 32) {
+                    if compact { showingVolume = true } else { toggleSound() }
+                }
+                .help(compact ? "The sound: on or off, and how loud." : muted ? "The sound is off. Click to hear \(heard.count > 1 ? "the videos" : "the video")." : "Click to turn the sound off.")
+                .popover(isPresented: $showingVolume, arrowEdge: .bottom) {
+                    HStack(spacing: 10) {
+                        Button { toggleSound() } label: { Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill") }
+                            .help(muted ? "Turn the sound on." : "Turn the sound off.")
+                        Slider(value: level, in: 0...1).frame(width: 160)
+                            .help("How loud.")
+                    }
+                    .padding(12)
+                    .presentationCompactAdaptation(.popover)
+                }
+                if !compact {
+                    Slider(value: level, in: 0...1)
+                        .frame(width: 80)
+                        .controlSize(.small)
+                        .help("How loud \(heard.count > 1 ? "the videos are" : "the video is").")
+                }
+            }
+        }
+    }
+
+    /// The sound on (at least a little loud) or off, for the clips on screen.
+    private func toggleSound() {
+        let on = muted
+        for clip in heard {
+            clip.engine.isMuted = !on
+            if on && clip.engine.volume < 0.05 { clip.engine.volume = 1 }
+        }
     }
 
     private var speed: Double {
