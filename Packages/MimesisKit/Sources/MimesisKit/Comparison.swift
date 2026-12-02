@@ -23,6 +23,9 @@ public final class Clip {
     var motion: MotionTrack?
     /// The hand that holds the racket, where the movement says (see `StoredMotion.racketHand`).
     var racketHand: BodySide?
+    /// How the racket is held in 3D: the grip, how the hand holds on, and finger joints set by hand.
+    /// Kept in the project with the movement.
+    var hold = HandGrip()
     public var showsSkeleton = false
     /// The video this clip showed before it was edited (turned, cropped, trimmed), to go back to.
     public var beforeEdit: URL?

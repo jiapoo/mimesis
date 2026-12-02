@@ -19,9 +19,11 @@ struct StagePane: View {
     /// Which hand grips in each clip (holds the racket, the bat, the club): chosen by hand, since the
     /// tracking can't tell (on two serves the busier wrist was the tossing one).
     @State private var grips: [BodySide?] = [nil, nil]
-    /// How each clip's racket is held, in its gripping hand: the grip (which way the strings face against
-    /// the palm) and how the hand holds on.
-    @State private var holds: [HandGrip] = [HandGrip(), HandGrip()]
+    /// The clip whose hand is being set by hand (its finger joints), and the joint chosen: a finger
+    /// (`Index`) and its part, 1 the knuckle to 3 the end.
+    @State private var adjusting: Int?
+    @State private var finger = "Index"
+    @State private var part = 1
 
     private static let colors: [Color] = [Theme.accent, Color(red: 0.3, green: 0.85, blue: 1)]
     /// The clips the layout shows: A, B, or both.
@@ -54,6 +56,7 @@ struct StagePane: View {
                     }
                     .overlay(alignment: .top) { controls.padding(10) }
                     .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
+                    .overlay(alignment: .bottomTrailing) { fingersPanel.padding(.trailing, 12).padding(.bottom, 150) }
                     .overlay { status }
                 } else {
                     HStack(spacing: 1) {
@@ -63,6 +66,7 @@ struct StagePane: View {
                         stage(items)
                             .overlay(alignment: .top) { controls.padding(10) }
                             .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
+                            .overlay(alignment: .bottomTrailing) { fingersPanel.padding(.trailing, 12).padding(.bottom, 150) }
                             .overlay { status }
                     }
                 }
@@ -99,6 +103,79 @@ struct StagePane: View {
         #endif
     }
 
+    // MARK: Finger joints by hand
+
+    /// Into setting a clip's finger joints by hand (the camera close to its hand), or out of it.
+    private func adjust(_ index: Int) {
+        if adjusting == index {
+            adjusting = nil
+            camera = StageCamera()
+        } else {
+            adjusting = index
+            camera = StageCamera(yaw: camera.yaw, pitch: 0.3, distance: 0.45, closeUp: true)
+        }
+    }
+
+    private static let fingerNames: [(key: String, name: String)] = [
+        ("Thumb", "Thumb"), ("Index", "First"), ("Middle", "Middle"), ("Ring", "Ring"), ("Pinky", "Little"),
+    ]
+
+    /// The sliders for the chosen finger joint of the clip being set by hand.
+    @ViewBuilder private var fingersPanel: some View {
+        if let index = adjusting, let item = loaded.first(where: { $0.index == index }), grips[index] != nil {
+            let clip = item.clip
+            let key = finger + "\(part)"
+            let bend = Binding<Float>(get: { clip.hold.fingers[key]?.bend ?? 0 },
+                                      set: { clip.hold.fingers[key, default: FingerBend()].bend = $0.rounded() })
+            let spread = Binding<Float>(get: { clip.hold.fingers[key]?.spread ?? 0 },
+                                        set: { clip.hold.fingers[key, default: FingerBend()].spread = $0.rounded() })
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Clip \(index == 0 ? "A" : "B")'s fingers").font(.headline)
+                Picker("Finger", selection: $finger) {
+                    ForEach(Self.fingerNames, id: \.key) { Text($0.name).tag($0.key) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .help("The finger to set. Its joint has a yellow dot on the stage.")
+                Picker("Joint", selection: $part) {
+                    Text("Knuckle").tag(1)
+                    Text("Middle").tag(2)
+                    Text("End").tag(3)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .help("Which joint of the finger: the knuckle, the middle one, or the one by the tip.")
+                HStack {
+                    Text("Bend").frame(width: 50, alignment: .leading)
+                    Slider(value: bend, in: -60...60)
+                        .help("Close the joint towards the palm (right) or open it (left), on top of how the grip closes it.")
+                    Text("\(Int(bend.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
+                }
+                HStack {
+                    Text("Spread").frame(width: 50, alignment: .leading)
+                    Slider(value: spread, in: -30...30)
+                        .help("Turn the joint sideways: towards the thumb (right) or away from it (left).")
+                    Text("\(Int(spread.wrappedValue))°").monospacedDigit().frame(width: 40, alignment: .trailing)
+                }
+                HStack {
+                    Button("This joint") { clip.hold.fingers[key] = nil }
+                        .help("Put this joint back as the grip closes it.")
+                    Button("Whole hand") { clip.hold.fingers = [:] }
+                        .help("Put every finger joint of this hand back as the grip closes it.")
+                    Spacer()
+                    Button("Done") { adjust(index) }
+                        .keyboardShortcut(.defaultAction)
+                        .help("Stop setting the fingers, and step back from the hand. What you set is kept in the project when it's saved.")
+                }
+                .controlSize(.small)
+            }
+            .padding(12)
+            .frame(width: 330)
+            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .foregroundStyle(.white)
+        }
+    }
+
     // MARK: The figures
 
     /// Each clip's stretch and look, to follow the body again when one changes.
@@ -124,6 +201,7 @@ struct StagePane: View {
                let stored = try? JSONDecoder().decode(StoredMotion.self, from: data), stored.mirrored == mirrored {
                 clip.motion = MotionTrack(url: url, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: mirrored, motion: stored.motion)
                 clip.racketHand = stored.racketHand
+                clip.hold = stored.hold ?? clip.hold
             }
             if let have = clip.motion, have.url == url, have.range == range, have.mirrored == mirrored { continue }
             // (Kept in the project for the same stretch and way round: used as it is.)
@@ -187,7 +265,14 @@ struct StagePane: View {
                                // The hand chosen for this clip grips (as round a handle) and holds a
                                // racket, the way its grip says; the other rests.
                                grip: grips[item.index],
-                               racket: grips[item.index] == nil ? nil : holds[item.index])
+                               racket: grips[item.index] == nil ? nil : item.clip.hold)
+        }.map { figure in
+            var figure = figure
+            // The joint being set by hand: marked, and the close-up turns round it.
+            if let side = adjusting.flatMap({ grips[$0] }), figure.id == (adjusting == 0 ? "A" : "B") {
+                figure.marked = (side == .left ? "LeftHand" : "RightHand") + finger + "\(part)"
+            }
+            return figure
         }
     }
 
@@ -227,23 +312,24 @@ struct StagePane: View {
                 .fixedSize()
                 .help("Which hand grips in clip \(item.index == 0 ? "A" : "B") (holds the racket): its fingers close round a handle. Click for left, right, or neither.")
                 if grip != nil {
-                    let style = holds[item.index].style
+                    let hold = Bindable(item.clip)
+                    let style = item.clip.hold.style
                     Menu {
                         ForEach(GripStyle.allCases, id: \.self) { choice in
-                            Button { holds[item.index].style = choice } label: {
+                            Button { item.clip.hold.style = choice } label: {
                                 if choice == style { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
                             }
                         }
                         #if DEBUG
                         // How the hand holds on (development builds, for now).
                         Divider()
-                        Toggle("Trigger finger", isOn: $holds[item.index].triggerFinger)
+                        Toggle("Trigger finger", isOn: hold.hold.triggerFinger)
                             .help("The first finger spread a little up the handle, apart from the others.")
-                        Toggle("Thumb along the handle", isOn: $holds[item.index].thumbAlong)
+                        Toggle("Thumb along the handle", isOn: hold.hold.thumbAlong)
                             .help("The thumb lies along the handle instead of wrapping round it.")
-                        Toggle("Firm", isOn: $holds[item.index].firm)
+                        Toggle("Firm", isOn: hold.hold.firm)
                             .help("Holding tight, as at contact. Off: relaxed, as between strokes, the fingers a little open.")
-                        Picker("Hand on the handle", selection: $holds[item.index].chokedUp) {
+                        Picker("Hand on the handle", selection: hold.hold.chokedUp) {
                             Text("At the butt").tag(Float(0))
                             Text("2 cm up").tag(Float(0.02))
                             Text("4 cm up").tag(Float(0.04))
@@ -257,6 +343,14 @@ struct StagePane: View {
                     .buttonStyle(ChipStyle(active: true))
                     .fixedSize()
                     .help("How clip \(item.index == 0 ? "A" : "B")'s racket is held: the grip turns the strings' face against the palm, and the hand round the handle. Continental is the most open, Western the most closed.")
+                    #if DEBUG
+                    Button { adjust(item.index) } label: {
+                        Label(named ? "Fingers" : "", systemImage: "hand.point.up.left")
+                    }
+                    .buttonStyle(ChipStyle(active: adjusting == item.index))
+                    .fixedSize()
+                    .help("Set clip \(item.index == 0 ? "A" : "B")'s finger joints by hand: the camera comes close to the hand, and sliders bend each joint.")
+                    #endif
                 }
             }
             Button { travels.toggle() } label: { Label(named ? "Travel" : "", systemImage: "figure.walk") }
