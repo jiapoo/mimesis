@@ -80,6 +80,21 @@ the hand on it.
 About 2–3 sessions, and it goes with placing the racket by hand: the hand and the racket then always
 agree, which they don't today (the hand comes from GEM-X and the racket from the video).
 
+## Set by hand (engine 0.16.0, 2 December 2026, development builds)
+
+The **Adjust** button by the grip menu brings the camera close to the hand and opens a panel:
+
+- **Fingers:** click a joint on the hand (or choose it in the panel) and drag it: the finger bends to
+  point at the pointer. Sliders bend and spread it. A finger can't be closed into the handle.
+- **Racket:** drag the racket's head to turn it in the hand at the moment shown; each moment set is
+  kept, and the racket swings smoothly between them. Twist turns the strings' face; Size makes it
+  bigger or smaller at that moment (smoothly between moments; "Same size" gives every moment this one's).
+- The racket never goes through the body: where it would, it's turned in the hand the least way out.
+- What's set by hand is kept in the project in its own file (`<video>.adjust.json`, sealed); the
+  movement found from the video is never changed.
+- Shift-drag slides the 3D view without turning it; Front, Side, Behind and Top put it back.
+- The Video button hides the videos in 3D.
+
 ## Order
 
 1. GEM-X in the Mac app (now).

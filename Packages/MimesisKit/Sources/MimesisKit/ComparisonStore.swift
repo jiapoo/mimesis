@@ -192,7 +192,7 @@ public final class ComparisonStore {
             // iPhone or iPad opening the project shows it without having to find the body itself.
             if let track = clip.motion, let found = track.found, !found.isEmpty {
                 let stored = StoredMotion(start: track.range.lowerBound, end: track.range.upperBound, mirrored: track.mirrored,
-                                          motion: found, racketHand: clip.racketHand, hold: clip.hold)
+                                          motion: found, racketHand: clip.racketHand)
                 let file = StoredMotion.fileName(for: name)
                 // (Sealed, as the project's edits are: only Mimesis reads the body in 3D.)
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
@@ -202,6 +202,16 @@ public final class ComparisonStore {
             } else if files.fileExists(atPath: target.appendingPathComponent(StoredMotion.fileName(for: name)).path) {
                 // (Not looked at in 3D this time: what was kept before stays.)
                 kept.insert(StoredMotion.fileName(for: name))
+            }
+            // What was set by hand in 3D (the fingers, the racket), in a file of its own: the movement
+            // found from the video is never changed by it.
+            if clip.hold != HandGrip() || !clip.racketKeys.isEmpty {
+                let file = StoredAdjustments.fileName(for: name)
+                let adjusted = StoredAdjustments(hold: clip.hold, racketKeys: clip.racketKeys)
+                if let data = try? ProjectSeal.seal(JSONEncoder().encode(adjusted)),
+                   (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
+                    kept.insert(file)
+                }
             }
         }
         // The other takes' videos too.
@@ -493,7 +503,13 @@ extension Clip {
            let data = ProjectSeal.open(sealed), let stored = try? JSONDecoder().decode(StoredMotion.self, from: data) {
             motion = MotionTrack(url: url, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: stored.mirrored, motion: stored.motion)
             racketHand = stored.racketHand
-            hold = stored.hold ?? HandGrip()
+        }
+        // And what was set by hand in 3D, kept apart from it.
+        if let videos, let file = state.file,
+           let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredAdjustments.fileName(for: file))),
+           let data = ProjectSeal.open(sealed), let adjusted = try? JSONDecoder().decode(StoredAdjustments.self, from: data) {
+            hold = adjusted.hold
+            racketKeys = adjusted.racketKeys
         }
         await engine.seekToTime(trimStart)
         return true
@@ -510,10 +526,17 @@ struct StoredMotion: Codable {
     /// The hand that holds the racket, where the tool that made the movement knew it (the racket was
     /// found in that hand): the racket shows there without choosing.
     var racketHand: BodySide?
-    /// How the racket was held in 3D (the grip, and finger joints set by hand).
-    var hold: HandGrip?
 
     static func fileName(for video: String) -> String { video + ".motion.json" }
+}
+
+/// What was set by hand in 3D for a video, kept beside it apart from its movement (sealed as it is):
+/// the grip and the finger joints, and the racket's moments. The movement itself is never changed.
+struct StoredAdjustments: Codable {
+    var hold: HandGrip
+    var racketKeys: [RacketKey]
+
+    static func fileName(for video: String) -> String { video + ".adjust.json" }
 }
 
 extension Comparison {

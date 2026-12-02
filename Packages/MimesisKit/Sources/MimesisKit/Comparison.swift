@@ -24,8 +24,11 @@ public final class Clip {
     /// The hand that holds the racket, where the movement says (see `StoredMotion.racketHand`).
     var racketHand: BodySide?
     /// How the racket is held in 3D: the grip, how the hand holds on, and finger joints set by hand.
-    /// Kept in the project with the movement.
+    /// Kept in the project apart from the movement (`StoredAdjustments`).
     var hold = HandGrip()
+    /// The racket set by hand at moments of the clip (its turn in the hand, its size); between them it
+    /// swings smoothly from one to the next. Kept with `hold`.
+    var racketKeys: [RacketKey] = []
     public var showsSkeleton = false
     /// The video this clip showed before it was edited (turned, cropped, trimmed), to go back to.
     public var beforeEdit: URL?
