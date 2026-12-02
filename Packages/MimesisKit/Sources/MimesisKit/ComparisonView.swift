@@ -649,6 +649,8 @@ public struct ComparisonView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Swap A and B: each video keeps its In/Out, sync points, speed and drawings")
+                    #if os(macOS)
+                    // (An iPhone or iPad arranges them itself, by which way it's held.)
                     if comparison.layout == .both {
                         let stacked = comparison.stacksPanes(wide: panesSize.width >= panesSize.height)
                         Button {
@@ -664,6 +666,7 @@ public struct ComparisonView: View {
                         .help(stacked ? "A is above B. Click to put them side by side (the videos, and the bodies in 3D apart)."
                               : "A and B are side by side. Click to put A above B (the videos, and the bodies in 3D apart).")
                     }
+                    #endif
                 }
             }
             .padding(3)

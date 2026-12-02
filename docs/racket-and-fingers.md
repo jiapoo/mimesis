@@ -101,3 +101,13 @@ The **Adjust** button by the grip menu brings the camera close to the hand and o
 2. Fingers closed onto the handle, a hand shape for each grip (done).
 3. The racket by hand.
 4. Later: a racket model trained on our own drawn pictures, tested on the rackets placed by hand.
+
+## Setting the body by hand, in layers (engine 0.17.0)
+
+- **Adjust** (development builds) now has four tabs: Body, Fingers, Racket, Look. It works without a grip too (Body only).
+- **Body:** click or tap any point (elbow, wrist, knee, head, the hand's middle knuckle for the wrist), then drag it. The joint before it turns, and everything beyond moves with it. Twist ±2°/±10° turns that part about its own length. Each change is set at the moment shown.
+- **Layers:** every joint and racket moment goes into the chosen layer. One moment holds for the whole clip; between two, it swings smoothly. Layers stack in order, can be hidden (the eye), duplicated, renamed and deleted. The strip under the layer shows its moments (white for joints, yellow for the racket); click a tick to go there. The movement found from the video is never changed; layers are saved in `<video>.adjust.json` (older files' racket moments become Layer 1).
+- **Racket:** drag in *Turn* to turn it in the hand, or in *Move* to move it by itself (up and down only, unless that's switched off). ↑/↓ move it 1 cm. While dragging it can go into the body; when you let go it's pushed out. **Bring the hand** turns the arm and wrist so the hand reaches the racket, and the fingers close on the handle (never into it). **Back in the hand** undoes the move.
+- **Look:** frame colour (the body's colour by default), throat, bumper, strings and grip colours. A stencil on the strings says "Mimesis" by default; turn it off, or type your own words and pick their colour.
+- **iPhone/iPad:** tap a point to select it. The **Slide** chip makes a drag slide the view (Shift-drag on a Mac). The A/B arrangement button is Mac-only, because iOS arranges by how it's held.
+- **Video:** in 3D the video can float over the stage. Drag it by its bar; the dock button puts it back.

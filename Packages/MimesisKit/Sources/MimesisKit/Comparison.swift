@@ -26,9 +26,17 @@ public final class Clip {
     /// How the racket is held in 3D: the grip, how the hand holds on, and finger joints set by hand.
     /// Kept in the project apart from the movement (`StoredAdjustments`).
     var hold = HandGrip()
-    /// The racket set by hand at moments of the clip (its turn in the hand, its size); between them it
-    /// swings smoothly from one to the next. Kept with `hold`.
-    var racketKeys: [RacketKey] = []
+    /// What was set by hand in 3D at moments of the clip, in layers (`EditLayer`): joints turned, the
+    /// racket turned, moved and sized. Between moments each swings smoothly from one to the next; layers
+    /// can be turned off to compare. Kept with `hold`; the movement found is never changed.
+    var layers: [EditLayer] = []
+    /// The layer what's set by hand goes into.
+    var layer = 0
+    /// How the racket looks: its colours, and what's painted on its strings.
+    var racketLook = RacketLook()
+
+    /// The joints turned by hand at `time`, every layer that's on stacked.
+    func edits(at time: Double) -> JointEdits { layers.edits(at: time) }
     public var showsSkeleton = false
     /// The video this clip showed before it was edited (turned, cropped, trimmed), to go back to.
     public var beforeEdit: URL?
@@ -244,7 +252,14 @@ public final class Comparison {
     public var arrangement: Arrangement?
 
     /// Whether A is above B, in a space this wide.
-    func stacksPanes(wide: Bool) -> Bool { arrangement.map { $0 == .stacked } ?? !wide }
+    func stacksPanes(wide: Bool) -> Bool {
+        #if os(iOS)
+        // (An iPhone or iPad arranges them itself, by which way it's held.)
+        return !wide
+        #else
+        return arrangement.map { $0 == .stacked } ?? !wide
+        #endif
+    }
 
     /// Which pane the keys and the shared controls act on while not linked.
     public var focus = 0
