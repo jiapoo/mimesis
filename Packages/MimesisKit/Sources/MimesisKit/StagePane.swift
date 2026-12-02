@@ -105,8 +105,8 @@ struct StagePane: View {
         loaded.map { "\($0.clip.url?.path ?? "")|\($0.clip.trimStart)|\($0.clip.end)|\($0.clip.engine.mirroredHorizontally)" }
     }
 
-    /// Finds each clip's body in 3D, on the Mac: it's heavy work (about a minute for ten seconds of
-    /// video), and what it finds is saved in the project. An iPhone or iPad shows what a project has,
+    /// Finds each clip's body in 3D, on the Mac: with GEM-X's models, about 40 seconds for each second of
+    /// video (without them, Vision: about a minute for ten seconds), and what it finds is saved in the project. An iPhone or iPad shows what a project has,
     /// and doesn't look for the body itself.
     private func track() {
         #if os(macOS)
