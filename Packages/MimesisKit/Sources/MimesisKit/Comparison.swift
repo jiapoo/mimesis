@@ -34,6 +34,8 @@ public final class Clip {
     var layer = 0
     /// How the racket looks: its colours, and what's painted on its strings.
     var racketLook = RacketLook()
+    /// How much more the body's movement is smoothed by hand, on top of how it's steadied (0: not).
+    var bodySmooth = 0
 
     /// The joints turned by hand at `time`, every layer that's on stacked.
     func edits(at time: Double) -> JointEdits { layers.edits(at: time) }

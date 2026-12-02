@@ -205,9 +205,9 @@ public final class ComparisonStore {
             }
             // What was set by hand in 3D (the fingers, the racket), in a file of its own: the movement
             // found from the video is never changed by it.
-            if clip.hold != HandGrip() || clip.layers.contains(where: { !$0.isEmpty }) || clip.racketLook != RacketLook() {
+            if clip.hold != HandGrip() || clip.layers.contains(where: { !$0.isEmpty }) || clip.racketLook != RacketLook() || clip.bodySmooth != 0 {
                 let file = StoredAdjustments.fileName(for: name)
-                let adjusted = StoredAdjustments(hold: clip.hold, layers: clip.layers, look: clip.racketLook)
+                let adjusted = StoredAdjustments(hold: clip.hold, layers: clip.layers, look: clip.racketLook, smooth: clip.bodySmooth)
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(adjusted)),
                    (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
@@ -511,6 +511,7 @@ extension Clip {
             hold = adjusted.hold
             layers = adjusted.layers
             racketLook = adjusted.look
+            bodySmooth = adjusted.smooth
             layer = max(0, layers.count - 1)
         }
         await engine.seekToTime(trimStart)
@@ -539,20 +540,24 @@ struct StoredAdjustments: Codable {
     var hold: HandGrip
     var layers: [EditLayer]
     var look: RacketLook
+    /// How much more the body's movement was smoothed by hand.
+    var smooth: Int
 
-    init(hold: HandGrip, layers: [EditLayer], look: RacketLook) {
+    init(hold: HandGrip, layers: [EditLayer], look: RacketLook, smooth: Int = 0) {
         self.hold = hold
         self.layers = layers
         self.look = look
+        self.smooth = smooth
     }
 
-    private enum Keys: String, CodingKey { case hold, layers, look, racketKeys }
+    private enum Keys: String, CodingKey { case hold, layers, look, racketKeys, smooth }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         hold = try c.decodeIfPresent(HandGrip.self, forKey: .hold) ?? HandGrip()
         look = try c.decodeIfPresent(RacketLook.self, forKey: .look) ?? RacketLook()
         layers = try c.decodeIfPresent([EditLayer].self, forKey: .layers) ?? []
+        smooth = try c.decodeIfPresent(Int.self, forKey: .smooth) ?? 0
         // (Kept before there were layers: the racket's moments, as a first layer.)
         if layers.isEmpty, let keys = try c.decodeIfPresent([RacketKey].self, forKey: .racketKeys), !keys.isEmpty {
             layers = [EditLayer(name: "Layer 1", racket: keys)]
@@ -564,6 +569,7 @@ struct StoredAdjustments: Codable {
         try c.encode(hold, forKey: .hold)
         try c.encode(layers, forKey: .layers)
         try c.encode(look, forKey: .look)
+        if smooth != 0 { try c.encode(smooth, forKey: .smooth) }
     }
 
     static func fileName(for video: String) -> String { video + ".adjust.json" }

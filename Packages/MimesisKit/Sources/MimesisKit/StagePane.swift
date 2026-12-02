@@ -49,6 +49,8 @@ struct StagePane: View {
     @AppStorage("stageGizmoSize") private var gizmoSize = 160.0
     /// How long a new stretch is made, in seconds.
     @AppStorage("stageStretchSeconds") private var stretchLength = 0.5
+    /// The hand the shapes go to (the one that doesn't hold the racket).
+    @State private var gestureHand = BodySide.left
     /// The clip's player cut out, over the stage: to set the body and racket against.
     @AppStorage("stageShowsReference") private var showsReference = false
     @State private var referenceOffset = CGSize.zero
@@ -123,6 +125,8 @@ struct StagePane: View {
         .onChange(of: stretches) { _, _ in track() }
         // The hand that grips keeps its speed; the other arm is steadied more.
         .onChange(of: grips) { _, _ in steadyForGrips() }
+        // Smoothed more or less by hand (or undone): steadied again.
+        .onChange(of: loaded.map { $0.clip.bodySmooth }) { _, _ in steadyForGrips() }
         // A movement that says which hand holds the racket: that hand grips, with the racket, unchosen.
         .onChange(of: loaded.map { $0.clip.racketHand }, initial: true) { _, _ in
             for item in loaded where grips[item.index] == nil { grips[item.index] = item.clip.racketHand }
@@ -194,7 +198,7 @@ struct StagePane: View {
 
     /// Each clip's body steadied for the hand chosen to grip (nil: the busier hand).
     private func steadyForGrips() {
-        for item in loaded { item.clip.motion?.steady(gripping: grips[item.index]) }
+        for item in loaded { item.clip.motion?.steady(gripping: grips[item.index], smoothing: item.clip.bodySmooth) }
     }
 
     /// Each clip's body found again from its video, not from what was found or loaded before.
@@ -591,17 +595,8 @@ struct StagePane: View {
                         .help("Stop setting by hand, and step back. What you set is kept in the project (apart from the movement found from the video) when it's saved.")
                 }
                 .padding(12)
-                Picker("Set", selection: $adjustTab) {
-                    Text("Body").tag(AdjustTab.body)
-                    if side != nil {
-                        Text("Racket").tag(AdjustTab.racket)
-                        Text("Look").tag(AdjustTab.look)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, 12)
-                .help("Set the body's joints (the fingers too), the racket, or how the racket looks.")
+                tabs(racket: side != nil)
+                    .padding(.horizontal, 12)
                 if adjustTab != .look {
                     gizmoControls.padding(.horizontal, 12).padding(.top, 8)
                     VStack(alignment: .leading, spacing: 4) { referenceControls(clip) }.padding(.horizontal, 12).padding(.top, 6)
@@ -618,10 +613,47 @@ struct StagePane: View {
                     .padding(12)
                 }
             }
+            // Clear of the timeline across the bottom of the window (see-through, over the 3D and this).
+            .padding(.bottom, Self.timelineInset)
             .background(Color(white: 0.09))
             .foregroundStyle(.white)
             .onChange(of: adjustTab) { _, tab in camera.distance = Self.distance(tab) }
         }
+    }
+
+    /// How tall the timeline across the bottom of the window is, over the stage and the panel.
+    private static var timelineInset: CGFloat {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone ? 70 : 104
+        #else
+        104
+        #endif
+    }
+
+    /// Body, Racket and Look, each the same width across the panel (a segmented picker drawn before the
+    /// racket's hand was known came out squeezed).
+    private func tabs(racket: Bool) -> some View {
+        let all: [(AdjustTab, String, String)] = [(.body, "Body", "figure.stand"), (.racket, "Racket", "tennis.racket"), (.look, "Look", "paintpalette")]
+        let shown = racket ? all : [all[0]]
+        return HStack(spacing: 2) {
+            ForEach(shown, id: \.1) { tab, name, symbol in
+                let on = adjustTab == tab
+                Button { adjustTab = tab } label: {
+                    Label(name, systemImage: symbol)
+                        .font(.callout.weight(on ? .semibold : .regular))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(on ? Theme.accent : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(tab == .body ? "Set the body's joints, the fingers too, and the hand's shape."
+                      : tab == .racket ? "Set the racket: turned, moved and sized at moments, its movement smoothed."
+                      : "How the racket looks.")
+            }
+        }
+        .padding(2)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
     }
 
     /// The handle over what's chosen (the racket: slid, turned and sized; a joint: turned), shown or
@@ -874,7 +906,7 @@ struct StagePane: View {
                 Button {
                     editOn = true
                     newStretch(clip)
-                } label: { Label("New", systemImage: "plus") }
+                } label: { Text("New") }
                     .keyboardShortcut("n", modifiers: [.option])
                     .help("Make a new stretch starting at the frame shown, \(Self.seconds(stretchLength)) long (⌥N), and choose it. Edit is turned on. Or drag along the timeline below to make one of any length.")
             }
@@ -1506,6 +1538,10 @@ struct StagePane: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         Divider().padding(.vertical, 2)
+        handControls(clip, side: side)
+        Divider().padding(.vertical, 2)
+        bodySmoothControls(clip)
+        Divider().padding(.vertical, 2)
         markControls
     }
 
@@ -1689,24 +1725,157 @@ struct StagePane: View {
     @ViewBuilder private func smoothControls(_ clip: Clip) -> some View {
         let keys = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer].racket : []
         HStack(spacing: 6) {
-            Toggle(isOn: Binding(get: { clip.layers.indices.contains(clip.layer) && clip.layers[clip.layer].racketSmooth },
-                                 set: { on in clip.layers[layer(clip)].racketSmooth = on })) {
-                Label("Smooth curve", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-            }
-            .toggleStyle(.button)
-            .help("The racket swings through its moments in one smooth curve, at speed, as a real swing does (off: it eases to a stop at each moment set).")
             Button {
+                editOn = true
                 let at = layer(clip)
                 clip.layers[at].racket = RacketPlacement.smoothed(clip.layers[at].racket)
                 clip.layers[at].racketSmooth = true
-            } label: { Label("Smooth more", systemImage: "wand.and.rays") }
-            .disabled(keys.count < 3)
-            .help(keys.count < 3 ? "Set three or more racket moments to even them out."
-                  : "Even out the racket's moments: each (but the first and last) moved halfway to between its neighbours, so a moment set a little off doesn't jerk the swing. Press again for smoother; undo to go back.")
+            } label: { Label("Smooth the movement", systemImage: "wand.and.rays") }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
+            .disabled(keys.count < 2)
+            .help(keys.count < 2 ? "Set two or more racket moments: then its movement between them can be smoothed."
+                  : "Smooth the racket's movement: it swings through its moments in one curve (not stopping at each), and each moment between the first and last is evened out towards its neighbours, so one set a little off doesn't jerk the swing. Press again for smoother; undo to go back.")
+            Toggle(isOn: Binding(get: { clip.layers.indices.contains(clip.layer) && clip.layers[clip.layer].racketSmooth },
+                                 set: { on in editOn = true; clip.layers[layer(clip)].racketSmooth = on })) {
+                Label("Curve", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+            }
+            .toggleStyle(.button)
+            .help("One smooth curve through the racket's moments, at speed, as a real swing (off: it eases to a stop at each moment set).")
             Spacer(minLength: 0)
         }
         .controlSize(.small)
-        .disabled(!editOn)
+        racketMoments(clip)
+    }
+
+    /// Every racket moment set in this layer, in order: its frame and time, whether it was moved by
+    /// itself, its size; click one to go to it, the bin deletes it (Edit on).
+    @ViewBuilder private func racketMoments(_ clip: Clip) -> some View {
+        let keys = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer].racket.sorted { $0.time < $1.time } : []
+        let t = now(clip)
+        if !keys.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Moments (\(keys.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(Array(keys.enumerated()), id: \.element.time) { n, key in
+                    let here = abs(key.time - t) < Self.near
+                    HStack(spacing: 6) {
+                        Button { seek(clip, to: key.time) } label: {
+                            HStack(spacing: 6) {
+                                Text("\(n + 1)").font(.caption.weight(.bold)).frame(width: 18, height: 18)
+                                    .background(Color.yellow.opacity(here ? 0.9 : 0.35), in: RoundedRectangle(cornerRadius: 4))
+                                    .foregroundStyle(here ? Color.black : Color.white)
+                                Text("f \(frameNumber(key.time, clip))").monospacedDigit()
+                                Text(String(format: "%.2f s", key.time)).monospacedDigit().foregroundStyle(.secondary)
+                                Spacer()
+                                if simd_length(key.offset) > 0.002 {
+                                    Text(String(format: "moved %.0f cm", simd_length(key.offset) * 100)).foregroundStyle(.secondary)
+                                }
+                                if abs(key.size - 1) > 0.005 { Text("\(Int((key.size * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary) }
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(here ? Color.yellow.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Racket moment \(n + 1): click to go to it.")
+                        if editOn {
+                            Button(role: .destructive) {
+                                clip.layers[clip.layer].racket.removeAll { abs($0.time - key.time) < 1e-9 }
+                            } label: { Image(systemName: "trash") }
+                                .buttonStyle(.borderless)
+                                .help("Delete racket moment \(n + 1): it swings from the one before to the one after.")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Hand and movement
+
+    /// Shapes for the hand that doesn't hold the racket (either hand, with no racket), set at the frame
+    /// shown in the stretch (one is made from this frame when there's none here).
+    @ViewBuilder private func handControls(_ clip: Clip, side: BodySide?) -> some View {
+        let free: [BodySide] = side.map { [$0 == .left ? .right : .left] } ?? [.left, .right]
+        let hand = free.contains(gestureHand) ? gestureHand : free[0]
+        HStack {
+            Text("Hand shape").font(.callout.weight(.semibold))
+            Spacer()
+            if free.count > 1 {
+                Picker("Hand", selection: $gestureHand) {
+                    Text("Left").tag(BodySide.left)
+                    Text("Right").tag(BodySide.right)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("The hand the shape goes to.")
+            } else {
+                Text(hand == .left ? "Left hand" : "Right hand").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        let shapes: [(HandGesture, String, String)] = [
+            (.rest, "Rest", "The hand as it rests: every finger joint set on it here taken back."),
+            (.open, "Flat", "Open and flat, the fingers together."),
+            (.spread, "Spread", "Open, the fingers spread apart."),
+            (.cupped, "Cupped", "Cupped, as to catch."),
+            (.fist, "Fist", "A fist, the thumb across the fingers."),
+            (.point, "Point", "Pointing with the first finger (at the ball)."),
+            (.thumbUp, "Thumb up", "A fist with the thumb up."),
+            (.pinch, "Pinch", "The thumb and first finger pinched together (holding a ball to toss)."),
+        ]
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
+            ForEach(shapes, id: \.1) { gesture, name, said in
+                Button { applyGesture(gesture, clip: clip, hand: hand, grip: side) } label: {
+                    Text(name).font(.caption).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .help("\(said) Set on the \(hand == .left ? "left" : "right") hand at this frame (in the stretch here, or a new one from this frame); Edit is turned on.")
+            }
+        }
+        .controlSize(.small)
+    }
+
+    /// A hand shaped at the frame shown: Edit on, in the chosen stretch if the frame's in it, else a new
+    /// one from this frame.
+    private func applyGesture(_ gesture: HandGesture, clip: Clip, hand: BodySide, grip: BodySide?) {
+        guard let character = BodyCharacter.mannequin else { return }
+        editOn = true
+        if !canSetJoints(clip) { newStretch(clip) }
+        let shaped = character.gesture(gesture, side: hand, grip: grip)
+        let at = layer(clip), span = spanHere(clip), t = now(clip)
+        for (name, turn) in shaped.sorted(by: { $0.key < $1.key }) {
+            clip.layers = clip.layers.setting(name, total: turn, at: t, in: at, span: span, near: Self.near)
+        }
+    }
+
+    /// The body's movement smoothed more (or less) by hand, on top of how it's steadied: all through the
+    /// clip, the joints set by hand on top of it.
+    @ViewBuilder private func bodySmoothControls(_ clip: Clip) -> some View {
+        HStack(spacing: 6) {
+            Text("Movement").font(.callout.weight(.semibold))
+            Text(clip.bodySmooth == 0 ? "as found" : "smoothed ×\(clip.bodySmooth)").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+        }
+        HStack(spacing: 6) {
+            Button {
+                editOn = true
+                clip.bodySmooth = min(5, clip.bodySmooth + 1)
+            } label: { Label("Smooth the movement", systemImage: "wand.and.rays") }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
+            .disabled(clip.bodySmooth >= 5)
+            .help("Smooth the body's movement all through the clip: each part's turn averaged over the frames either side, so jitter from the video goes (press again for smoother, up to 5; a fast swing slows a little each time). The joints you set stay on top.")
+            Button("Less") { editOn = true; clip.bodySmooth = max(0, clip.bodySmooth - 1) }
+                .disabled(clip.bodySmooth == 0)
+                .help("Smooth the movement a step less.")
+            Button("As found") { editOn = true; clip.bodySmooth = 0 }
+                .disabled(clip.bodySmooth == 0)
+                .help("The movement as found from the video (steadied as usual), with no smoothing added.")
+            Spacer(minLength: 0)
+        }
+        .controlSize(.small)
     }
 
     /// What holds on every frame of the clip, whatever's set: checked, and the hand brought to the

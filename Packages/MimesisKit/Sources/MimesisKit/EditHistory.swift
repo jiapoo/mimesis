@@ -27,21 +27,24 @@ final class EditHistory {
         var layers: [EditLayer]
         var layer: Int
         var look: RacketLook
+        var smooth: Int
 
         @MainActor init(_ clip: Clip) {
             hold = clip.hold
             layers = clip.layers
             layer = clip.layer
             look = clip.racketLook
+            smooth = clip.bodySmooth
         }
 
-        func same(as other: Adjusted) -> Bool { hold == other.hold && layers == other.layers && look == other.look }
+        func same(as other: Adjusted) -> Bool { hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth }
 
         @MainActor func apply(to clip: Clip) {
             clip.hold = hold
             clip.layers = layers
             clip.layer = layer
             clip.racketLook = look
+            clip.bodySmooth = smooth
         }
     }
 
