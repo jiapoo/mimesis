@@ -682,16 +682,23 @@ struct StagePane: View {
         let saved = savedViews[viewKey(clip)]
         HStack(spacing: 6) {
             Toggle(isOn: Binding(get: { showsReference }, set: { on in
+                // (Cutting the player out is Pro: not bought, the Pro sheet, and it stays off.)
+                if on, clip.cutout == nil {
+                    guard ProStore.shared.allows(.cutout) else { return }
+                    clip.makeCutout()
+                }
                 showsReference = on
-                if on, clip.cutout == nil, ProStore.shared.allows(.cutout) { clip.makeCutout() }
             })) { Label("Cut-out", systemImage: "person.crop.rectangle") }
                 .toggleStyle(.button)
                 .help("Show the player cut out of the video over the stage, see-through, to set the body and the racket against. Drag it by its top-left dot, size it by its bottom-right one.")
             if showsReference {
-                if case .preparing(let p) = clip.cutout?.state {
+                if clip.cutout == nil {
+                    Button("Cut out") { if ProStore.shared.allows(.cutout) { clip.makeCutout() } }
+                        .help("Cut the player out of the video, to show over the stage.")
+                } else if case .preparing(let p) = clip.cutout?.state {
                     ProgressView(value: p).frame(width: 60).help("Cutting the player out of the video…")
-                } else if case .failed = clip.cutout?.state {
-                    Button("Again") { clip.makeCutout(fresh: true) }.help("Cut the player out again.")
+                } else if case .failed(let why) = clip.cutout?.state {
+                    Button("Again") { clip.makeCutout(fresh: true) }.help("The cut-out didn't work (\(why)): cut the player out again.")
                 }
                 Slider(value: $referenceOpacity, in: 0.15...1).frame(minWidth: 50)
                     .disabled(!ready)
@@ -701,7 +708,7 @@ struct StagePane: View {
         }
         .controlSize(.small)
         HStack(spacing: 6) {
-            Button { withAnimation(.easeInOut(duration: 0.3)) { camera = filmedView(clip) } } label: { Label("Video's view", systemImage: "video") }
+            Button { withAnimation(.easeInOut(duration: 0.3)) { camera = filmedView(clip) } } label: { Label("As filmed", systemImage: "video") }
                 .help("Look at the body the way the video was filmed (square on and level, from where the camera stood): the cut-out can only line up from there.")
             Button {
                 var views = savedViews
@@ -709,8 +716,8 @@ struct StagePane: View {
                                                      closeUp: camera.closeUp, flat: camera.flat, x: referenceOffset.width, y: referenceOffset.height,
                                                      width: referenceWidth, opacity: referenceOpacity)
                 savedViews = views
-            } label: { Label("Save view", systemImage: "camera.badge.ellipsis") }
-                .help("Keep this view and where the cut-out sits, for this clip: once they line up, come back to it with Saved view.")
+            } label: { Label("Save", systemImage: "camera.badge.ellipsis") }
+                .help("Keep this view and where the cut-out sits, for this clip: once they line up, come back to it with Saved (V).")
             Button {
                 guard let v = saved else { return }
                 var c = StageCamera(yaw: v.yaw, pitch: v.pitch, distance: v.distance, closeUp: v.closeUp)
@@ -720,10 +727,10 @@ struct StagePane: View {
                 referenceWidth = v.width
                 referenceOpacity = v.opacity
                 showsReference = true
-            } label: { Label("Saved view", systemImage: "camera.viewfinder") }
+            } label: { Label("Saved", systemImage: "camera.viewfinder") }
                 .disabled(saved == nil)
                 .keyboardShortcut("v", modifiers: [])
-                .help(saved == nil ? "No view saved for this clip yet: line the cut-out up with the body, then Save view."
+                .help(saved == nil ? "No view saved for this clip yet: line the cut-out up with the body, then Save."
                       : "Back to the view saved for this clip, with the cut-out where it was (V).")
             Spacer(minLength: 0)
         }
@@ -734,44 +741,51 @@ struct StagePane: View {
     /// its bottom-right one; nothing else on it takes the pointer.
     @ViewBuilder private func reference(_ clip: Clip) -> some View {
         if showsReference, let cutout = clip.cutout, cutout.state == .ready {
-            let w = referenceWidth, h = referenceWidth
-            ZStack {
-                CutoutLayer(clip: clip, cutout: cutout)
-                    .frame(width: w, height: h)
-                    .opacity(referenceOpacity)
-                    .allowsHitTesting(false)
-                RoundedRectangle(cornerRadius: 2).stroke(Color.white.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .frame(width: w, height: h)
-                    .allowsHitTesting(false)
+            GeometryReader { space in
+                let w = referenceWidth
+                let mid = CGPoint(x: space.size.width / 2 + referenceOffset.width, y: space.size.height / 2 + referenceOffset.height)
+                // Its dots at its corners, kept on the stage however big it's made or wherever it's put (clear
+                // of the view buttons along the top and the timeline along the bottom).
+                let inside = { (p: CGPoint) in
+                    CGPoint(x: min(max(16, p.x), space.size.width - 16), y: min(max(64, p.y), max(64, space.size.height - 170)))
+                }
+                ZStack {
+                    CutoutLayer(clip: clip, cutout: cutout)
+                        .frame(width: w, height: w)
+                        .opacity(referenceOpacity)
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.white.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
+                        .position(mid)
+                        .allowsHitTesting(false)
+                    referenceDot("arrow.up.and.down.and.arrow.left.and.right")
+                        .position(inside(CGPoint(x: mid.x - w / 2, y: mid.y - w / 2)))
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { drag in
+                                let start = referenceDragFrom ?? referenceOffset
+                                referenceDragFrom = start
+                                referenceOffset = CGSize(width: start.width + drag.translation.width, height: start.height + drag.translation.height)
+                            }
+                            .onEnded { _ in referenceDragFrom = nil })
+                        .help("Drag to move the cut-out over the body.")
+                    referenceDot("arrow.up.left.and.arrow.down.right")
+                        .position(inside(CGPoint(x: mid.x + w / 2, y: mid.y + w / 2)))
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { drag in
+                                let start = referenceSizeFrom ?? referenceWidth
+                                referenceSizeFrom = start
+                                referenceWidth = min(4000, max(80, start + drag.translation.width + drag.translation.height))
+                            }
+                            .onEnded { _ in referenceSizeFrom = nil })
+                        .help("Drag to make the cut-out bigger or smaller, to match the body.")
+                }
             }
-            .overlay(alignment: .topLeading) {
-                Circle().fill(Color.white).frame(width: 14, height: 14)
-                    .overlay(Image(systemName: "arrow.up.and.down.and.arrow.left.and.right").font(.system(size: 7, weight: .bold)).foregroundStyle(.black))
-                    .contentShape(Circle().inset(by: -6))
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { drag in
-                            let start = referenceDragFrom ?? referenceOffset
-                            referenceDragFrom = start
-                            referenceOffset = CGSize(width: start.width + drag.translation.width, height: start.height + drag.translation.height)
-                        }
-                        .onEnded { _ in referenceDragFrom = nil })
-                    .help("Drag to move the cut-out over the body.")
-            }
-            .overlay(alignment: .bottomTrailing) {
-                Circle().fill(Color.white).frame(width: 14, height: 14)
-                    .overlay(Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 7, weight: .bold)).foregroundStyle(.black))
-                    .contentShape(Circle().inset(by: -6))
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { drag in
-                            let start = referenceSizeFrom ?? referenceWidth
-                            referenceSizeFrom = start
-                            referenceWidth = min(3000, max(80, start + (drag.translation.width + drag.translation.height) / 2))
-                        }
-                        .onEnded { _ in referenceSizeFrom = nil })
-                    .help("Drag to make the cut-out bigger or smaller, to match the body.")
-            }
-            .offset(referenceOffset)
         }
+    }
+
+    private func referenceDot(_ symbol: String) -> some View {
+        Circle().fill(Color.white).frame(width: 16, height: 16)
+            .overlay(Image(systemName: symbol).font(.system(size: 8, weight: .bold)).foregroundStyle(.black))
+            .shadow(radius: 2)
+            .contentShape(Circle().inset(by: -6))
     }
 
     // MARK: Layers
