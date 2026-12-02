@@ -290,6 +290,21 @@ struct StagePane: View {
 
     /// The racket as it is at the time shown: from the moments set by hand, else as the video or the
     /// grip has it.
+    /// The joints as they're shown: with the racket's hand turned at the wrist to hold a racket set by
+    /// hand (`BodyCharacter.holding`), on top of `edits` (the clip's at this moment unless given).
+    private func shownEdits(_ clip: Clip, side: BodySide?, edits: JointEdits? = nil) -> JointEdits {
+        let edits = edits ?? clip.edits(at: now(clip))
+        guard let side, let placed = clip.layers.racket(at: now(clip)), let character = BodyCharacter.mannequin else { return edits }
+        return character.holding(placed, side: side, hold: held(clip), edits: edits)
+    }
+
+    /// A joint's turn worked out on the joints as shown (`shownEdits`), as one to keep: without the
+    /// wrist's turn to the racket, which is put back each time it's shown.
+    private func kept(_ total: simd_quatf, _ joint: String, edits: JointEdits, shown: JointEdits) -> simd_quatf {
+        guard let wrist = shown[joint], wrist != edits[joint] else { return total }
+        return simd_normalize(total * wrist.inverse * (edits[joint] ?? simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)))
+    }
+
     private func placement(_ clip: Clip, side: BodySide, pose: Pose3D) -> RacketPlacement? {
         let t = now(clip)
         if let placed = clip.layers.racket(at: t) { return placed }
@@ -441,12 +456,13 @@ struct StagePane: View {
     /// of the gripping hand bent), at this moment, in the layer set into.
     private func drag(_ clip: Clip, point: String, side: BodySide?, pose: Pose3D, to ray: StageRay) {
         guard let character = BodyCharacter.mannequin, let joint = character.parent(of: point) else { return }
-        let t = now(clip), edits = clip.edits(at: t)
+        // (From the body as shown: the hand turned at the wrist to hold a racket set by hand.)
+        let edits = clip.edits(at: now(clip)), shown = shownEdits(clip, side: side)
         if let side, let finger = fingerJoint(turnedBy: point, side: side) {
-            guard let total = character.aimFinger(pose, side: side, hold: held(clip), joint: finger, at: ray, edits: edits) else { return }
+            guard let total = character.aimFinger(pose, side: side, hold: held(clip), joint: finger, at: ray, edits: shown) else { return }
             setFinger(clip, finger, total: total)
-        } else if let total = character.aimJoint(joint, end: point, pose, grip: side, hold: side == nil ? nil : held(clip), edits: edits, at: ray) {
-            setJoint(clip, joint, total: total)
+        } else if let total = character.aimJoint(joint, end: point, pose, grip: side, hold: side == nil ? nil : held(clip), edits: shown, at: ray) {
+            setJoint(clip, joint, total: kept(total, joint, edits: edits, shown: shown))
         }
     }
 
@@ -540,7 +556,7 @@ struct StagePane: View {
         }
         if adjustTab == .body, let point = bodyPoint, let joint = character.parent(of: point), fingerJoint(turnedBy: point, side: side) == nil,
            canSetJoints(clip) {
-            let hold = side == nil ? nil : held(clip), edits = clip.edits(at: t)
+            let hold = side == nil ? nil : held(clip), edits = shownEdits(clip, side: side)
             guard let at = character.place(of: joint, pose, grip: side, hold: hold, edits: edits) else { return nil }
             var axes: [SIMD3<Float>] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
             if localAxes, let own = character.jointAxes(joint, end: point, pose, grip: side, hold: hold, edits: edits) {
@@ -555,8 +571,9 @@ struct StagePane: View {
                 let hold = side == nil ? nil : held(clip)
                 switch change {
                 case .turn(let axis, let by):
-                    if let total = character.turnJoint(joint, about: axis, pose, grip: side, hold: hold, edits: from.edits, by: by) {
-                        setJoint(clip, joint, total: total)
+                    let shown = shownEdits(clip, side: side, edits: from.edits)
+                    if let total = character.turnJoint(joint, about: axis, pose, grip: side, hold: hold, edits: shown, by: by) {
+                        setJoint(clip, joint, total: kept(total, joint, edits: from.edits, shown: shown))
                     }
                 case .move(let by):
                     guard let start = character.place(of: joint, pose, grip: side, hold: hold, edits: from.edits),
@@ -1530,10 +1547,11 @@ struct StagePane: View {
                         Text(name).frame(width: 50, alignment: .leading)
                         ForEach([-10, -2, 2, 10], id: \.self) { degrees in
                             Button("\(degrees > 0 ? "+" : "")\(degrees)°") {
+                                let edits = clip.edits(at: now(clip)), shown = shownEdits(clip, side: side)
                                 guard let character, let total = character.turnJoint(turned, end: point, way, pose, grip: side,
-                                                                                  hold: side == nil ? nil : held(clip), edits: clip.edits(at: now(clip)),
+                                                                                  hold: side == nil ? nil : held(clip), edits: shown,
                                                                                   by: Float(degrees)) else { return }
-                                setJoint(clip, turned, total: total)
+                                setJoint(clip, turned, total: kept(total, turned, edits: edits, shown: shown))
                             }
                             .help("Turn the \(Self.label(turned).lowercased()) \(abs(degrees))° \(said).")
                         }
