@@ -42,7 +42,16 @@ Every racket placed by hand is exact 3D from a real video: what a racket model n
 Yes. The mannequin has every finger joint (each finger and the thumb in three parts, `LeftHandIndex1`
 to `LeftHandIndex3` and so on), so each can be turned.
 
-### Today
+### Done (engine 0.14.0, 2 December 2026)
+
+The gripping hand's fingers curl together, as a hand closes, until they touch the handle, and the
+thumb is fitted round it to close over the first finger, so the handle sits in the ring of thumb and
+fingers. The grip sets how much the handle lies along the fingers (Continental most, Western least)
+as well as the strings' face. In development builds the grip menu also has: trigger finger, thumb
+along the handle, firm or relaxed, and the hand at the butt or 2–4 cm up. Still to do: the other
+hand (point 4 below).
+
+### Before
 
 The gripping hand's fingers are closed by set angles, the same for every grip (`BodyCharacter.curl` in
 the engine): the fingers wrapped, the little finger tighter, the thumb across. They aren't fitted to
@@ -74,6 +83,6 @@ agree, which they don't today (the hand comes from GEM-X and the racket from the
 ## Order
 
 1. GEM-X in the Mac app (now).
-2. Fingers closed onto the handle, a hand shape for each grip.
+2. Fingers closed onto the handle, a hand shape for each grip (done).
 3. The racket by hand.
 4. Later: a racket model trained on our own drawn pictures, tested on the rackets placed by hand.

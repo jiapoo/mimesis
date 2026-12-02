@@ -19,8 +19,9 @@ struct StagePane: View {
     /// Which hand grips in each clip (holds the racket, the bat, the club): chosen by hand, since the
     /// tracking can't tell (on two serves the busier wrist was the tossing one).
     @State private var grips: [BodySide?] = [nil, nil]
-    /// How each clip's racket is held, in its gripping hand (which way the strings face against the palm).
-    @State private var gripStyles: [GripStyle] = [.eastern, .eastern]
+    /// How each clip's racket is held, in its gripping hand: the grip (which way the strings face against
+    /// the palm) and how the hand holds on.
+    @State private var holds: [HandGrip] = [HandGrip(), HandGrip()]
 
     private static let colors: [Color] = [Theme.accent, Color(red: 0.3, green: 0.85, blue: 1)]
     /// The clips the layout shows: A, B, or both.
@@ -186,7 +187,7 @@ struct StagePane: View {
                                // The hand chosen for this clip grips (as round a handle) and holds a
                                // racket, the way its grip says; the other rests.
                                grip: grips[item.index],
-                               racket: grips[item.index] == nil ? nil : gripStyles[item.index])
+                               racket: grips[item.index] == nil ? nil : holds[item.index])
         }
     }
 
@@ -226,20 +227,36 @@ struct StagePane: View {
                 .fixedSize()
                 .help("Which hand grips in clip \(item.index == 0 ? "A" : "B") (holds the racket): its fingers close round a handle. Click for left, right, or neither.")
                 if grip != nil {
-                    let style = gripStyles[item.index]
+                    let style = holds[item.index].style
                     Menu {
                         ForEach(GripStyle.allCases, id: \.self) { choice in
-                            Button { gripStyles[item.index] = choice } label: {
+                            Button { holds[item.index].style = choice } label: {
                                 if choice == style { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
                             }
                         }
+                        #if DEBUG
+                        // How the hand holds on (development builds, for now).
+                        Divider()
+                        Toggle("Trigger finger", isOn: $holds[item.index].triggerFinger)
+                            .help("The first finger spread a little up the handle, apart from the others.")
+                        Toggle("Thumb along the handle", isOn: $holds[item.index].thumbAlong)
+                            .help("The thumb lies along the handle instead of wrapping round it.")
+                        Toggle("Firm", isOn: $holds[item.index].firm)
+                            .help("Holding tight, as at contact. Off: relaxed, as between strokes, the fingers a little open.")
+                        Picker("Hand on the handle", selection: $holds[item.index].chokedUp) {
+                            Text("At the butt").tag(Float(0))
+                            Text("2 cm up").tag(Float(0.02))
+                            Text("4 cm up").tag(Float(0.04))
+                        }
+                        .help("How far up the handle the hand sits: at the butt, or choked up.")
+                        #endif
                     } label: {
                         Label(named ? style.name : "", systemImage: "tennis.racket")
                     }
                     .menuIndicator(.hidden)
                     .buttonStyle(ChipStyle(active: true))
                     .fixedSize()
-                    .help("How clip \(item.index == 0 ? "A" : "B")'s racket is held: the grip turns the strings' face against the palm. Continental is the most open, Western the most closed.")
+                    .help("How clip \(item.index == 0 ? "A" : "B")'s racket is held: the grip turns the strings' face against the palm, and the hand round the handle. Continental is the most open, Western the most closed.")
                 }
             }
             Button { travels.toggle() } label: { Label(named ? "Travel" : "", systemImage: "figure.walk") }
@@ -255,7 +272,7 @@ struct StagePane: View {
                 .buttonStyle(ChipStyle(active: false))
                 .fixedSize()
                 .disabled(loaded.contains { if case .preparing = $0.clip.motion?.state { true } else { false } })
-                .help("Make the bodies in 3D again from the videos, as from new (about a minute for ten seconds of video). What was there before is replaced when the project is saved.")
+                .help("Make the bodies in 3D again from the videos, as from new (with GEM-X, a few minutes for a few seconds of video). What was there before is replaced when the project is saved.")
             #endif
         }
     }
