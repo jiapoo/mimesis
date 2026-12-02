@@ -589,10 +589,11 @@ struct StagePane: View {
                         .controlSize(.small)
                         .help(editOn ? "Stop changing: what's set can still be looked at (joints chosen, the timelines gone along), but nothing is set or deleted."
                                      : "Change what's in this panel: the joints, the racket, its look and the layers. Off, it's only looked at.")
+                    // (⌘↩, not ↩: Return goes to the time typed in a stretch, not to Done.)
                     Button("Done") { adjust(index) }
-                        .keyboardShortcut(.defaultAction)
+                        .keyboardShortcut(.return, modifiers: .command)
                         .controlSize(.small)
-                        .help("Stop setting by hand, and step back. What you set is kept in the project (apart from the movement found from the video) when it's saved.")
+                        .help("Stop setting by hand, and step back (⌘↩). What you set is kept in the project (apart from the movement found from the video) when it's saved.")
                 }
                 .padding(12)
                 tabs(racket: side != nil)
@@ -622,6 +623,16 @@ struct StagePane: View {
     }
 
     /// How tall the timeline across the bottom of the window is, over the stage and the panel.
+    /// How many of the movement's frames (30 a second) either side the racket's turn out of the body is
+    /// evened out over.
+    private static var racketSteadying: Int {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone ? 2 : 3
+        #else
+        3
+        #endif
+    }
+
     private static var timelineInset: CGFloat {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone ? 70 : 104
@@ -1199,7 +1210,7 @@ struct StagePane: View {
                         let edge = isStart ? span.start : span.end
                         let said = isStart ? "Start" : "End"
                         GridRow {
-                            Text(said).font(.caption.weight(.semibold)).frame(width: 34, alignment: .leading)
+                            Text(said).font(.caption.weight(.semibold)).lineLimit(1).fixedSize().frame(minWidth: 40, alignment: .leading)
                             timeField(Binding(get: { edge }, set: { setEdge(clip, start: isStart, to: $0) }))
                                 .help("The stretch's \(isStart ? "start" : "end") in seconds (frame \(frameNumber(edge, clip))): type a time and press Return. It goes to the nearest frame, kept in the clip and \(isStart ? "before the end" : "after the start").")
                             ForEach([-10, -1, 1, 10], id: \.self) { n in
@@ -1216,7 +1227,7 @@ struct StagePane: View {
                         }
                     }
                     GridRow {
-                        Text("Length").font(.caption.weight(.semibold)).frame(width: 34, alignment: .leading)
+                        Text("Length").font(.caption.weight(.semibold)).lineLimit(1).fixedSize().frame(minWidth: 40, alignment: .leading)
                         timeField(Binding(get: { span.end - span.start }, set: { setLength(clip, $0) }))
                             .help("How long the stretch is, in seconds: type a length and press Return. Its start stays; its end moves (to the nearest frame, kept in the clip).")
                         Text("\(frames) frames").foregroundStyle(.secondary).monospacedDigit()
@@ -1224,7 +1235,7 @@ struct StagePane: View {
                         Color.clear.frame(width: 1, height: 1)
                     }
                     GridRow {
-                        Text("Both").font(.caption.weight(.semibold)).frame(width: 34, alignment: .leading)
+                        Text("Both").font(.caption.weight(.semibold)).lineLimit(1).fixedSize().frame(minWidth: 40, alignment: .leading)
                         Text("").frame(width: 50)
                         Button("−5") { nudgeEdge(clip, side: true, frames: 5); nudgeEdge(clip, side: false, frames: -5) }
                             .help("Narrow the stretch by 5 frames at each end.")
@@ -1298,6 +1309,8 @@ struct StagePane: View {
         guard let (at, i, span) = chosenSpan(clip), seconds.isFinite else { return }
         let frame = clip.frameLength
         let snapped = (min(max(clip.trimStart, clip.end), max(clip.trimStart, seconds)) / frame).rounded() * frame
+        // (The same frame as it is, as when the field is only left: nothing changes, the clip stays put.)
+        guard abs(snapped - (start ? span.start : span.end)) >= frame / 2 else { return }
         if start { reshape(clip, at, i, start: min(snapped, span.end)) } else { reshape(clip, at, i, end: max(snapped, span.start)) }
         seek(clip, to: start ? min(snapped, span.end) : max(snapped, span.start))
     }
@@ -2441,6 +2454,12 @@ struct StagePane: View {
             // The joints and the racket as set by hand at this moment, between the moments set.
             figure.edits = clip.edits(at: t)
             figure.placed = clip.layers.racket(at: t)
+            // The poses a frame or more either side, so the racket's turn out of the body is evened out
+            // over them and doesn't jump (fewer on a phone, where each costs more).
+            if figure.racket != nil {
+                figure.around = (1...Self.racketSteadying).flatMap { [-Double($0), Double($0)] }
+                    .compactMap { pose(clip, at: t + $0 / 30) }
+            }
             figure.look = clip.racketLook
             // The point being set by hand: marked, and the close-up turns round it.
             if let index = adjusting, figure.id == (index == 0 ? "A" : "B") {
