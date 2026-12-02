@@ -1200,7 +1200,8 @@ struct StagePane: View {
                         let said = isStart ? "Start" : "End"
                         GridRow {
                             Text(said).font(.caption.weight(.semibold)).frame(width: 34, alignment: .leading)
-                            Text("f \(frameNumber(edge, clip))").monospacedDigit().frame(width: 46, alignment: .leading)
+                            timeField(Binding(get: { edge }, set: { setEdge(clip, start: isStart, to: $0) }))
+                                .help("The stretch's \(isStart ? "start" : "end") in seconds (frame \(frameNumber(edge, clip))): type a time and press Return. It goes to the nearest frame, kept in the clip and \(isStart ? "before the end" : "after the start").")
                             ForEach([-10, -1, 1, 10], id: \.self) { n in
                                 Button("\(n > 0 ? "+" : "−")\(abs(n))") { nudgeEdge(clip, side: isStart, frames: n) }
                                     .help("\(said) \(abs(n)) frame\(abs(n) == 1 ? "" : "s") \(n < 0 ? "earlier" : "later")\(isStart == (n < 0) ? ": the stretch gets longer" : ": the stretch gets shorter (what's set beyond its end is let go)").")
@@ -1215,8 +1216,16 @@ struct StagePane: View {
                         }
                     }
                     GridRow {
+                        Text("Length").font(.caption.weight(.semibold)).frame(width: 34, alignment: .leading)
+                        timeField(Binding(get: { span.end - span.start }, set: { setLength(clip, $0) }))
+                            .help("How long the stretch is, in seconds: type a length and press Return. Its start stays; its end moves (to the nearest frame, kept in the clip).")
+                        Text("\(frames) frames").foregroundStyle(.secondary).monospacedDigit()
+                            .gridCellColumns(4)
+                        Color.clear.frame(width: 1, height: 1)
+                    }
+                    GridRow {
                         Text("Both").font(.caption.weight(.semibold)).frame(width: 34, alignment: .leading)
-                        Text("").frame(width: 46)
+                        Text("").frame(width: 50)
                         Button("−5") { nudgeEdge(clip, side: true, frames: 5); nudgeEdge(clip, side: false, frames: -5) }
                             .help("Narrow the stretch by 5 frames at each end.")
                         Button("+5") { nudgeEdge(clip, side: true, frames: -5); nudgeEdge(clip, side: false, frames: 5) }
@@ -1269,6 +1278,34 @@ struct StagePane: View {
         } else {
             reshape(clip, at, i, end: max(span.start, min(clip.end, span.end + step)))
         }
+    }
+
+    /// A time in seconds to type (two places), for a stretch's ends and length.
+    private func timeField(_ value: Binding<Double>) -> some View {
+        TextField("s", value: value, format: .number.precision(.fractionLength(2)))
+            .textFieldStyle(.roundedBorder)
+            .monospacedDigit()
+            .multilineTextAlignment(.trailing)
+            .frame(width: 50)
+            #if os(iOS)
+            .keyboardType(.decimalPad)
+            #endif
+    }
+
+    /// The chosen stretch's start (`start` true) or end set to a time typed: to the nearest frame, kept
+    /// in the clip and before (after) the other end; the clip taken there.
+    private func setEdge(_ clip: Clip, start: Bool, to seconds: Double) {
+        guard let (at, i, span) = chosenSpan(clip), seconds.isFinite else { return }
+        let frame = clip.frameLength
+        let snapped = (min(max(clip.trimStart, clip.end), max(clip.trimStart, seconds)) / frame).rounded() * frame
+        if start { reshape(clip, at, i, start: min(snapped, span.end)) } else { reshape(clip, at, i, end: max(snapped, span.start)) }
+        seek(clip, to: start ? min(snapped, span.end) : max(snapped, span.start))
+    }
+
+    /// The chosen stretch made a length typed: its start stays, its end moves.
+    private func setLength(_ clip: Clip, _ seconds: Double) {
+        guard let span = chosenSpan(clip)?.span, seconds.isFinite else { return }
+        setEdge(clip, start: false, to: span.start + max(0, seconds))
     }
 
     /// A stretch's ends set again: the frames set beyond them let go.
