@@ -1810,7 +1810,9 @@ struct StagePane: View {
                     .disabled(!RacketFinder.available || clip.url == nil || clip.motion?.motion == nil)
                     .help(!RacketFinder.available ? "The racket finder isn't on this device."
                           : clip.motion?.motion == nil ? "Find the body in 3D first: the racket is set in its hand."
-                          : "Find the racket in the video and set it, frame by frame, the way it points in the picture. It goes into a layer of its own, \"\(Self.foundLayer)\" (found again, that layer is replaced), so you can turn it off or set it further by hand. Through contact, where the racket is a blur, it swings on between the frames either side.")
+                          : RacketFinder.outlines
+                          ? "Find the racket in the video and set it, every frame, the way it points in the picture, and where its outline is clear, how far it leans towards or away from the camera and which way its strings face. It goes into a layer of its own, \"\(Self.foundLayer)\" (found again, that layer is replaced), so you can turn it off or set it further by hand. Through contact, where the racket is a blur, it swings on between the frames either side. It takes a while: about 20 seconds for each second of video."
+                          : "Find the racket in the video and set it, every frame, the way it points in the picture (how it leans and which way its strings face stay as the grip has them). It goes into a layer of its own, \"\(Self.foundLayer)\" (found again, that layer is replaced), so you can turn it off or set it further by hand. Through contact, where the racket is a blur, it swings on between the frames either side.")
             }
             if let note = findNote {
                 Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -1849,8 +1851,8 @@ struct StagePane: View {
                 clip.layers.append(EditLayer(name: Self.foundLayer, racket: keys))
                 clip.layer = clip.layers.count - 1
             }
-            let clear = seen.filter { !$0.filled }.count
-            findNote = "Found in \(clear) frames, \(seen.count - clear) filled in between."
+            let clear = seen.filter { !$0.filled }.count, lying = seen.filter { $0.lie != nil }.count
+            findNote = "Found in \(clear) frames (its lean and face in \(lying)), \(seen.count - clear) filled in between."
         }
     }
 
