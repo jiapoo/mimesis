@@ -1793,11 +1793,12 @@ struct StagePane: View {
         rulesControls(clip, side: side)
     }
 
-    /// The clips the racket can be found for: in the layout, a hand chosen to grip, the body found in 3D.
-    private var racketFindable: [(index: Int, clip: Clip, side: BodySide)] {
+    /// The clips the racket can be found for: in the layout, with the body found in 3D; and the hand that
+    /// grips, where that's known (else it's found in the video first).
+    private var racketFindable: [(index: Int, clip: Clip, side: BodySide?)] {
         loaded.compactMap { item in
-            guard let side = grips[item.index], item.clip.url != nil, item.clip.motion?.motion != nil else { return nil }
-            return (item.index, item.clip, side)
+            guard item.clip.url != nil, item.clip.motion?.motion != nil else { return nil }
+            return (item.index, item.clip, grips[item.index])
         }
     }
 
@@ -1810,19 +1811,27 @@ struct StagePane: View {
         findTask = Task { @MainActor in
             defer { finding = nil; findTask = nil }
             var notes: [String] = []
-            for (index, clip, side) in clips {
+            for (index, clip, known) in clips {
                 guard let url = clip.url, let motion = clip.motion?.motion else { continue }
                 let range = clip.trimStart...max(clip.trimStart + 0.01, clip.end)
                 let mirrored = clip.engine.mirroredHorizontally
                 let hold = clip.hold
+                let name = index == 0 ? "A" : "B"
                 finding = (index, 0)
+                // The hand that holds the racket, from the video, where the movement didn't say.
+                var side = known
+                if side == nil {
+                    side = await Task.detached(priority: .userInitiated) { await RacketFinder.hand(url: url, range: range, mirrored: mirrored) }.value
+                    guard !Task.isCancelled else { return }
+                    if let side { grips[index] = side; clip.racketHand = side }
+                }
+                guard let side else { notes.append("\(name): no racket held clearly enough in the video to tell which hand holds it."); continue }
                 let seen = await Task.detached(priority: .userInitiated) {
                     await RacketFinder.seen(url: url, range: range, mirrored: mirrored, side: side) { done in
                         Task { @MainActor in if finding?.index == index { finding = (index, done) } }
                     }
                 }.value
                 guard !Task.isCancelled else { return }
-                let name = index == 0 ? "A" : "B"
                 guard let seen else { notes.append("\(name): the racket finder isn't on this device."); continue }
                 let layers = clip.layers
                 let keys = character.racketKeys(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) })
@@ -2587,50 +2596,11 @@ struct StagePane: View {
             .background(Color.black.opacity(0.45), in: Capsule())
             .fixedSize()
             Spacer(minLength: 0)
+            #if DEBUG
+            // (Which hand grips comes from the movement, or from the video when the racket's found; the
+            // grip is Semi-Western unless set by hand.)
             ForEach(loaded, id: \.index) { item in
                 let grip = grips[item.index]
-                Button {
-                    grips[item.index] = grip == nil ? .left : grip == .left ? .right : nil
-                } label: {
-                    Label("\(item.index == 0 ? "A" : "B")\(grip == nil ? "" : grip == .left ? " L" : " R")", systemImage: "hand.raised.fingers.spread")
-                }
-                .buttonStyle(ChipStyle(active: grip != nil))
-                .fixedSize()
-                .help("Which hand grips in clip \(item.index == 0 ? "A" : "B") (holds the racket): its fingers close round a handle. Click for left, right, or neither.")
-                if grip != nil {
-                    let hold = Bindable(item.clip)
-                    let style = item.clip.hold.style
-                    Menu {
-                        ForEach(GripStyle.allCases, id: \.self) { choice in
-                            Button { item.clip.hold.style = choice } label: {
-                                if choice == style { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
-                            }
-                        }
-                        #if DEBUG
-                        // How the hand holds on (development builds, for now).
-                        Divider()
-                        Toggle("Trigger finger", isOn: hold.hold.triggerFinger)
-                            .help("The first finger spread a little up the handle, apart from the others.")
-                        Toggle("Thumb along the handle", isOn: hold.hold.thumbAlong)
-                            .help("The thumb lies along the handle instead of wrapping round it.")
-                        Toggle("Firm", isOn: hold.hold.firm)
-                            .help("Holding tight, as at contact. Off: relaxed, as between strokes, the fingers a little open.")
-                        Picker("Hand on the handle", selection: hold.hold.chokedUp) {
-                            Text("At the butt").tag(Float(0))
-                            Text("2 cm up").tag(Float(0.02))
-                            Text("4 cm up").tag(Float(0.04))
-                        }
-                        .help("How far up the handle the hand sits: at the butt, or choked up.")
-                        #endif
-                    } label: {
-                        Label(named ? style.name : "", systemImage: "tennis.racket")
-                    }
-                    .menuIndicator(.hidden)
-                    .buttonStyle(ChipStyle(active: true))
-                    .fixedSize()
-                    .help("How clip \(item.index == 0 ? "A" : "B")'s racket is held: the grip turns the strings' face against the palm, and the hand round the handle. Continental is the most open, Western the most closed.")
-                }
-                #if DEBUG
                 Button {
                     if grip == nil { adjustTab = .body }
                     adjust(item.index)
@@ -2640,8 +2610,8 @@ struct StagePane: View {
                 .buttonStyle(ChipStyle(active: adjusting == item.index))
                 .fixedSize()
                 .help("Set clip \(item.index == 0 ? "A" : "B") by hand: its joints, fingers and racket, at moments, in layers. \(Self.touch ? "Tap" : "Click") a point or the racket's head and drag it.")
-                #endif
             }
+            #endif
             #if os(iOS)
             Button { slides.toggle() } label: { Label(named ? "Slide" : "", systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
                 .buttonStyle(ChipStyle(active: slides))
@@ -2679,7 +2649,7 @@ struct StagePane: View {
                         .fixedSize()
                         .disabled(racketFindable.isEmpty)
                         .help(racketFindable.isEmpty
-                              ? "Find the racket in the video: first choose the hand that grips, with the body found in 3D."
+                              ? "Find the racket in the video: first find the body in 3D."
                               : "Find the racket in the video and set it, every frame, as it's seen: the way it points, how far it leans towards or away from the camera and, where its strings show, which way they face. Kept apart from what you set by hand, which shows over it. About 10 seconds for each second of video.")
                 }
                 let found = loaded.filter { !$0.clip.foundRacket.isEmpty }
