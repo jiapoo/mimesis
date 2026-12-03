@@ -2523,6 +2523,9 @@ struct StagePane: View {
             // The joints and the racket as set by hand at this moment, between the moments set.
             figure.edits = clip.edits(at: t)
             figure.placed = clip.racket(at: t)
+            // A racket only once there's one: found in the video (and shown) or set by hand; or while it's
+            // being set by hand, starting from the grip's. Before that the hand grips an empty handle.
+            if figure.placed == nil && adjusting != items[at].index { figure.racket = nil }
             // The poses a frame or more either side, so the racket's turn out of the body is evened out
             // over them and doesn't jump (fewer on a phone, where each costs more).
             if figure.racket != nil {
@@ -2687,8 +2690,8 @@ struct StagePane: View {
                     } label: { Label(named ? "Racket" : "", systemImage: shown ? "eye" : "eye.slash") }
                         .buttonStyle(ChipStyle(active: shown))
                         .fixedSize()
-                        .help(shown ? "Hide the racket found in the video: the racket as the grip holds it (and as you set it by hand) instead."
-                                    : "Show the racket found in the video (what you set by hand still shows over it).")
+                        .help(shown ? "Hide the racket found in the video (any you set by hand still shows)."
+                                    : "Show the racket found in the video (what you set by hand shows over it).")
                 }
             }
         }
