@@ -69,8 +69,9 @@ struct StagePane: View {
     @AppStorage("stageRacketLiftOnly") private var liftOnly = true
     /// The racket being dragged: shown where it's put even if that's in the body, until let go.
     @State private var racketMoving = false
-    /// How far through finding the racket in the video (`findRacket`), while it looks; what it found.
-    @State private var finding: Double?
+    /// The clip whose racket is being found in the video (`findRacket`) and how far through, while it
+    /// looks; what was found, said for a while after.
+    @State private var finding: (index: Int, done: Double)?
     @State private var findTask: Task<Void, Never>?
     @State private var findNote: String?
     /// Where a drag that moves the racket began: the point under the pointer, the move then, the flat
@@ -298,7 +299,7 @@ struct StagePane: View {
     /// hand (`BodyCharacter.holding`), on top of `edits` (the clip's at this moment unless given).
     private func shownEdits(_ clip: Clip, side: BodySide?, edits: JointEdits? = nil) -> JointEdits {
         let edits = edits ?? clip.edits(at: now(clip))
-        guard let side, let placed = clip.layers.racket(at: now(clip)), let character = BodyCharacter.mannequin else { return edits }
+        guard let side, let placed = clip.racket(at: now(clip)), let character = BodyCharacter.mannequin else { return edits }
         return character.holding(placed, side: side, hold: held(clip), edits: edits)
     }
 
@@ -311,7 +312,7 @@ struct StagePane: View {
 
     private func placement(_ clip: Clip, side: BodySide, pose: Pose3D) -> RacketPlacement? {
         let t = now(clip)
-        if let placed = clip.layers.racket(at: t) { return placed }
+        if let placed = clip.racket(at: t) { return placed }
         let hold = held(clip)
         guard let character = BodyCharacter.mannequin, let shown = character.racket(pose, side: side, hold: hold, edits: clip.edits(at: t)),
               let turn = character.racketTurn(pose, side: side, hold: hold, along: shown.along, face: shown.face, edits: clip.edits(at: t))
@@ -1785,7 +1786,6 @@ struct StagePane: View {
 
     @ViewBuilder private func racketControls(_ clip: Clip, side: BodySide, pose: Pose3D) -> some View {
         racketTimeline(clip)
-        findControls(clip, side: side)
         smoothControls(clip)
         Group { racketSetControls(clip, side: side, pose: pose) }
             .disabled(!editOn)
@@ -1793,66 +1793,49 @@ struct StagePane: View {
         rulesControls(clip, side: side)
     }
 
-    /// The layer the racket found in the video goes into.
-    private static let foundLayer = "Racket from the video"
-
-    /// The racket found in the video (`RacketFinder`): its way in the picture frame by frame, made into
-    /// racket moments in a layer of their own, so it can be turned off or set further by hand.
-    @ViewBuilder private func findControls(_ clip: Clip, side: BodySide) -> some View {
-        HStack(spacing: 6) {
-            if let finding {
-                ProgressView(value: finding).frame(maxWidth: 140)
-                    .help("Looking for the racket in each frame of the clip.")
-                Button("Stop") { findTask?.cancel() }
-                    .help("Stop looking for the racket: nothing is changed.")
-            } else {
-                Button { findRacket(clip, side: side) } label: { Label("Find in the video", systemImage: "viewfinder") }
-                    .disabled(!RacketFinder.available || clip.url == nil || clip.motion?.motion == nil)
-                    .help(!RacketFinder.available ? "The racket finder isn't on this device."
-                          : clip.motion?.motion == nil ? "Find the body in 3D first: the racket is set in its hand."
-                          : RacketFinder.outlines
-                          ? "Find the racket in the video and set it, every frame, the way it points in the picture, and where its outline is clear, how far it leans towards or away from the camera and which way its strings face. It goes into a layer of its own, \"\(Self.foundLayer)\" (found again, that layer is replaced), so you can turn it off or set it further by hand. Through contact, where the racket is a blur, it swings on between the frames either side. It takes a while: about 20 seconds for each second of video."
-                          : "Find the racket in the video and set it, every frame, the way it points in the picture (how it leans and which way its strings face stay as the grip has them). It goes into a layer of its own, \"\(Self.foundLayer)\" (found again, that layer is replaced), so you can turn it off or set it further by hand. Through contact, where the racket is a blur, it swings on between the frames either side.")
-            }
-            if let note = findNote {
-                Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-            Spacer(minLength: 0)
+    /// The clips the racket can be found for: in the layout, a hand chosen to grip, the body found in 3D.
+    private var racketFindable: [(index: Int, clip: Clip, side: BodySide)] {
+        loaded.compactMap { item in
+            guard let side = grips[item.index], item.clip.url != nil, item.clip.motion?.motion != nil else { return nil }
+            return (item.index, item.clip, side)
         }
-        .controlSize(.small)
     }
 
-    private func findRacket(_ clip: Clip, side: BodySide) {
-        guard let url = clip.url, let motion = clip.motion?.motion, let character = BodyCharacter.mannequin else { return }
-        let range = clip.trimStart...max(clip.trimStart + 0.01, clip.end)
-        let mirrored = clip.engine.mirroredHorizontally
-        let hold = clip.hold
+    /// The racket found in the video (`RacketFinder`) for each clip it can be (`racketFindable`), one after
+    /// the other: made into racket moments kept apart from what's set by hand (found again, replaced).
+    private func findRacket() {
+        guard let character = BodyCharacter.mannequin else { return }
+        let clips = racketFindable
         findNote = nil
-        finding = 0
         findTask = Task { @MainActor in
             defer { finding = nil; findTask = nil }
-            let seen = await Task.detached(priority: .userInitiated) {
-                await RacketFinder.seen(url: url, range: range, mirrored: mirrored, side: side) { done in
-                    Task { @MainActor in if finding != nil { finding = done } }
-                }
-            }.value
-            guard !Task.isCancelled, let seen else { return }
-            let layers = clip.layers
-            let keys = character.racketKeys(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) })
-            guard !keys.isEmpty else {
-                findNote = "The racket wasn't clear enough in the video to follow."
-                return
+            var notes: [String] = []
+            for (index, clip, side) in clips {
+                guard let url = clip.url, let motion = clip.motion?.motion else { continue }
+                let range = clip.trimStart...max(clip.trimStart + 0.01, clip.end)
+                let mirrored = clip.engine.mirroredHorizontally
+                let hold = clip.hold
+                finding = (index, 0)
+                let seen = await Task.detached(priority: .userInitiated) {
+                    await RacketFinder.seen(url: url, range: range, mirrored: mirrored, side: side) { done in
+                        Task { @MainActor in if finding?.index == index { finding = (index, done) } }
+                    }
+                }.value
+                guard !Task.isCancelled else { return }
+                let name = index == 0 ? "A" : "B"
+                guard let seen else { notes.append("\(name): the racket finder isn't on this device."); continue }
+                let layers = clip.layers
+                let keys = character.racketKeys(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) })
+                guard !keys.isEmpty else { notes.append("\(name): the racket wasn't clear enough in the video to follow."); continue }
+                clip.foundRacket = keys
+                clip.showsFoundRacket = true
+                let clear = seen.filter { !$0.filled }.count, lying = seen.filter { $0.lie != nil }.count
+                notes.append("\(name): racket found in \(clear) frames (its lean and face in \(lying)), \(seen.count - clear) filled in between.")
             }
-            if let at = clip.layers.firstIndex(where: { $0.name == Self.foundLayer }) {
-                clip.layers[at].racket = keys
-                clip.layers[at].on = true
-                clip.layer = at
-            } else {
-                clip.layers.append(EditLayer(name: Self.foundLayer, racket: keys))
-                clip.layer = clip.layers.count - 1
-            }
-            let clear = seen.filter { !$0.filled }.count, lying = seen.filter { $0.lie != nil }.count
-            findNote = "Found in \(clear) frames (its lean and face in \(lying)), \(seen.count - clear) filled in between."
+            findNote = notes.joined(separator: "\n")
+            let said = findNote
+            try? await Task.sleep(for: .seconds(8))
+            if findNote == said { findNote = nil }
         }
     }
 
@@ -2076,7 +2059,7 @@ struct StagePane: View {
                     var hold = clip.hold
                     hold.fingers = clip.layers.fingers(at: t, base: clip.hold.fingers)
                     // (Within the body's skin, not only within the margin kept from it.)
-                    if let d = character.racketInBody(pose, side: side, hold: hold, placed: clip.layers.racket(at: t), edits: clip.edits(at: t)),
+                    if let d = character.racketInBody(pose, side: side, hold: hold, placed: clip.racket(at: t), edits: clip.edits(at: t)),
                        d - 0.012 > 0.002 {
                         found.append(t)
                         worst = max(worst, d - 0.012)
@@ -2103,7 +2086,7 @@ struct StagePane: View {
         let span = handSpan(clip, layer: at)
         for key in keys {
             let t = key.time
-            guard let pose = pose(clip, at: t), let placed = clip.layers.racket(at: t) else { continue }
+            guard let pose = pose(clip, at: t), let placed = clip.racket(at: t) else { continue }
             var hold = clip.hold
             hold.fingers = clip.layers.fingers(at: t, base: clip.hold.fingers)
             let before = clip.edits(at: t)
@@ -2539,7 +2522,7 @@ struct StagePane: View {
             let t = now(clip)
             // The joints and the racket as set by hand at this moment, between the moments set.
             figure.edits = clip.edits(at: t)
-            figure.placed = clip.layers.racket(at: t)
+            figure.placed = clip.racket(at: t)
             // The poses a frame or more either side, so the racket's turn out of the body is evened out
             // over them and doesn't jump (fewer on a phone, where each costs more).
             if figure.racket != nil {
@@ -2681,6 +2664,33 @@ struct StagePane: View {
                 .disabled(loaded.contains { if case .preparing = $0.clip.motion?.state { true } else { false } })
                 .help("Make the bodies in 3D again from the videos, as from new (with GEM-X, a few minutes for a few seconds of video). What was there before is replaced when the project is saved.")
             #endif
+            if RacketFinder.available {
+                if finding != nil {
+                    Button { findTask?.cancel() } label: { Label(named ? "Stop" : "", systemImage: "stop.circle") }
+                        .buttonStyle(ChipStyle(active: true))
+                        .fixedSize()
+                        .help("Stop finding the racket in the video: what was found before stays.")
+                } else {
+                    Button(action: findRacket) { Label(named ? "Find racket" : "", systemImage: "viewfinder") }
+                        .buttonStyle(ChipStyle(active: false))
+                        .fixedSize()
+                        .disabled(racketFindable.isEmpty)
+                        .help(racketFindable.isEmpty
+                              ? "Find the racket in the video: first choose the hand that grips, with the body found in 3D."
+                              : "Find the racket in the video and set it, every frame, as it's seen: the way it points, how far it leans towards or away from the camera and, where its strings show, which way they face. Kept apart from what you set by hand, which shows over it. About 10 seconds for each second of video.")
+                }
+                let found = loaded.filter { !$0.clip.foundRacket.isEmpty }
+                if !found.isEmpty {
+                    let shown = found.contains { $0.clip.showsFoundRacket }
+                    Button {
+                        for item in found { item.clip.showsFoundRacket = !shown }
+                    } label: { Label(named ? "Racket" : "", systemImage: shown ? "eye" : "eye.slash") }
+                        .buttonStyle(ChipStyle(active: shown))
+                        .fixedSize()
+                        .help(shown ? "Hide the racket found in the video: the racket as the grip holds it (and as you set it by hand) instead."
+                                    : "Show the racket found in the video (what you set by hand still shows over it).")
+                }
+            }
         }
     }
 
@@ -2736,9 +2746,11 @@ struct StagePane: View {
             switch item.clip.motion?.state {
             case .preparing(let done)?: return "Finding \(name)'s body in 3D… \(Int(done * 100)) %"
             case .failed(let why)?: return "\(name): \(why)"
-            default: return nil
+            default:
+                if let finding, finding.index == item.index { return "Finding \(name)'s racket in the video… \(Int(finding.done * 100)) %" }
+                return nil
             }
-        }
+        } + (findNote.map { [$0] } ?? [])
         if !lines.isEmpty {
             VStack(spacing: 4) { ForEach(lines, id: \.self) { Text($0) } }
                 .font(.system(size: 12, weight: .medium))

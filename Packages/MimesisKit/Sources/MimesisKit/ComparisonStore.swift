@@ -203,6 +203,15 @@ public final class ComparisonStore {
                 // (Not looked at in 3D this time: what was kept before stays.)
                 kept.insert(StoredMotion.fileName(for: name))
             }
+            // The racket found in the video, in a file of its own (not among what was set by hand).
+            if !clip.foundRacket.isEmpty {
+                let file = StoredRacket.fileName(for: name)
+                let stored = StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket)
+                if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
+                   (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
+                    kept.insert(file)
+                }
+            }
             // What was set by hand in 3D (the fingers, the racket), in a file of its own: the movement
             // found from the video is never changed by it.
             if clip.hold != HandGrip() || clip.layers.contains(where: { !$0.isEmpty }) || clip.racketLook != RacketLook() || clip.bodySmooth != 0 {
@@ -512,7 +521,19 @@ extension Clip {
             layers = adjusted.layers
             racketLook = adjusted.look
             bodySmooth = adjusted.smooth
+            // (Found in the video before it had a file of its own: a layer by that name, moved out.)
+            if let at = layers.firstIndex(where: { $0.name == StoredRacket.oldLayer }) {
+                if foundRacket.isEmpty { foundRacket = layers[at].racket }
+                layers.remove(at: at)
+            }
             layer = max(0, layers.count - 1)
+        }
+        // The racket found in the video, kept apart.
+        if let videos, let file = state.file,
+           let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredRacket.fileName(for: file))),
+           let data = ProjectSeal.open(sealed), let stored = try? JSONDecoder().decode(StoredRacket.self, from: data) {
+            foundRacket = stored.keys
+            showsFoundRacket = stored.shown
         }
         await engine.seekToTime(trimStart)
         return true
@@ -573,6 +594,17 @@ struct StoredAdjustments: Codable {
     }
 
     static func fileName(for video: String) -> String { video + ".adjust.json" }
+}
+
+/// The racket found in a video (`RacketFinder`), as a project keeps it (`<video's name>.racket.json`,
+/// beside the video, sealed as the rest): its moments, and whether it shows. Apart from what's set by hand.
+struct StoredRacket: Codable {
+    var keys: [RacketKey]
+    var shown: Bool
+
+    static func fileName(for video: String) -> String { video + ".racket.json" }
+    /// The layer it went into before it had a file of its own.
+    static let oldLayer = "Racket from the video"
 }
 
 extension Comparison {

@@ -37,8 +37,21 @@ public final class Clip {
     /// How much more the body's movement is smoothed by hand, on top of how it's steadied (0: not).
     var bodySmooth = 0
 
+    /// The racket found in the video (`RacketFinder`), moment by moment: kept apart from what's set by
+    /// hand (in a file of its own), shown under it, and only while `showsFoundRacket`.
+    var foundRacket: [RacketKey] = []
+    var showsFoundRacket = true
+
     /// The joints turned by hand at `time`, every layer that's on stacked.
     func edits(at time: Double) -> JointEdits { layers.edits(at: time) }
+
+    /// The racket at `time`: as set by hand where a layer sets it, else as found in the video (while
+    /// that shows), else nil (as the grip holds it).
+    func racket(at time: Double) -> RacketPlacement? {
+        if let set = layers.racket(at: time) { return set }
+        guard showsFoundRacket, !foundRacket.isEmpty else { return nil }
+        return RacketPlacement.at(time, keys: foundRacket)
+    }
     public var showsSkeleton = false
     /// The video this clip showed before it was edited (turned, cropped, trimmed), to go back to.
     public var beforeEdit: URL?
