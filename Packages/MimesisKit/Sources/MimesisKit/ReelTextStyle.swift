@@ -99,6 +99,10 @@ struct ReelWords: Codable, Hashable {
     var styles: [ReelTextRole: ReelTextStyle] = [:]
     var top = ReelWords.topStart
     var words = ReelWords.wordsStart
+    /// Each line moved by dragging it, from where it falls under the title (points on the reel).
+    var nudges: [ReelTextRole: ReelPoint] = [:]
+
+    func nudge(_ role: ReelTextRole) -> ReelPoint { nudges[role] ?? ReelPoint(x: 0, y: 0) }
 
     /// Where they start: as high as the reels the apps show, the top line just under their clock.
     static let topStart = ReelPoint(x: 20, y: 50)
@@ -111,7 +115,7 @@ struct ReelWords: Codable, Hashable {
         set { styles[role] = newValue }
     }
 
-    private enum Keys: String, CodingKey { case styles, top, words }
+    private enum Keys: String, CodingKey { case styles, top, words, nudges }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -119,6 +123,8 @@ struct ReelWords: Codable, Hashable {
         styles = Dictionary(uniqueKeysWithValues: kept.compactMap { key, style in ReelTextRole(rawValue: key).map { ($0, style) } })
         top = try c.decodeIfPresent(ReelPoint.self, forKey: .top) ?? Self.topStart
         words = try c.decodeIfPresent(ReelPoint.self, forKey: .words) ?? Self.wordsStart
+        let moved = try c.decodeIfPresent([String: ReelPoint].self, forKey: .nudges) ?? [:]
+        nudges = Dictionary(uniqueKeysWithValues: moved.compactMap { key, at in ReelTextRole(rawValue: key).map { ($0, at) } })
     }
 
     func encode(to encoder: Encoder) throws {
@@ -126,6 +132,7 @@ struct ReelWords: Codable, Hashable {
         try c.encode(Dictionary(uniqueKeysWithValues: styles.map { ($0.key.rawValue, $0.value) }), forKey: .styles)
         try c.encode(top, forKey: .top)
         try c.encode(words, forKey: .words)
+        if !nudges.isEmpty { try c.encode(Dictionary(uniqueKeysWithValues: nudges.map { ($0.key.rawValue, $0.value) }), forKey: .nudges) }
     }
 
     /// About how far down a part's words reach (its title, a line, a tip): tags on the body stay below.

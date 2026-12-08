@@ -317,6 +317,11 @@ struct ReelPanel: View {
                      help: "Where the top line (and its dots) starts, in points from the reel's top left. Or drag it on the reel.")
             position("Title", at: Binding(get: { look.wrappedValue.words }, set: { look.wrappedValue.words = $0 }), start: ReelWords.wordsStart,
                      help: "Where the title, the line under it and the tip start, in points from the reel's top left. Or drag them on the reel.")
+            if !look.wrappedValue.nudges.isEmpty {
+                Button { look.wrappedValue.nudges = [:] } label: { Label("Lines back under the title", systemImage: "text.alignleft") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .help("The line under the title, the tip and the closing line back where they fall under the title (each was dragged on the reel).")
+            }
             Button { look.wrappedValue = ReelWords() } label: { Label("Back to how they started", systemImage: "arrow.counterclockwise") }
                 .buttonStyle(ChipStyle(active: false))
                 .disabled(look.wrappedValue == ReelWords())

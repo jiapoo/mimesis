@@ -66,33 +66,57 @@ enum ReelFrame {
         }
     }
 
+    /// The lines between the views that can be dragged: across (a share of the width) and down (a
+    /// share of the views' height), for the layouts that have them.
+    static func splits(_ angles: ReelAngles) -> (across: Bool, down: Bool) {
+        switch angles {
+        case .sideBySide: (true, false)
+        case .stacked: (false, true)
+        case .three, .four: (true, true)
+        case .one, .inset: (false, false)
+        }
+    }
+
+    /// The layout's own split (where it starts and goes back to).
+    static func standardSplit(_ angles: ReelAngles) -> (across: Double, down: Double) {
+        (0.5, angles == .three ? 0.58 : 0.5)
+    }
+
+    /// A split kept so no view gets too small.
+    static func kept(_ share: Double) -> Double { min(0.8, max(0.2, share)) }
+
     private static func slotsAsLaidOut(_ plan: ReelPlan) -> [ReelSlot] {
         let w = size.width, top = viewsTop, high = viewsBottom - viewsTop, gap: CGFloat = 2
+        let standard = standardSplit(plan.angles)
+        let across = CGFloat(kept(plan.splitAcross ?? standard.across)), down = CGFloat(kept(plan.splitDown ?? standard.down))
+        // (A view's camera comes nearer as it gets smaller than its even share.)
+        func zoom(_ base: Double, _ length: CGFloat, _ half: CGFloat) -> Double { base * Double(min(1.25, max(0.75, length / half))) }
         switch plan.angles {
         case .one:
             return [ReelSlot(rect: CGRect(origin: .zero, size: size), camera: 0, markScale: 1)]
         case .sideBySide:
-            let each = (w - gap) / 2
-            return [ReelSlot(rect: CGRect(x: 0, y: top, width: each, height: high), camera: 0, markScale: 0.75, zoom: 0.8),
-                    ReelSlot(rect: CGRect(x: each + gap, y: top, width: each, height: high), camera: 1, markScale: 0.75, zoom: 0.8)]
+            let left = (w - gap) * across, right = w - gap - left, half = (w - gap) / 2
+            return [ReelSlot(rect: CGRect(x: 0, y: top, width: left, height: high), camera: 0, markScale: 0.75, zoom: zoom(0.8, left, half)),
+                    ReelSlot(rect: CGRect(x: left + gap, y: top, width: right, height: high), camera: 1, markScale: 0.75, zoom: zoom(0.8, right, half))]
         case .stacked:
-            let each = (high - gap) / 2
-            return [ReelSlot(rect: CGRect(x: 0, y: top, width: w, height: each), camera: 0, markScale: 0.85, zoom: 0.68),
-                    ReelSlot(rect: CGRect(x: 0, y: top + each + gap, width: w, height: each), camera: 1, markScale: 0.85, zoom: 0.68)]
+            let upper = (high - gap) * down, lower = high - gap - upper, half = (high - gap) / 2
+            return [ReelSlot(rect: CGRect(x: 0, y: top, width: w, height: upper), camera: 0, markScale: 0.85, zoom: zoom(0.68, upper, half)),
+                    ReelSlot(rect: CGRect(x: 0, y: top + upper + gap, width: w, height: lower), camera: 1, markScale: 0.85, zoom: zoom(0.68, lower, half))]
         case .inset:
             let small = plan.inset.kept.rect(in: size)
             return [ReelSlot(rect: CGRect(origin: .zero, size: size), camera: 0, markScale: 1),
                     ReelSlot(rect: small, camera: 1, markScale: 0.5 * small.width / (0.38 * w), floating: true, corner: 12)]
         case .three:
-            let big = (high - gap) * 0.58, small = high - gap - big, each = (w - gap) / 2
+            let big = (high - gap) * down, small = high - gap - big, left = (w - gap) * across, right = w - gap - left
             return [ReelSlot(rect: CGRect(x: 0, y: top, width: w, height: big), camera: 0, markScale: 0.85, zoom: 0.72),
-                    ReelSlot(rect: CGRect(x: 0, y: top + big + gap, width: each, height: small), camera: 1, markScale: 0.55, zoom: 0.68),
-                    ReelSlot(rect: CGRect(x: each + gap, y: top + big + gap, width: each, height: small), camera: 2, markScale: 0.55, zoom: 0.68)]
+                    ReelSlot(rect: CGRect(x: 0, y: top + big + gap, width: left, height: small), camera: 1, markScale: 0.55, zoom: 0.68),
+                    ReelSlot(rect: CGRect(x: left + gap, y: top + big + gap, width: right, height: small), camera: 2, markScale: 0.55, zoom: 0.68)]
         case .four:
-            let each = (w - gap) / 2, tall = (high - gap) / 2
+            let left = (w - gap) * across, right = w - gap - left, upper = (high - gap) * down, lower = high - gap - upper
             return (0..<4).map { i in
-                ReelSlot(rect: CGRect(x: CGFloat(i % 2) * (each + gap), y: top + CGFloat(i / 2) * (tall + gap), width: each, height: tall),
-                         camera: i, markScale: 0.6, zoom: 0.68)
+                let x: CGFloat = i % 2 == 0 ? 0 : left + gap, y: CGFloat = i / 2 == 0 ? top : top + upper + gap
+                return ReelSlot(rect: CGRect(x: x, y: y, width: i % 2 == 0 ? left : right, height: i / 2 == 0 ? upper : lower),
+                                camera: i, markScale: 0.6, zoom: 0.68)
             }
         }
     }

@@ -24,6 +24,10 @@ struct ReelExportSpeedTests {
         var step = ReelStep(start: start + 0.8, end: start + 1.6)
         step.pause = 0.5
         plan.steps = [step, ReelStep(start: start + 1.6, end: start + 2.4)]
+        // (`REEL_KEYS`: the five key moments, with their marks, instead.)
+        if environment["REEL_KEYS"] != nil { plan.startFiveKeys(over: start...end, hand: .right) }
+        if let angles = environment["REEL_ANGLES"].flatMap(ReelAngles.init(rawValue:)) { plan.angles = angles }
+        plan.splitAcross = environment["REEL_SPLIT"].flatMap(Double.init)
         let timeline = ReelTimeline(plan, range: start...end)
         let body = BodyCharacter.mannequin
         let started = Date()

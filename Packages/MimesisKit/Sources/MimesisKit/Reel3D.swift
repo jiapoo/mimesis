@@ -78,6 +78,10 @@ struct ReelPlan: Codable, Hashable {
     var more = [ReelCamera(.front), ReelCamera(.behind)]
     /// Where the small view goes (inset): moved and sized by hand.
     var inset = ReelRect.corner
+    /// Where the line between views side by side falls (a share of the reel's width), and between views
+    /// one over the other (a share of the views' height): dragged by hand; nil, the layout's own.
+    var splitAcross: Double?
+    var splitDown: Double?
     /// The whole movement first, clean, with only a title; and again at the end.
     /// (Off to start with: the reel opens on its first step.)
     var intro = ReelBookend(title: ReelText("MY FOREHAND SECRET", "我的正手秘诀"), subtitle: ReelText("Watch it first", "先看完整动作"), on: false)
@@ -93,7 +97,7 @@ struct ReelPlan: Codable, Hashable {
 
     init() {}
 
-    private enum Keys: String, CodingKey { case header, language, steps, skin, bodyColor, floor, courtTurn, angles, camera, second, more, inset, intro, outro, ending, showsProgress, music, look }
+    private enum Keys: String, CodingKey { case header, language, steps, skin, bodyColor, floor, courtTurn, angles, camera, second, more, inset, intro, outro, ending, showsProgress, music, look, splitAcross, splitDown }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -111,6 +115,8 @@ struct ReelPlan: Codable, Hashable {
         more = try c.decodeIfPresent([ReelCamera].self, forKey: .more) ?? made.more
         if more.count < 2 { more += made.more.suffix(2 - more.count) }
         inset = try c.decodeIfPresent(ReelRect.self, forKey: .inset) ?? made.inset
+        splitAcross = try c.decodeIfPresent(Double.self, forKey: .splitAcross)
+        splitDown = try c.decodeIfPresent(Double.self, forKey: .splitDown)
         intro = try c.decodeIfPresent(ReelBookend.self, forKey: .intro) ?? made.intro
         outro = try c.decodeIfPresent(ReelBookend.self, forKey: .outro) ?? made.outro
         // (Kept before they had a line under their titles: the usual ones.)
@@ -137,6 +143,8 @@ struct ReelPlan: Codable, Hashable {
         try c.encode(second, forKey: .second)
         try c.encode(more, forKey: .more)
         try c.encode(inset, forKey: .inset)
+        try c.encodeIfPresent(splitAcross, forKey: .splitAcross)
+        try c.encodeIfPresent(splitDown, forKey: .splitDown)
         try c.encode(intro, forKey: .intro)
         try c.encode(outro, forKey: .outro)
         try c.encode(ending, forKey: .ending)
@@ -871,7 +879,8 @@ struct ReelMarks: View {
         if let a = point(mark.joint) {
             let b = mark.to.flatMap(point) ?? CGPoint(x: a.x + 90 * scale, y: a.y - 60 * scale)
             let curve = Self.curve(from: a, to: b, bend: 0.28)
-            arrowed(Array(curve), shown: shown, dashed: mark.dashed, line: line)
+            // (Thinner where it starts, fuller towards its head: it seems to come out towards the view.)
+            arrowed(Array(curve), shown: shown, dashed: mark.dashed, line: line, depth: curve.indices.map { 0.55 + 0.45 * CGFloat($0) / CGFloat(max(1, curve.count - 1)) })
         }
     }
 
@@ -881,7 +890,11 @@ struct ReelMarks: View {
             // (Round the body, tipped towards the view so it reads as a curve, not a line seen edge-on.)
             let normal = simd_normalize(SIMD3<Float>(0, 1, 0) - projection.forward * 0.9)
             let ring = projection.ring(at: centre, radius: Float(mark.size), normal: normal, points: 72)
-            arrowed(Array(ring.prefix(Int(Double(ring.count) * 0.72))), shown: shown, dashed: mark.dashed, line: line)
+            let arc = Array(ring.prefix(Int(Double(ring.count) * 0.72)))
+            // (Fuller on the near side of the turn, lower on the screen; thinner going round behind.)
+            let ys = arc.map(\.y), low = ys.min() ?? 0, high = ys.max() ?? 1
+            arrowed(arc, shown: shown, dashed: mark.dashed, line: line,
+                    depth: arc.map { 0.55 + 0.6 * ($0.y - low) / max(1, high - low) })
         }
     }
 
@@ -996,17 +1009,58 @@ struct ReelMarks: View {
         }
     }
 
-    /// A line with an arrowhead at its end, drawn on as far as `shown`.
-    @ViewBuilder private func arrowed(_ points: [CGPoint], shown: Double, dashed: Bool, line: CGFloat) -> some View {
+    /// An arrow drawn on as far as `shown`: a solid ribbon, shaded as if round (lit from above, a dark
+    /// edge under it, a shadow on what's behind), wider where it's nearer (`depth`, a width for each
+    /// point), and a solid bevelled head. Dashed, a glowing line as before.
+    @ViewBuilder private func arrowed(_ points: [CGPoint], shown: Double, dashed: Bool, line: CGFloat, depth: [CGFloat] = []) -> some View {
         let drawn = Polyline.prefix(points, Double(shown))
         if drawn.count > 1 {
             let tip = drawn[drawn.count - 1]
             let back = drawn[max(0, drawn.count - 4)]
-            ZStack {
-                glowing(Polyline(points: drawn), style: stroke(dashed, line))
-                glowing(ArrowHead(tip: tip, from: back, size: 13 * scale), style: stroke(false, line))
+            if dashed {
+                ZStack {
+                    glowing(Polyline(points: drawn), style: stroke(dashed, line))
+                    glowing(ArrowHead(tip: tip, from: back, size: 13 * scale), style: stroke(false, line))
+                }
+            } else {
+                // (The part drawn is the points' first ones: each keeps its own width.)
+                let widths = drawn.indices.map { line * 2 * (depth.isEmpty ? 1 : depth[min(depth.count - 1, $0)]) }
+                let end = widths.last ?? line * 2
+                // (The ribbon stops where the head begins.)
+                let headLength = end * 2.6
+                let body = Self.trimmed(drawn, by: headLength * 0.7)
+                let bodyWidths = Array(widths.prefix(body.count))
+                let shape = ZStack {
+                    Ribbon(points: body, widths: bodyWidths)
+                        .fill(LinearGradient(colors: [color.mix(with: .white, by: 0.35), color, color.mix(with: .black, by: 0.45)],
+                                             startPoint: .top, endPoint: .bottom))
+                    Ribbon(points: body, widths: bodyWidths.map { $0 * 0.28 }, lift: bodyWidths.map { $0 * 0.2 })
+                        .fill(Color.white.opacity(0.55))
+                    SolidHead(tip: tip, from: back, width: end * 2.3, length: headLength)
+                        .fill(LinearGradient(colors: [color.mix(with: .white, by: 0.3), color.mix(with: .black, by: 0.4)],
+                                             startPoint: .top, endPoint: .bottom))
+                    SolidHead(tip: tip, from: back, width: end * 2.3, length: headLength)
+                        .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: max(0.6, end * 0.12), lineJoin: .round))
+                }
+                shape
+                    .shadow(color: .black.opacity(0.55), radius: 2 * scale, x: 0, y: 3 * scale)
+                    .shadow(color: color.opacity(0.45), radius: 6 * scale)
             }
         }
+    }
+
+    /// The points with `length` taken off their end.
+    static func trimmed(_ points: [CGPoint], by length: CGFloat) -> [CGPoint] {
+        var left = length, out = points
+        while out.count > 2, left > 0 {
+            let a = out[out.count - 2], b = out[out.count - 1], d = hypot(b.x - a.x, b.y - a.y)
+            if d <= left { out.removeLast(); left -= d } else {
+                let t = (d - left) / d
+                out[out.count - 1] = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                left = 0
+            }
+        }
+        return out
     }
 
     /// An angle brought within half a turn either way.
@@ -1053,6 +1107,59 @@ struct Polyline: Shape {
             }
         }
         return out
+    }
+}
+
+/// A band along points, each its own width across, round at its start.
+struct Ribbon: Shape {
+    var points: [CGPoint]
+    var widths: [CGFloat]
+    /// Moved up the screen by this much at each point (a highlight above the band's middle).
+    var lift: [CGFloat] = []
+
+    func path(in rect: CGRect) -> Path {
+        guard points.count > 1 else { return Path() }
+        var left: [CGPoint] = [], right: [CGPoint] = []
+        for i in points.indices {
+            let a = points[max(0, i - 1)], b = points[min(points.count - 1, i + 1)]
+            var dx = b.x - a.x, dy = b.y - a.y
+            let d = max(0.0001, hypot(dx, dy)); dx /= d; dy /= d
+            let w = (i < widths.count ? widths[i] : widths.last ?? 1) / 2
+            let n = CGPoint(x: -dy, y: dx)
+            let c = CGPoint(x: points[i].x, y: points[i].y - (i < lift.count ? lift[i] : 0))
+            left.append(CGPoint(x: c.x + n.x * w, y: c.y + n.y * w))
+            right.append(CGPoint(x: c.x - n.x * w, y: c.y - n.y * w))
+        }
+        return Path { p in
+            p.move(to: left[0])
+            for q in left.dropFirst() { p.addLine(to: q) }
+            for q in right.reversed() { p.addLine(to: q) }
+            p.closeSubpath()
+            let w = (widths.first ?? 1) / 2
+            p.addEllipse(in: CGRect(x: points[0].x - w, y: points[0].y - w, width: 2 * w, height: 2 * w))
+        }
+    }
+}
+
+/// A solid arrowhead at `tip`, pointing away from `from`, notched at its back.
+struct SolidHead: Shape {
+    var tip: CGPoint
+    var from: CGPoint
+    var width: CGFloat
+    var length: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let a = atan2(tip.y - from.y, tip.x - from.x)
+        let along = CGPoint(x: cos(a), y: sin(a)), across = CGPoint(x: -sin(a), y: cos(a))
+        let base = CGPoint(x: tip.x - along.x * length, y: tip.y - along.y * length)
+        let notch = CGPoint(x: tip.x - along.x * length * 0.72, y: tip.y - along.y * length * 0.72)
+        return Path { p in
+            p.move(to: tip)
+            p.addLine(to: CGPoint(x: base.x + across.x * width / 2, y: base.y + across.y * width / 2))
+            p.addLine(to: notch)
+            p.addLine(to: CGPoint(x: base.x - across.x * width / 2, y: base.y - across.y * width / 2))
+            p.closeSubpath()
+        }
     }
 }
 
@@ -1136,8 +1243,23 @@ struct ReelTitles: View {
     let time: Double
     let scale: CGFloat
     var color = Theme.accent
+    /// Where the words can be dragged (in the reel's editor): told which, and how far (nil: let go).
+    var drag: ((ReelTextRole, CGSize?) -> Void)?
 
     private var look: ReelWords { plan.look }
+
+    /// A line of words moved by its nudge, and dragged where dragging is on.
+    private func movable<V: View>(_ role: ReelTextRole, _ view: V) -> some View {
+        let nudge = role == .header || role == .title ? ReelPoint(x: 0, y: 0) : look.nudge(role)
+        return view
+            .offset(x: nudge.x * scale, y: nudge.y * scale)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2)
+                .onChanged { drag?(role, $0.translation) }
+                .onEnded { _ in drag?(role, nil) }, including: drag == nil ? .none : .all)
+            .allowsHitTesting(drag != nil)
+            .help(drag == nil ? "" : String(localized: "Drag to move the \(role.name.lowercased()) (the title moves the lines under it too)."))
+    }
     private func tint(_ role: ReelTextRole) -> Color? { look[role].color.map(ReelPanel.color) }
 
     var body: some View {
@@ -1146,8 +1268,9 @@ struct ReelTitles: View {
             LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: (look.bottom + 40) * scale)
                 .frame(maxWidth: .infinity)
-            topLine
-                .frame(width: max(40, ReelFrame.size.width - look.top.x - 20) * scale, alignment: .leading)
+                .allowsHitTesting(false)
+            movable(.header, topLine
+                .frame(width: max(40, ReelFrame.size.width - look.top.x - 20) * scale, alignment: .leading))
                 .offset(x: look.top.x * scale, y: look.top.y * scale)
             VStack(alignment: .leading, spacing: 0) {
                 switch part {
@@ -1193,7 +1316,7 @@ struct ReelTitles: View {
         let enter = Ease.out(time / 0.5)
         let big = look[.title]
         let size = CGFloat(big.size) * scale
-        HStack(alignment: .center, spacing: size * 0.24) {
+        movable(.title, HStack(alignment: .center, spacing: size * 0.24) {
             if let badge {
             Text("\(badge)")
                 .font(.system(size: size * 0.45, weight: .black).monospacedDigit())
@@ -1208,29 +1331,29 @@ struct ReelTitles: View {
                     face: tint(.title) ?? .white, font: big.font, glow: big.glow)
                 .rotation3DEffect(.degrees(-75 * (1 - enter)), axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.6)
                 .opacity(enter)
-        }
+        })
         if !subtitle[plan.language].isEmpty {
             let style = look[.subtitle]
-            Text(subtitle[plan.language])
+            movable(.subtitle, Text(subtitle[plan.language])
                 .font(style.font.font(CGFloat(style.size) * scale, weight: .semibold))
                 .foregroundStyle(tint(.subtitle) ?? .white.opacity(0.92))
                 .shadow(color: .black.opacity(0.6), radius: 4 * scale)
                 .padding(.top, 5 * scale)
                 .offset(y: 10 * scale * (1 - Ease.out((time - 0.15) / 0.45)))
-                .opacity(Ease.out((time - 0.15) / 0.45))
+                .opacity(Ease.out((time - 0.15) / 0.45)))
         }
         if !tip[plan.language].isEmpty {
             let style = look[.tip]
-            ReelPill(text: tip[plan.language], scale: scale, color: tint(.tip) ?? color, size: CGFloat(style.size), font: style.font)
+            movable(.tip, ReelPill(text: tip[plan.language], scale: scale, color: tint(.tip) ?? color, size: CGFloat(style.size), font: style.font)
                 .padding(.top, 9 * scale)
                 .scaleEffect(Ease.back((time - 0.35) / 0.4), anchor: .leading)
-                .opacity(time > 0.35 ? 1 : 0)
+                .opacity(time > 0.35 ? 1 : 0))
         }
         if showsEnding, !plan.ending[plan.language].isEmpty {
-            ending
+            movable(.ending, ending
                 .padding(.top, 9 * scale)
                 .opacity(Ease.out((time - 0.8) / 0.4))
-                .offset(x: -14 * scale * (1 - Ease.out((time - 0.8) / 0.4)))
+                .offset(x: -14 * scale * (1 - Ease.out((time - 0.8) / 0.4))))
         }
     }
 

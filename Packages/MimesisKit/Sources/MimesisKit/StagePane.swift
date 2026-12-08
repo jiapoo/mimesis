@@ -119,7 +119,9 @@ struct StagePane: View {
     @State private var insetStart: ReelRect?
     /// The block of words being dragged on the reel (0: the top line; 1: the title and its lines), and where
     /// it was as the drag began.
-    @State private var wordsDrag: (block: Int, start: ReelPoint)?
+    @State private var wordsDrag: (role: ReelTextRole, start: ReelPoint)?
+    /// The line between the reel's views being dragged (0: across, 1: down).
+    @State private var splitDrag: Int?
     /// The reel's own time: the opening, the steps with their stops, the ending.
     @State private var reelPlayer = ReelPlayer()
     /// A video of the reel being made: how far through (0 to 1); what happened, said for a while after.
@@ -2661,10 +2663,10 @@ struct StagePane: View {
                 }
                 ZStack {
                     reelViews(clip, index: index, plan: plan, step: step, local: local, scale: scale, size: CGSize(width: width, height: height))
-                    ReelTitles(plan: plan, part: part, time: local, scale: scale)
-                        .allowsHitTesting(false)
-                    // The words moved by dragging them, with the apps' buttons shown meanwhile.
-                    wordHandles(clip, scale: scale)
+                    splitHandles(clip, plan: plan, scale: scale)
+                    // Each line of words moved by dragging it, with the apps' buttons shown meanwhile.
+                    if wordsDrag != nil { appsCover(scale: scale).allowsHitTesting(false) }
+                    ReelTitles(plan: plan, part: part, time: local, scale: scale, drag: { role, moved in dragWords(clip, role, moved, scale: scale) })
                     // A dip to dark between the parts.
                     Color.black.opacity(0.85 * (moment?.dip ?? 0)).allowsHitTesting(false)
                 }
@@ -2856,39 +2858,81 @@ struct StagePane: View {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
 
-    /// Over the reel's two blocks of words: dragged, they move (a point on the reel at a time); while one is,
-    /// the parts the apps cover with their own buttons and words are shown.
-    @ViewBuilder private func wordHandles(_ clip: Clip, scale: CGFloat) -> some View {
-        let look = (clip.reel ?? ReelPlan()).look
-        let blocks: [(at: ReelPoint, size: CGSize, help: String)] = [
-            (look.top, CGSize(width: max(40, 360 - look.top.x - 20), height: look[.header].size * 1.8),
-             String(localized: "Drag the top line to move it (or set exactly where in the panel's Text style).")),
-            (look.words, CGSize(width: min(250, 360 - look.words.x - 14), height: max(30, look.bottom - look.words.y)),
-             String(localized: "Drag the title and its lines to move them (or set exactly where in the panel's Text style).")),
-        ]
+    /// The lines between the reel's views: dragged, the views on either side grow and shrink;
+    /// double-clicked, back where the layout puts them.
+    @ViewBuilder private func splitHandles(_ clip: Clip, plan: ReelPlan, scale: CGFloat) -> some View {
+        let has = ReelFrame.splits(plan.angles), slots = ReelFrame.slots(plan)
+        let w = ReelFrame.size.width, top = ReelFrame.viewsTop, bottom = ReelFrame.viewsBottom, high = bottom - top, gap: CGFloat = 2
+        // (Across: the line between the views side by side; in "three" only the two below.)
+        let acrossTop = plan.angles == .three ? (slots.count > 1 ? slots[1].rect.minY : top) : top
+        let acrossX = slots.count > 1 ? (plan.angles == .three ? slots[1].rect.maxX : slots[0].rect.maxX) + gap / 2 : 0
+        let downY = slots.first.map { $0.rect.maxY + gap / 2 } ?? 0
         ZStack(alignment: .topLeading) {
-            if wordsDrag != nil { appsCover(scale: scale) }
-            ForEach(blocks.indices, id: \.self) { block in
-                let item = blocks[block]
-                let dragging = wordsDrag?.block == block
-                RoundedRectangle(cornerRadius: 4 * scale)
-                    .strokeBorder(Color.white.opacity(dragging ? 0.8 : 0), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    .contentShape(Rectangle())
-                    .frame(width: item.size.width * scale, height: item.size.height * scale)
-                    .offset(x: item.at.x * scale, y: item.at.y * scale)
-                    .gesture(DragGesture(minimumDistance: 2).onChanged { drag in
-                        let start = wordsDrag?.start ?? item.at
-                        wordsDrag = (block, start)
-                        let moved = ReelPoint(x: min(330, max(0, (start.x + drag.translation.width / scale).rounded())),
-                                              y: min(600, max(0, (start.y + drag.translation.height / scale).rounded())))
+            if has.across {
+                handle(vertical: true, scale: scale, active: splitDrag == 0)
+                    .frame(width: 12 * scale, height: (bottom - acrossTop) * scale)
+                    .offset(x: (acrossX - 6) * scale, y: acrossTop * scale)
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("reelSplits")).onChanged { drag in
+                        splitDrag = 0
                         var plan = clip.reel ?? ReelPlan()
-                        if block == 0 { plan.look.top = moved } else { plan.look.words = moved }
+                        plan.splitAcross = ReelFrame.kept(Double((drag.location.x / scale - gap / 2) / (w - gap)))
                         clip.reel = plan
-                    }.onEnded { _ in wordsDrag = nil })
-                    .help(item.help)
+                    }.onEnded { _ in splitDrag = nil })
+                    .onTapGesture(count: 2) { var plan = clip.reel ?? ReelPlan(); plan.splitAcross = nil; clip.reel = plan }
+                    .help(String(localized: "Drag to make the views on either side wider or narrower. Double-click: back to even."))
+            }
+            if has.down {
+                handle(vertical: false, scale: scale, active: splitDrag == 1)
+                    .frame(width: w * scale, height: 12 * scale)
+                    .offset(x: 0, y: (downY - 6) * scale)
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("reelSplits")).onChanged { drag in
+                        splitDrag = 1
+                        var plan = clip.reel ?? ReelPlan()
+                        plan.splitDown = ReelFrame.kept(Double((drag.location.y / scale - top - gap / 2) / (high - gap)))
+                        clip.reel = plan
+                    }.onEnded { _ in splitDrag = nil })
+                    .onTapGesture(count: 2) { var plan = clip.reel ?? ReelPlan(); plan.splitDown = nil; clip.reel = plan }
+                    .help(String(localized: "Drag to make the views above and below taller or shorter. Double-click: back to where they started."))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .coordinateSpace(.named("reelSplits"))
+    }
+
+    /// A line between two views that can be dragged: clear until hovered or dragged.
+    private func handle(vertical: Bool, scale: CGFloat, active: Bool) -> some View {
+        ZStack {
+            Color.clear.contentShape(Rectangle())
+            Capsule()
+                .fill(Color.white.opacity(active ? 0.9 : 0.35))
+                .frame(width: vertical ? 3 : 34 * scale, height: vertical ? 34 * scale : 3)
+        }
+        #if os(macOS)
+        .onHover { inside in
+            if inside { (vertical ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push() } else { NSCursor.pop() }
+        }
+        #endif
+    }
+
+    /// A line of the reel's words dragged: the top line and the title (with the lines under it) move
+    /// where they are; the other lines move from where they fall under the title. Points on the reel.
+    private func dragWords(_ clip: Clip, _ role: ReelTextRole, _ moved: CGSize?, scale: CGFloat) {
+        guard let moved else { wordsDrag = nil; return }
+        var plan = clip.reel ?? ReelPlan()
+        let now: ReelPoint = switch role {
+        case .header: plan.look.top
+        case .title: plan.look.words
+        default: plan.look.nudge(role)
+        }
+        let start = wordsDrag?.role == role ? wordsDrag!.start : now
+        wordsDrag = (role, start)
+        let x = (start.x + moved.width / scale).rounded(), y = (start.y + moved.height / scale).rounded()
+        switch role {
+        case .header: plan.look.top = ReelPoint(x: min(330, max(0, x)), y: min(600, max(0, y)))
+        case .title: plan.look.words = ReelPoint(x: min(330, max(0, x)), y: min(600, max(0, y)))
+        default: plan.look.nudges[role] = ReelPoint(x: min(300, max(-300, x)), y: min(560, max(-200, y)))
+        }
+        clip.reel = plan
     }
 
     /// The parts of the reel the apps cover (their clock and tabs at the top, likes down the right, the name
