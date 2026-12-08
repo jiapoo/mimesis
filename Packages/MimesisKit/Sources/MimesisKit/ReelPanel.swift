@@ -12,6 +12,8 @@ struct ReelPanel: View {
     let hand: BodySide
     /// Goes to a part of the reel (and stops there).
     let goTo: (ReelTimeline.Part) -> Void
+    /// Goes to where a step's camera is held at one of its stops (the step, the stop).
+    var goToStop: (Int, Int) -> Void = { _, _ in }
     let close: () -> Void
     /// Makes the reel a video, in these languages (nil: not on this device).
     let export: (([ReelLanguage]) -> Void)?
@@ -589,6 +591,7 @@ struct ReelPanel: View {
                 .fixedSize()
                 .help("How the view moves through the step, slowly: still, round the body, in closer, out, or up. It starts from where the view is set.")
             }
+            tour(step, index: index)
             HStack {
                 Menu {
                     ForEach(ReelMark.Kind.allCases) { kind in
@@ -726,6 +729,73 @@ struct ReelPanel: View {
                         .opacity(language == shown ? 1 : 0.75)
                         .help(help + (language == .en ? " (In English.)" : " (In Chinese.)"))
                 }
+            }
+        }
+    }
+
+    /// Where the camera goes while the step's stopped: each stop with its words, how far round, up and near,
+    /// how long it takes to get there and stays.
+    @ViewBuilder private func tour(_ step: Binding<ReelStep>, index: Int) -> some View {
+        let way: Double = hand == .left ? -1 : 1
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Camera stops").font(.caption).foregroundStyle(Theme.secondary)
+                Spacer()
+                Button {
+                    step.wrappedValue.tour = ReelShot.round.map { var shot = $0; shot.turn *= way; return shot }
+                    goToStop(index, 0)
+                } label: { Label("360°", systemImage: "rotate.3d") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .help("While it's stopped, the camera goes all the way round the body: the side, behind, the other side, from above, each held with its words, then on round to the start. Replaces the stops there are.")
+                Button {
+                    let last = step.wrappedValue.tour.last?.turn ?? 0
+                    step.wrappedValue.tour.append(ReelShot(turn: last + 90 * way, zoom: 1.2))
+                    goToStop(index, step.wrappedValue.tour.count - 1)
+                } label: { Image(systemName: "plus") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .help("Add a camera stop: while it's stopped, the camera glides there, nearer or further, and holds with its words. Turn the view while it's there to set it.")
+            }
+            if step.wrappedValue.tour.isEmpty {
+                Text("While it's stopped, the camera can glide round the body to other views, nearer or further, saying something at each.")
+                    .font(.caption2).foregroundStyle(Theme.secondary)
+            } else {
+                Text("Go to a stop and turn the view to set where it looks from.")
+                    .font(.caption2).foregroundStyle(Theme.secondary)
+            }
+            ForEach(Array(step.wrappedValue.tour.enumerated()), id: \.element.id) { j, shot in
+                let stop = Binding(get: { step.wrappedValue.tour.indices.contains(j) ? step.wrappedValue.tour[j] : shot },
+                                   set: { if step.wrappedValue.tour.indices.contains(j) { step.wrappedValue.tour[j] = $0 } })
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("Stop \(j + 1)").font(.caption.weight(.semibold))
+                        Spacer()
+                        Button { goToStop(index, j) } label: { Image(systemName: "eye") }
+                            .buttonStyle(.plain)
+                            .help("Go to this stop, to see it (and turn the view to set it).")
+                        Button {
+                            if j > 0 { step.wrappedValue.tour.swapAt(j, j - 1) }
+                        } label: { Image(systemName: "arrow.up") }
+                            .buttonStyle(.plain)
+                            .disabled(j == 0)
+                            .help("Make this stop come before the one above.")
+                        Button(role: .destructive) { step.wrappedValue.tour.removeAll { $0.id == shot.id } } label: { Image(systemName: "trash") }
+                            .buttonStyle(.plain)
+                            .help("Take this stop away.")
+                    }
+                    field("Says", text: stop.note, help: "What it says while the camera's here, low down across the middle. Empty: nothing.")
+                    slider("Round", value: stop.turn, in: -360...360, said: String(format: "%.0f°", shot.turn),
+                           help: "How far round the body from the step's view: 90°, side on; 180°, from behind; 360°, all the way round.")
+                    slider("Up", value: stop.tilt, in: -20...70, said: String(format: "%.0f°", shot.tilt),
+                           help: "Higher (looking down on the body) or lower than the step's view.")
+                    slider("Zoom", value: stop.zoom, in: 0.5...2.5, said: String(format: "%.1f×", shot.zoom),
+                           help: "Nearer (more than 1×) or further (less) than the step's view.")
+                    slider("Gets there in", value: stop.travel, in: 0.3...3, said: String(format: "%.1f s", shot.travel),
+                           help: "How long the camera takes to glide here.")
+                    slider("Stays", value: stop.hold, in: 0.4...5, said: String(format: "%.1f s", shot.hold),
+                           help: "How long it holds here, with its words.")
+                }
+                .padding(8)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
     }

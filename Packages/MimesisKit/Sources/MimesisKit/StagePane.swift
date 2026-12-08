@@ -116,6 +116,8 @@ struct StagePane: View {
     @State private var reelStep: UUID?
     @State private var reelMark: UUID?
     @State private var reelEffectEditing: UUID?
+    /// How far the reel's timeline is zoomed in (1: the whole reel across the bar).
+    @State private var reelZoom: CGFloat = 1
     @State private var reelEffectDrag: Double?
     /// Where the small view was as it began to be moved or sized.
     @State private var insetStart: ReelRect?
@@ -154,6 +156,13 @@ struct StagePane: View {
                               goTo: { part in
                                   reelPlayer.pause()
                                   reelPlayer.seek(reelTimeline(clip).start(of: part) ?? 0)
+                              },
+                              goToStop: { step, stop in
+                                  guard let plan = clip.reel, plan.steps.indices.contains(step),
+                                        let start = reelTimeline(clip).start(of: .step(step)) else { return }
+                                  reelPlayer.pause()
+                                  reelPlayer.seek(start + plan.steps[step].arrives(at: stop) + 0.6)
+                                  reelStep = plan.steps[step].id
                               },
                               close: {
                                   reelPlayer.stop()
@@ -2625,6 +2634,27 @@ struct StagePane: View {
                         .help("How the camera moves in this step (set in the step, in the panel).")
                 }
                 Spacer(minLength: 4)
+                // Zoom along the tracks: to see a step's words and marks laid out.
+                HStack(spacing: 4) {
+                    Button { reelZoom = max(1, reelZoom / 1.6) } label: { Image(systemName: "minus.magnifyingglass") }
+                        .buttonStyle(ReelBarButton())
+                        .disabled(reelZoom <= 1)
+                        .help("Zoom the timeline out.")
+                    Button { reelZoom = min(16, reelZoom * 1.6) } label: { Image(systemName: "plus.magnifyingglass") }
+                        .buttonStyle(ReelBarButton())
+                        .help("Zoom the timeline in, to see the steps' words, marks and camera stops laid out (scroll across it).")
+                    Button {
+                        if let part = timeline.parts.first(where: { $0.part == current }), part.length > 0.05 {
+                            reelZoom = min(16, max(1, total / part.length * 0.85))
+                        }
+                    } label: { Image(systemName: "arrow.left.and.right.square") }
+                        .buttonStyle(ReelBarButton())
+                        .help("Zoom the timeline to the part the playhead's in (its step).")
+                    Button { reelZoom = 1 } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                        .buttonStyle(ReelBarButton())
+                        .disabled(reelZoom == 1)
+                        .help("The whole reel along the bar again.")
+                }
                 Menu {
                     ForEach(ReelEffect.Kind.allCases) { kind in
                         Button { addEffect(clip, kind) } label: { Label("\(kind.title): \(kind.use)", systemImage: kind.symbol) }
@@ -2642,13 +2672,18 @@ struct StagePane: View {
                     Color.clear.frame(height: 18)
                     trackLabel("Steps", "list.number", height: 20)
                     trackLabel("Camera", "video", height: 18)
+                    trackLabel("Words", "textformat", height: Self.reelWordsHeight)
+                    trackLabel("Marks", "scribble", height: Self.reelMarksHeight(plan))
                     trackLabel("Sync", "arrow.left.and.right.righttriangle.left.righttriangle.right", height: 16)
                     trackLabel("Sound", "speaker.wave.2", height: 22)
                 }
                 .frame(width: labels, alignment: .leading)
                 GeometryReader { g in
-                    let w = g.size.width
+                    // (Zoomed in, the tracks are wider than the bar and scroll across under it.)
+                    let w = g.size.width * reelZoom
                     let x = { (t: Double) in w * CGFloat(min(1, max(0, t / total))) }
+                    ScrollViewReader { scroller in
+                    ScrollView(.horizontal, showsIndicators: reelZoom > 1) {
                     VStack(alignment: .leading, spacing: 4) {
                         // The ruler: seconds along the reel; dragging on it looks through.
                         reelRuler(total: total, width: w)
@@ -2660,8 +2695,9 @@ struct StagePane: View {
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(Self.reelColor(part.part).opacity(on ? 1 : 0.55))
                                     .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(.white, lineWidth: chosen ? 1.5 : 0))
+                                    .overlay(alignment: .leading) { stepDetails(plan, part: part.part, length: part.length, width: w * part.length / total, total: total, w: w) }
                                     .overlay {
-                                        Text(Self.reelLabel(part.part))
+                                        Text(Self.reelLabel(part.part) + speedNote(plan, part.part))
                                             .font(.system(size: 9, weight: .heavy))
                                             .foregroundStyle(.white.opacity(on ? 1 : 0.75))
                                             .lineLimit(1)
@@ -2691,10 +2727,30 @@ struct StagePane: View {
                                     .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                                     .offset(x: x(part.start))
                                     .help("Step \(i + 1)'s camera: \(move.title).")
+                                    // Its camera stops, where the camera's arrived at each.
+                                    ForEach(Array(plan.steps[i].tour.enumerated()), id: \.element.id) { j, shot in
+                                        let at = part.start + plan.steps[i].arrives(at: j)
+                                        Text("\(j + 1)")
+                                            .font(.system(size: 8, weight: .heavy))
+                                            .foregroundStyle(.black)
+                                            .frame(width: 14, height: 14)
+                                            .background(Circle().fill(.white))
+                                            .offset(x: x(at) - 7)
+                                            .onTapGesture {
+                                                reelPlayer.pause()
+                                                reelPlayer.seek(at + 0.6)
+                                                reelStep = plan.steps[i].id
+                                            }
+                                            .help("Step \(i + 1)'s camera stop \(j + 1) (\(Int(shot.turn))° round, \(String(format: "%.1f", shot.zoom))×): click to go to it.")
+                                    }
                                 }
                             }
                         }
                         .frame(width: w, height: 18, alignment: .leading)
+                        // Words: each part's title (with the line under it), its tip and what each camera stop says, when they show.
+                        reelWordsTrack(plan, timeline: timeline, x: x, width: w)
+                        // Marks: each step's marks, from when they come in to the step's end, a row each.
+                        reelMarksTrack(plan, timeline: timeline, x: x, width: w)
                         // Sync: where the clip's sync points come in the reel (numbered as on the clip's own bar).
                         reelSyncTrack(clip, timeline: timeline, x: x, width: w)
                         // Sound: the song under it all, each effect at its moment.
@@ -2723,7 +2779,8 @@ struct StagePane: View {
                     }
                     .overlay(alignment: .topLeading) {
                         // The playhead: a knob on the ruler and a line down the tracks, grabbed anywhere along it.
-                        reelPlayhead(height: Self.reelTracksHeight)
+                        reelPlayhead(height: Self.reelTracksHeight(plan))
+                            .id("reelPlayhead")
                             .offset(x: x(reelPlayer.time) - 12)
                             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("reelTracks")).onChanged { drag in
                                 reelPlayer.pause()
@@ -2740,8 +2797,24 @@ struct StagePane: View {
                             })
                     }
                     .coordinateSpace(name: "reelTracks")
+                    .frame(width: w, alignment: .leading)
+                    }
+                    .scrollDisabled(reelZoom <= 1)
+                    .onChange(of: reelZoom) { _, _ in
+                        Task { @MainActor in withAnimation(.snappy) { scroller.scrollTo("reelPlayhead", anchor: .center) } }
+                    }
+                    .onChange(of: reelStep) { _, _ in
+                        guard reelZoom > 1 else { return }
+                        Task { @MainActor in withAnimation(.snappy) { scroller.scrollTo("reelPlayhead", anchor: .center) } }
+                    }
+                    // Zoomed in, the tracks follow the playhead: when it jumps, and every second while it plays.
+                    .onChange(of: reelPlayer.time) { old, new in
+                        guard reelZoom > 1, abs(new - old) > 0.3 || (reelPlayer.playing && Int(new) != Int(old)) else { return }
+                        Task { @MainActor in withAnimation(.snappy) { scroller.scrollTo("reelPlayhead", anchor: .center) } }
+                    }
+                    }
                 }
-                .frame(height: Self.reelTracksHeight)
+                .frame(height: Self.reelTracksHeight(plan))
             }
         }
         .padding(10)
@@ -2750,18 +2823,159 @@ struct StagePane: View {
         .frame(width: width)
     }
 
-    /// The tracks' height: the ruler, steps, camera, sync and sound, with the gaps.
-    private static let reelTracksHeight: CGFloat = 18 + 20 + 18 + 16 + 22 + 4 * 4
+    /// The tracks' height: the ruler, steps, camera, words, marks, sync and sound, with the gaps.
+    private static func reelTracksHeight(_ plan: ReelPlan) -> CGFloat { 18 + 20 + 18 + reelWordsHeight + reelMarksHeight(plan) + 16 + 22 + 4 * 6 }
+    private static let reelWordsHeight: CGFloat = 26
+    /// A row for each mark of the step with most (up to four).
+    private static func reelMarkRows(_ plan: ReelPlan) -> Int { min(4, max(1, plan.steps.map(\.marks.count).max() ?? 0)) }
+    private static func reelMarksHeight(_ plan: ReelPlan) -> CGFloat { CGFloat(reelMarkRows(plan)) * 12 + CGFloat(reelMarkRows(plan) - 1) * 2 }
+
+    private func speedNote(_ plan: ReelPlan, _ part: ReelTimeline.Part) -> String {
+        let speed: Double = {
+            switch part {
+            case .intro: plan.intro.speed
+            case .outro: plan.outro.speed
+            case .step(let i): plan.steps.indices.contains(i) ? plan.steps[i].speed : 1
+            }
+        }()
+        guard abs(speed - 1) > 0.01 else { return "" }
+        return speed == 0.5 ? " · ½×" : speed == 0.25 ? " · ¼×" : String(format: " · %.2g×", speed)
+    }
+
+    /// On a step's bar: where it's stopped (lighter, striped by its camera stops) and its fade in from dark.
+    @ViewBuilder private func stepDetails(_ plan: ReelPlan, part: ReelTimeline.Part, length: Double, width: CGFloat, total: Double, w: CGFloat) -> some View {
+        let fades: Bool = {
+            switch part {
+            case .intro: false
+            case .outro: plan.outro.fade
+            case .step(let i): plan.steps.indices.contains(i) && plan.steps[i].fade
+            }
+        }()
+        ZStack(alignment: .leading) {
+            if case .step(let i) = part, plan.steps.indices.contains(i), plan.steps[i].stopLength > 0.01 {
+                let step = plan.steps[i]
+                Rectangle().fill(Color.white.opacity(0.22))
+                    .overlay(alignment: .leading) {
+                        Image(systemName: "pause.fill").font(.system(size: 7, weight: .black)).foregroundStyle(.white.opacity(0.8)).padding(.leading, 2)
+                    }
+                    .frame(width: max(2, w * step.stopLength / total))
+                    .offset(x: w * step.reachesStop / total)
+                    .help("Step \(i + 1) stops here for \(String(format: "%.1f", step.stopLength)) s\(step.tour.isEmpty ? "" : String(localized: ", while the camera goes to its \(step.tour.count) stops")).")
+            }
+            if fades {
+                LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: min(14, width * 0.3))
+                    .help("Comes in from dark.")
+            }
+        }
+        .frame(width: max(2, width - 2), height: 20, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    }
+
+    /// The words along the reel: the titles (and the lines under them) on top; the tips and each camera stop's words under.
+    private func reelWordsTrack(_ plan: ReelPlan, timeline: ReelTimeline, x: @escaping (Double) -> CGFloat, width w: CGFloat) -> some View {
+        let language = plan.language
+        struct Piece { var start: Double; var end: Double; var text: String; var row: Int; var step: Int?; var symbol: String; var help: String }
+        var pieces: [Piece] = []
+        for part in timeline.parts {
+            let end = part.start + part.length
+            switch part.part {
+            case .intro:
+                let t = plan.intro.title[language], u = plan.intro.subtitle[language]
+                if !(t + u).isEmpty { pieces.append(Piece(start: part.start, end: end, text: [t, u].filter { !$0.isEmpty }.joined(separator: " · "), row: 0, step: nil, symbol: "textformat", help: String(localized: "The opening's title"))) }
+            case .outro:
+                let t = plan.endingTitle[language], u = plan.outro.subtitle[language]
+                if !(t + u).isEmpty { pieces.append(Piece(start: part.start, end: end, text: [t, u].filter { !$0.isEmpty }.joined(separator: " · "), row: 0, step: nil, symbol: "textformat", help: String(localized: "The ending's title"))) }
+            case .step(let i):
+                guard plan.steps.indices.contains(i) else { continue }
+                let step = plan.steps[i]
+                let t = step.title[language], u = step.subtitle[language]
+                if !(t + u).isEmpty { pieces.append(Piece(start: part.start, end: end, text: [t, u].filter { !$0.isEmpty }.joined(separator: " · "), row: 0, step: i, symbol: "textformat", help: String(localized: "Step \(i + 1)'s title and the line under it"))) }
+                if !step.tip[language].isEmpty { pieces.append(Piece(start: part.start + 0.35, end: end, text: step.tip[language], row: 1, step: i, symbol: "checkmark.circle.fill", help: String(localized: "Step \(i + 1)'s tip"))) }
+                for (j, shot) in step.tour.enumerated() where !shot.note[language].isEmpty {
+                    let at = part.start + step.arrives(at: j)
+                    pieces.append(Piece(start: at, end: at + shot.hold, text: shot.note[language], row: 1, step: i, symbol: "rotate.3d", help: String(localized: "What step \(i + 1)'s camera stop \(j + 1) says")))
+                }
+            }
+        }
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white.opacity(0.04))
+            ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
+                let width = max(4, x(piece.end) - x(piece.start) - 2)
+                HStack(spacing: 3) {
+                    Image(systemName: piece.symbol).font(.system(size: 7, weight: .bold))
+                    if width > 26 { Text(piece.text).font(.system(size: 8, weight: .semibold)).lineLimit(1) }
+                }
+                .padding(.horizontal, 3)
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(width: width, height: 12, alignment: .leading)
+                .background((piece.row == 0 ? Color.teal : Color.yellow).opacity(0.3), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                .clipped()
+                .offset(x: x(piece.start), y: CGFloat(piece.row) * 14)
+                .onTapGesture {
+                    reelPlayer.pause()
+                    reelPlayer.seek(min(piece.end, piece.start + 0.6))
+                    if let i = piece.step, plan.steps.indices.contains(i) { reelStep = plan.steps[i].id }
+                }
+                .help("\(piece.help): “\(piece.text)”. Click to go to it (change it in the panel).")
+            }
+        }
+        .frame(width: w, height: Self.reelWordsHeight, alignment: .topLeading)
+    }
+
+    /// Each step's marks along the reel, from when each comes in to the step's end, a row each.
+    private func reelMarksTrack(_ plan: ReelPlan, timeline: ReelTimeline, x: @escaping (Double) -> CGFloat, width w: CGFloat) -> some View {
+        let rows = Self.reelMarkRows(plan)
+        let language = plan.language
+        let marks: [(step: Int, mark: ReelMark, row: Int, start: Double, end: Double)] = timeline.parts.flatMap { part -> [(step: Int, mark: ReelMark, row: Int, start: Double, end: Double)] in
+            guard case .step(let i) = part.part, plan.steps.indices.contains(i) else { return [] }
+            return plan.steps[i].marks.enumerated().map { j, mark in
+                (i, mark, j % rows, part.start + min(part.length, max(0, mark.delay)), part.start + part.length)
+            }
+        }
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white.opacity(0.04))
+            if marks.isEmpty {
+                Text("No marks: add them to a step in the panel.").font(.system(size: 9)).foregroundStyle(Theme.secondary).padding(.leading, 6)
+            }
+            ForEach(marks, id: \.mark.id) { item in
+                let width = max(4, x(item.end) - x(item.start) - 2)
+                let chosen = item.mark.id == reelMark
+                let label = item.mark.label[language]
+                HStack(spacing: 3) {
+                    Image(systemName: item.mark.kind.symbol).font(.system(size: 7, weight: .bold))
+                    if width > 30 { Text(label.isEmpty ? item.mark.kind.title : label).font(.system(size: 8, weight: .semibold)).lineLimit(1) }
+                }
+                .padding(.horizontal, 3)
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(width: width, height: 12, alignment: .leading)
+                .background(Color.pink.opacity(chosen ? 0.75 : 0.32), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous).stroke(.white, lineWidth: chosen ? 1 : 0))
+                .clipped()
+                .offset(x: x(item.start), y: CGFloat(item.row) * 14)
+                .onTapGesture {
+                    reelPlayer.pause()
+                    reelPlayer.seek(min(item.end, item.start + 0.6))
+                    reelStep = plan.steps[item.step].id
+                    reelMark = item.mark.id
+                }
+                .help("Step \(item.step + 1)'s \(item.mark.kind.title.lowercased())\(label.isEmpty ? "" : " “\(label)”"): from \(Self.clock(item.start)) to the step's end. Click to pick it (change it in the panel).")
+            }
+        }
+        .frame(width: w, height: Self.reelMarksHeight(plan), alignment: .topLeading)
+    }
 
     private func reelRuler(total: Double, width: CGFloat) -> some View {
-        let every: Double = total > 40 ? 5 : total > 12 ? 2 : 1
+        // (Ticks about every 60 points, at a round number of seconds.)
+        let seconds = 60 * total / Double(max(1, width))
+        let every = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60].first { $0 >= seconds } ?? 60
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color.white.opacity(0.06))
             ForEach(Array(stride(from: 0.0, through: total, by: every)), id: \.self) { t in
                 let at = width * CGFloat(t / total)
                 Rectangle().fill(Color.white.opacity(0.35)).frame(width: 1, height: 6).offset(x: at, y: 12)
                 if at < width - 18 {
-                    Text("\(Int(t))s").font(.system(size: 8, weight: .semibold).monospacedDigit())
+                    Text(every < 1 ? String(format: "%.1fs", t) : "\(Int(t.rounded()))s").font(.system(size: 8, weight: .semibold).monospacedDigit())
                         .foregroundStyle(Theme.secondary).offset(x: at + 2, y: 0)
                 }
             }
@@ -2938,7 +3152,8 @@ struct StagePane: View {
     private func reelCanvas(_ clip: Clip, index: Int) -> some View {
         GeometryReader { g in
             // (Room kept under it for the reel's own bar: its tracks and the playhead.)
-            let width = max(120, min(g.size.width - 40, (g.size.height - 250) * 9 / 16)), height = width * 16 / 9
+            let tracks = Self.reelTracksHeight(clip.reel ?? ReelPlan())
+            let width = max(120, min(g.size.width - 40, (g.size.height - 130 - tracks) * 9 / 16)), height = width * 16 / 9
             let scale = width / 360
             let plan = clip.reel ?? ReelPlan()
             let moment = reelTimeline(clip).at(reelPlayer.time)
@@ -2991,7 +3206,22 @@ struct StagePane: View {
             if view > 0 {
                 plan.setCamera(view, ReelCamera(camera))
             } else if let moment = reelTimeline(clip).at(reelPlayer.time), case .step(let i) = moment.part, plan.steps.indices.contains(i) {
-                plan.camera = ReelCamera(plan.steps[i].move.undo(camera, at: moment.share))
+                let step = plan.steps[i]
+                let look = step.tourLook(at: moment.local)
+                if let stop = look.stop, step.tour.indices.contains(stop) {
+                    // Held at one of the step's camera stops: turning the view sets where that stop looks from.
+                    let base = step.move.apply(to: plan.camera.camera, at: moment.share)
+                    let set = ReelShot.Look.between(base, camera)
+                    let old = step.tour[stop].turn
+                    // (Kept the same way round as it was: 300 stays 300, not -60.)
+                    var delta = (set.turn - old).truncatingRemainder(dividingBy: 360)
+                    if delta > 180 { delta -= 360 } else if delta < -180 { delta += 360 }
+                    plan.steps[i].tour[stop].turn = old + delta
+                    plan.steps[i].tour[stop].tilt = set.tilt
+                    plan.steps[i].tour[stop].zoom = set.zoom
+                } else {
+                    plan.camera = ReelCamera(step.move.undo(look.undo(camera), at: moment.share))
+                }
             } else {
                 plan.camera = ReelCamera(camera)
             }

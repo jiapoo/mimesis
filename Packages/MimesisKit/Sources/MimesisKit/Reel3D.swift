@@ -162,7 +162,8 @@ struct ReelPlan: Codable, Hashable {
     /// Where the main view looks from at a moment: as set, moved as its step moves it.
     func view(at moment: ReelTimeline.Moment?) -> StageCamera {
         guard let moment, case .step(let i) = moment.part, steps.indices.contains(i) else { return camera.camera }
-        return steps[i].move.apply(to: camera.camera, at: moment.share)
+        let step = steps[i]
+        return step.tourLook(at: moment.local).apply(to: step.move.apply(to: camera.camera, at: moment.share))
     }
 
     /// The ending's title: its own; empty, the opening's again (only when there is an opening).
@@ -254,6 +255,14 @@ struct ReelPlan: Codable, Hashable {
             step.marks = key.3
             return step
         }
+        // While stopped, the camera goes to look from where each key shows best (round towards the racket's
+        // side first: a left-hander's the other way), with what to see there.
+        func toward(_ shots: [ReelShot]) -> [ReelShot] {
+            shots.map { var shot = $0; if hand == .left { shot.turn = -shot.turn }; return shot }
+        }
+        steps[0].tour = toward([ReelShot(turn: 180, tilt: 10, zoom: 1.1, note: ReelText("BACK TO THE NET", "背对球网"))])
+        steps[2].tour = toward([ReelShot(turn: 90, zoom: 1.4, note: ReelText("RACKET TIP DOWN", "拍头朝下"))])
+        steps[3].tour = toward(ReelShot.round)
         if header == ReelPlan().header { header = ReelText("MY FOREHAND · 5 KEYS", "我的正手 · 5个要点") }
     }
 }
@@ -323,13 +332,16 @@ struct ReelStep: Codable, Hashable, Identifiable {
     var move = ReelMove.none
     /// Comes in from dark (off: straight on from what was before, as one video).
     var fade = false
+    /// Where the camera goes while it's stopped: to each in turn (gliding round, nearer or further), held
+    /// there with its words, then back to the step's view and on.
+    var tour: [ReelShot] = []
 
     init(start: Double, end: Double) {
         self.start = start
         self.end = end
     }
 
-    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade }
+    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade, tour }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -345,10 +357,138 @@ struct ReelStep: Codable, Hashable, Identifiable {
         speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 1
         move = try c.decodeIfPresent(ReelMove.self, forKey: .move) ?? .none
         fade = try c.decodeIfPresent(Bool.self, forKey: .fade) ?? false
+        tour = try c.decodeIfPresent([ReelShot].self, forKey: .tour) ?? []
     }
 
     /// Where it stops, kept inside it.
     var stop: Double { min(end, max(start, pauseAt ?? end)) }
+
+    /// How long it stays stopped, in the reel: its pause, then its camera's stops and the way back.
+    var stopLength: Double {
+        pause + (tour.isEmpty ? 0 : tour.reduce(0) { $0 + $1.travel + $1.hold } + ReelShot.back)
+    }
+
+    /// Seconds into the step (in the reel) when it stops.
+    var reachesStop: Double {
+        let length = (stop - start) / max(0.05, speed)
+        return length > 0.001 ? length : 0
+    }
+
+    /// Seconds into the step (in the reel) when the camera has come to stop `index` of its tour.
+    func arrives(at index: Int) -> Double {
+        var t = reachesStop + pause
+        for (i, shot) in tour.enumerated() {
+            t += shot.travel
+            if i == index { return t }
+            t += shot.hold
+        }
+        return t
+    }
+
+    /// Where its camera is on its tour `local` seconds into the step (in the reel): turned, tilted and
+    /// zoomed from the step's view; which stop it's held at, and for how long so far.
+    func tourLook(at local: Double) -> ReelShot.Look {
+        guard !tour.isEmpty else { return ReelShot.Look() }
+        var u = local - reachesStop - pause
+        guard u > 0 else { return ReelShot.Look() }
+        var from = ReelShot.Look()
+        for (i, shot) in tour.enumerated() {
+            let to = ReelShot.Look(turn: shot.turn, tilt: shot.tilt, zoom: shot.zoom)
+            if u < shot.travel { return from.blend(to, Ease.inOut(u / max(0.01, shot.travel))) }
+            u -= shot.travel
+            if u < shot.hold {
+                var held = to
+                held.stop = i
+                held.held = u
+                held.left = shot.hold - u
+                return held
+            }
+            u -= shot.hold
+            from = to
+        }
+        // Back to the step's view; gone round, on round to it (a whole turn) rather than back the way it came.
+        let home = ReelShot.Look(turn: (from.turn / 360).rounded() * 360)
+        if u < ReelShot.back { return from.blend(home, Ease.inOut(u / ReelShot.back)) }
+        return ReelShot.Look()
+    }
+}
+
+/// A place the camera goes while a step is stopped, from the step's own view: round the body, up or down,
+/// nearer or further; how long it takes to get there and stays; the words shown while it's there.
+struct ReelShot: Codable, Hashable, Identifiable {
+    var id = UUID()
+    /// Round the body, in degrees (more: round to the right; 360, all the way round).
+    var turn: Double
+    /// Up (more) or down, in degrees.
+    var tilt = 0.0
+    /// How near: 1, as the step's view; 1.5, half as near again (closer); 0.7, further.
+    var zoom = 1.0
+    /// Seconds to get there.
+    var travel = 1.0
+    /// Seconds there.
+    var hold = 1.6
+    /// What it says while it's there (empty: nothing).
+    var note: ReelText = ""
+
+    init(turn: Double, tilt: Double = 0, zoom: Double = 1, note: ReelText = "") {
+        self.turn = turn
+        self.tilt = tilt
+        self.zoom = zoom
+        self.note = note
+    }
+
+    /// Seconds to get back to the step's view after the last.
+    static let back = 0.9
+
+    /// Round the body in four: the side, from behind, the other side, from above, then on round to the start.
+    static let round: [ReelShot] = [
+        ReelShot(turn: 90, tilt: 5, zoom: 1.25, note: ReelText("SIDE ON", "侧面")),
+        ReelShot(turn: 180, tilt: 0, zoom: 1, note: ReelText("FROM BEHIND", "背面")),
+        ReelShot(turn: 270, tilt: 5, zoom: 1.25, note: ReelText("THE OTHER SIDE", "另一侧")),
+        ReelShot(turn: 330, tilt: 35, zoom: 0.85, note: ReelText("FROM ABOVE", "俯视")),
+    ]
+
+    /// The camera somewhere on a tour, from the step's view.
+    struct Look: Equatable {
+        var turn = 0.0
+        var tilt = 0.0
+        var zoom = 1.0
+        /// The stop it's held at, if it is, how long it's been there and how long is left.
+        var stop: Int?
+        var held = 0.0
+        var left = 0.0
+
+        func blend(_ other: Look, _ t: Double) -> Look {
+            Look(turn: turn + (other.turn - turn) * t, tilt: tilt + (other.tilt - tilt) * t,
+                 zoom: zoom * pow(other.zoom / zoom, t))
+        }
+
+        /// A view taken on the tour.
+        func apply(to camera: StageCamera) -> StageCamera {
+            var c = camera
+            c.yaw += turn * .pi / 180
+            c.pitch = min(1.45, max(-0.3, c.pitch + tilt * .pi / 180))
+            c.distance /= max(0.2, zoom)
+            return c
+        }
+
+        /// The step's view, given this one taken from it.
+        func undo(_ camera: StageCamera) -> StageCamera {
+            var c = camera
+            c.yaw -= turn * .pi / 180
+            c.pitch -= tilt * .pi / 180
+            c.distance *= max(0.2, zoom)
+            return c
+        }
+
+        /// This stop as a view turned by hand (`turned`) from the step's view (`base`).
+        static func between(_ base: StageCamera, _ turned: StageCamera) -> (turn: Double, tilt: Double, zoom: Double) {
+            var turn = (turned.yaw - base.yaw) * 180 / .pi
+            turn = turn.truncatingRemainder(dividingBy: 360)
+            if turn < 0 { turn += 360 }
+            return (turn, (turned.pitch - base.pitch) * 180 / .pi, base.distance / max(0.05, turned.distance))
+        }
+    }
 }
 
 /// How the reel's view moves through a step, slowly, from where it was set to look from.
@@ -510,7 +650,7 @@ struct ReelTimeline {
         for (i, step) in plan.steps.enumerated() {
             open(.step(i)) {
                 add(.step(i), step.start, step.stop, speed: step.speed)
-                hold(.step(i), at: step.stop, for: step.pause)
+                hold(.step(i), at: step.stop, for: step.stopLength)
                 add(.step(i), step.stop, step.end, speed: step.speed)
             }
         }
@@ -1314,8 +1454,42 @@ struct ReelTitles: View {
             }
             .frame(width: max(60, ReelFrame.size.width - look.words.x - 14) * scale, alignment: .leading)
             .offset(x: look.words.x * scale, y: look.words.y * scale)
+            tourNote
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// While the camera's held at one of a step's stops, what it says there: low down, across the middle.
+    @ViewBuilder private var tourNote: some View {
+        if case .step(let index) = part, plan.steps.indices.contains(index) {
+            let step = plan.steps[index]
+            let at = step.tourLook(at: time)
+            if let stop = at.stop, step.tour.indices.contains(stop), !step.tour[stop].note[plan.language].isEmpty {
+                let shown = Ease.out(at.held / 0.35) * min(1, at.left / 0.25)
+                let style = look[.tip]
+                HStack(spacing: 7 * scale) {
+                    Text("\(stop + 1)/\(step.tour.count)")
+                        .font(.system(size: 12 * scale, weight: .black).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5 * scale).padding(.vertical, 2 * scale)
+                        .background(color, in: Capsule())
+                    Text(step.tour[stop].note[plan.language].uppercased())
+                        .font(style.font.font(CGFloat(style.size + 7) * scale, weight: .heavy))
+                        .tracking(0.6 * scale)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                }
+                .padding(.horizontal, 12 * scale).padding(.vertical, 8 * scale)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8 * scale, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8 * scale, style: .continuous).stroke(color.opacity(0.8), lineWidth: 1.2 * scale))
+                .scaleEffect(0.85 + 0.15 * shown)
+                .opacity(shown)
+                .frame(width: ReelFrame.size.width * scale)
+                .offset(y: ReelFrame.size.height * 0.76 * scale)
+                .allowsHitTesting(false)
+            }
+        }
     }
 
     /// The small line along the top, with the dots.
