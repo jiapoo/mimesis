@@ -99,46 +99,19 @@ enum ReelSongs {
     /// The song's name in a project (apart from the videos).
     static func projectFile(_ music: ReelMusic) -> String { "Reel music - " + music.file }
 
-    /// Lays a reel's song under its video: from where it starts in the song, as loud as set, fading out at the
-    /// end; the video is copied as it is. Writes `to`.
+    /// Lays a reel's song under its video (`mix(video:music:effects:to:)` with no effects).
     nonisolated static func mix(video: URL, music: ReelMusic, to target: URL) async throws {
-        let composition = AVMutableComposition()
-        let film = AVURLAsset(url: video)
-        guard let picture = try await film.loadTracks(withMediaType: .video).first else { throw ReelExporter.Failure.cannotWrite("no picture") }
-        let duration = try await film.load(.duration)
-        guard let shown = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
-            throw ReelExporter.Failure.cannotWrite("no picture")
-        }
-        try shown.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: picture, at: .zero)
+        try await mix(video: video, music: music, effects: [], to: target)
+    }
 
-        let song = AVURLAsset(url: music.url)
-        guard let sound = try await song.loadTracks(withMediaType: .audio).first,
-              let heard = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
-            throw ReelSongs.Failure.noSound
-        }
-        let songLength = try await song.load(.duration)
-        let from = CMTime(seconds: max(0, music.start), preferredTimescale: 44_100)
-        let take = CMTimeMinimum(duration, songLength - from)
-        guard take > .zero else {
-            // (Started past its end: the video as it is.)
-            try? FileManager.default.removeItem(at: target)
-            try FileManager.default.copyItem(at: video, to: target)
-            return
-        }
-        try heard.insertTimeRange(CMTimeRange(start: from, duration: take), of: sound, at: .zero)
-        let level = AVMutableAudioMixInputParameters(track: heard)
-        level.setVolume(Float(music.volume), at: .zero)
-        if music.fadeOut {
-            let fade = CMTime(seconds: min(ReelMusic.fade, duration.seconds), preferredTimescale: 600)
-            level.setVolumeRamp(fromStartVolume: Float(music.volume), toEndVolume: 0, timeRange: CMTimeRange(start: duration - fade, duration: fade))
-        }
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = [level]
-
+    /// Writes a composition: its picture copied as it is, its sound tracks mixed by `mix` into AAC.
+    nonisolated static func write(composition: AVMutableComposition, picture: (shown: AVMutableCompositionTrack, source: AVAssetTrack),
+                                  sound: [AVMutableCompositionTrack], mix: AVMutableAudioMix, to target: URL) async throws {
+        let shown = picture.shown
         // Read: the picture as it is, the song mixed (to plain sound).
         let reader = try AVAssetReader(asset: composition)
         let pictureOut = AVAssetReaderTrackOutput(track: shown, outputSettings: nil)
-        let soundOut = AVAssetReaderAudioMixOutput(audioTracks: [heard], audioSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+        let soundOut = AVAssetReaderAudioMixOutput(audioTracks: sound, audioSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
         soundOut.audioMix = mix
         reader.add(pictureOut)
         reader.add(soundOut)
@@ -146,7 +119,7 @@ enum ReelSongs {
         // Write: the picture copied, the sound as AAC.
         try? FileManager.default.removeItem(at: target)
         let writer = try AVAssetWriter(outputURL: target, fileType: .mp4)
-        let format = try await picture.load(.formatDescriptions).first
+        let format = try await picture.source.load(.formatDescriptions).first
         let pictureIn = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
         let soundIn = AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC,

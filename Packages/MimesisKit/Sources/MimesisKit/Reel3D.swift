@@ -70,6 +70,8 @@ struct ReelPlan: Codable, Hashable {
     var floor = StageFloor.court
     /// Which way the court lies, in degrees round the player: 0, in front (the player faces the net).
     var courtTurn = 0.0
+    /// Where the player stands on the court (set from the app's look when the video's made; not kept).
+    var courtSpot = StageFloor.standardSpot
     /// One view of the body, two (one above the other), or a small second one in the corner.
     var angles = ReelAngles.one
     var camera = ReelCamera(StageCamera(yaw: 0.6, pitch: 0.12, distance: 4.6))
@@ -92,12 +94,14 @@ struct ReelPlan: Codable, Hashable {
     var showsProgress = true
     /// A song under it (none: silent).
     var music: ReelMusic?
+    /// Sound effects, each at its moment.
+    var effects: [ReelEffect] = []
     /// How its words look, and where they go.
     var look = ReelWords()
 
     init() {}
 
-    private enum Keys: String, CodingKey { case header, language, steps, skin, bodyColor, floor, courtTurn, angles, camera, second, more, inset, intro, outro, ending, showsProgress, music, look, splitAcross, splitDown }
+    private enum Keys: String, CodingKey { case header, language, steps, skin, bodyColor, floor, courtTurn, angles, camera, second, more, inset, intro, outro, ending, showsProgress, music, effects, look, splitAcross, splitDown }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -126,6 +130,7 @@ struct ReelPlan: Codable, Hashable {
         ending = try c.decodeIfPresent(ReelText.self, forKey: .ending) ?? made.ending
         showsProgress = try c.decodeIfPresent(Bool.self, forKey: .showsProgress) ?? true
         music = try? c.decodeIfPresent(ReelMusic.self, forKey: .music)
+        effects = (try? c.decodeIfPresent([ReelEffect].self, forKey: .effects)) ?? []
         look = (try? c.decodeIfPresent(ReelWords.self, forKey: .look)) ?? ReelWords()
     }
 
@@ -150,6 +155,7 @@ struct ReelPlan: Codable, Hashable {
         try c.encode(ending, forKey: .ending)
         try c.encode(showsProgress, forKey: .showsProgress)
         try c.encodeIfPresent(music, forKey: .music)
+        if !effects.isEmpty { try c.encode(effects, forKey: .effects) }
         try c.encode(look, forKey: .look)
     }
 
@@ -517,6 +523,15 @@ struct ReelTimeline {
 
     func start(of part: Part) -> Double? { parts.first { $0.part == part }?.start }
 
+    /// Every moment of the reel that shows the clip's `clip` seconds as it plays through it (in the opening,
+    /// each step that takes it in, the ending): a sync point's places along the reel.
+    func times(ofClip clip: Double) -> [Double] {
+        pieces.compactMap { piece in
+            guard piece.to > piece.from, clip >= piece.from, clip <= piece.to else { return nil }
+            return piece.start + piece.length * (clip - piece.from) / (piece.to - piece.from)
+        }
+    }
+
     func at(_ time: Double) -> Moment? {
         guard let last = pieces.last else { return nil }
         let t = min(max(0, time), duration)
@@ -548,7 +563,10 @@ final class ReelPlayer {
     var music: ReelMusic? {
         didSet { if music != oldValue { hear(total: lastTotal) } }
     }
+    /// The reel's sound effects, heard as the time passes them.
+    var effects: [ReelEffect] = []
     private let sound = ReelSound()
+    private let effectSound = ReelEffectPlayer()
     private var lastTotal = 0.0
 
     private func hear(total: Double) {
@@ -561,6 +579,7 @@ final class ReelPlayer {
         playing = true
         if time >= length() - 0.01 { time = 0 }
         hear(total: length())
+        effectSound.passed(from: time - 0.001, to: time, effects: effects)
         task = Task { [weak self] in
             var last = ContinuousClock.now
             while !Task.isCancelled {
@@ -571,8 +590,10 @@ final class ReelPlayer {
                 last = now
                 let total = length()
                 guard total > 0 else { continue }
+                let before = self.time
                 self.time += Double(step.components.seconds) + Double(step.components.attoseconds) / 1e18
                 if self.time >= total { self.time = 0 }
+                self.effectSound.passed(from: before, to: self.time, effects: self.effects)
                 self.hear(total: total)
             }
         }
@@ -589,11 +610,15 @@ final class ReelPlayer {
     func stop() {
         pause()
         sound.stop()
+        effectSound.stop()
     }
 
     func toggle(length: @escaping @MainActor () -> Double) { playing ? pause() : play(length: length) }
 
     func seek(_ t: Double) { time = max(0, t) }
+
+    /// One effect heard now (chosen or moved).
+    func audition(_ effect: ReelEffect) { effectSound.sound(effect) }
 }
 
 /// A mark over the body, following a joint.

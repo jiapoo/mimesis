@@ -1095,7 +1095,17 @@ public struct ComparisonView: View {
         panel.nameFieldStringValue = video.deletingPathExtension().lastPathComponent + "." + Motion3DFile.fileExtension
         panel.title = String(localized: "Export 3D of \(index == 0 ? "A" : "B")")
         panel.message = String(localized: "Sealed: it opens only in Mimesis, and only on “\(video.lastPathComponent)”.")
+        // The video saved beside it (as it is, so the 3D opens on it), unless asked not to.
+        let withVideo = NSButton(checkboxWithTitle: String(localized: "Include the video (saved beside it, with the same name)"), target: nil, action: nil)
+        withVideo.state = UserDefaults.standard.object(forKey: "export3DWithVideo") as? Bool == false ? .off : .on
+        withVideo.toolTip = String(localized: "Saves “\(video.lastPathComponent)” next to the 3D file, so whoever gets them has both: open the video in Mimesis, then Import 3D.")
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 36))
+        withVideo.frame = NSRect(x: 16, y: 8, width: 400, height: 20)
+        accessory.addSubview(withVideo)
+        panel.accessoryView = accessory
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let includeVideo = withVideo.state == .on
+        UserDefaults.standard.set(includeVideo, forKey: "export3DWithVideo")
         do {
             let file = Motion3DFile(
                 video: try Motion3DFile.video(video),
@@ -1104,7 +1114,22 @@ public struct ComparisonView: View {
                 adjustments: StoredAdjustments(hold: clip.hold, layers: clip.layers, look: clip.racketLook, smooth: clip.bodySmooth),
                 racket: clip.foundRacket.isEmpty ? nil : StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket))
             try file.sealed().write(to: url, options: .atomic)
-            say(String(localized: "Saved \(url.lastPathComponent)"))
+            var saved = url.lastPathComponent
+            if includeVideo {
+                // (The same video there already is left as it is; another file of that name is never replaced:
+                // the copy takes a free name, which the 3D opens on just the same.)
+                let base = url.deletingPathExtension()
+                var copy = base.appendingPathExtension(video.pathExtension)
+                var n = 2
+                while FileManager.default.fileExists(atPath: copy.path),
+                      (try? Motion3DFile.video(copy))?.print != file.video.print {
+                    copy = base.deletingLastPathComponent().appendingPathComponent("\(base.lastPathComponent) \(n)").appendingPathExtension(video.pathExtension)
+                    n += 1
+                }
+                if !FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.copyItem(at: video, to: copy) }
+                saved = String(localized: "\(url.lastPathComponent) and \(copy.lastPathComponent)")
+            }
+            say(String(localized: "Saved \(saved)"))
         } catch {
             openProblem = error.localizedDescription
         }

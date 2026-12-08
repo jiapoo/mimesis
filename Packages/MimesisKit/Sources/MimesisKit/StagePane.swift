@@ -115,6 +115,8 @@ struct StagePane: View {
     @State private var reelClip: Int?
     @State private var reelStep: UUID?
     @State private var reelMark: UUID?
+    @State private var reelEffectEditing: UUID?
+    @State private var reelEffectDrag: Double?
     /// Where the small view was as it began to be moved or sized.
     @State private var insetStart: ReelRect?
     /// The block of words being dragged on the reel (0: the top line; 1: the title and its lines), and where
@@ -190,6 +192,7 @@ struct StagePane: View {
         .onChange(of: reelClip, initial: true) { _, now in comparison.inReel = now != nil }
         // The reel's song, heard as it plays.
         .onChange(of: reelMusic, initial: true) { _, music in reelPlayer.music = music }
+        .onChange(of: reelEffects, initial: true) { _, effects in reelPlayer.effects = effects }
         .onDisappear {
             comparison.inReel = false
             reelPlayer.stop()
@@ -2505,7 +2508,7 @@ struct StagePane: View {
     private func stage(_ items: [(index: Int, clip: Clip)]) -> some View {
         HStack(spacing: 1) {
             MotionStage(figures: figures(items), camera: $camera, editing: editing, slides: slides, floor: look.floor,
-                        floorTurn: look.courtTurn * .pi / 180)
+                        floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot)
                 .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                 // While a clip is set by hand: its player cut out over the stage, to set against.
                 .overlay {
@@ -2515,7 +2518,7 @@ struct StagePane: View {
             // The same bodies from another angle, turned by itself.
             if twoAngles {
                 MotionStage(figures: figures(items), camera: $camera2, slides: slides, showsCube: false, floor: look.floor,
-                            floorTurn: look.courtTurn * .pi / 180)
+                            floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot)
                     .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                     .overlay(alignment: .bottom) { angleBar($camera2).padding(.bottom, 12) }
                     .clipped()
@@ -2560,6 +2563,12 @@ struct StagePane: View {
         return comparison.clips[index].reel?.music
     }
 
+    /// The sound effects in the reel being made.
+    private var reelEffects: [ReelEffect] {
+        guard let index = reelClip, comparison.clips.indices.contains(index) else { return [] }
+        return comparison.clips[index].reel?.effects ?? []
+    }
+
     /// Starts (or goes back to) a reel made from a clip's 3D.
     private func openReel(_ index: Int) {
         let clip = comparison.clips[index]
@@ -2576,57 +2585,336 @@ struct StagePane: View {
     private func reelRange(_ clip: Clip) -> ClosedRange<Double> { clip.trimStart...max(clip.trimStart + 0.1, clip.end) }
     private func reelTimeline(_ clip: Clip) -> ReelTimeline { ReelTimeline(clip.reel ?? ReelPlan(), range: reelRange(clip)) }
 
-    /// Play and pause, the reel's parts along a bar (the opening, each step, the ending) and where it's at.
+    /// The reel's bar: play and pause, step to step, the time and an effect to add; under it the reel's
+    /// tracks along its time (its steps, how the camera moves in each, its song and sound effects) with the
+    /// playhead over them all. Drag along it to look through; drag an effect to move it, click it to change it.
     private func reelTransport(_ clip: Clip, width: CGFloat) -> some View {
         let timeline = reelTimeline(clip)
         let total = max(0.01, timeline.duration)
         let current = timeline.at(reelPlayer.time)?.part
-        return HStack(spacing: 10) {
-            Button { reelPlayer.toggle(length: { reelTimeline(clip).duration }) } label: {
-                Image(systemName: reelPlayer.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 32, height: 32)
-                    .foregroundStyle(.white)
-                    .background(Theme.accent, in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(reelPlayer.playing ? "Pause the reel." : "Play the reel as it will be: the opening, each step with its stop, the ending.")
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    ForEach(Array(timeline.parts.enumerated()), id: \.offset) { _, part in
-                        let on = part.part == current
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Self.reelColor(part.part).opacity(on ? 1 : 0.55))
-                            .overlay {
-                                Text(Self.reelLabel(part.part))
-                                    .font(.system(size: 9, weight: .heavy))
-                                    .foregroundStyle(.white.opacity(on ? 1 : 0.75))
-                                    .lineLimit(1)
-                            }
-                            .frame(width: max(2, g.size.width * part.length / total - 2), height: 18)
-                            .offset(x: g.size.width * part.start / total)
-                    }
-                    Capsule().fill(.white)
-                        .frame(width: 3, height: 28)
-                        .shadow(color: .black.opacity(0.6), radius: 2)
-                        .offset(x: g.size.width * min(1, reelPlayer.time / total) - 1.5)
+        let plan = clip.reel ?? ReelPlan()
+        let steps = timeline.parts.filter { if case .step = $0.part { return true }; return false }
+        let labels: CGFloat = 72
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Button { goStep(clip, by: -1) } label: { Image(systemName: "backward.end.fill") }
+                    .buttonStyle(ReelBarButton())
+                    .help("Back to the step before (or the start of this one).")
+                Button { reelPlayer.toggle(length: { reelTimeline(clip).duration }) } label: {
+                    Image(systemName: reelPlayer.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 32, height: 32)
+                        .foregroundStyle(.white)
+                        .background(Theme.accent, in: Circle())
+                        .contentShape(Circle())
                 }
-                .frame(height: 28)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                    reelPlayer.pause()
-                    reelPlayer.seek(min(total, max(0, drag.location.x / max(1, g.size.width) * total)))
-                })
-                .help("The reel's parts: the opening, each step, the ending. Drag to look through it.")
-            }
-            .frame(height: 28)
-            Text("\(Self.clock(reelPlayer.time)) / \(Self.clock(timeline.duration))")
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Theme.secondary)
+                .buttonStyle(.plain)
+                .help(reelPlayer.playing ? "Pause the reel." : "Play the reel as it will be: the opening, each step with its stop, the ending, with its song and sound effects.")
+                Button { goStep(clip, by: 1) } label: { Image(systemName: "forward.end.fill") }
+                    .buttonStyle(ReelBarButton())
+                    .help("On to the next step.")
+                Text("\(Self.clock(reelPlayer.time)) / \(Self.clock(timeline.duration))")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize()
+                if let step = currentStep(clip, timeline) {
+                    Label(step.move.title, systemImage: step.move.symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(1)
+                        .help("How the camera moves in this step (set in the step, in the panel).")
+                }
+                Spacer(minLength: 4)
+                Menu {
+                    ForEach(ReelEffect.Kind.allCases) { kind in
+                        Button { addEffect(clip, kind) } label: { Label("\(kind.title): \(kind.use)", systemImage: kind.symbol) }
+                    }
+                } label: {
+                    Label("Sound effect", systemImage: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .menuStyle(.borderlessButton)
                 .fixedSize()
+                .help("Adds a sound effect where the playhead is. Drag it along the Sound track to move it; click it to change it.")
+            }
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Color.clear.frame(height: 18)
+                    trackLabel("Steps", "list.number", height: 20)
+                    trackLabel("Camera", "video", height: 18)
+                    trackLabel("Sync", "arrow.left.and.right.righttriangle.left.righttriangle.right", height: 16)
+                    trackLabel("Sound", "speaker.wave.2", height: 22)
+                }
+                .frame(width: labels, alignment: .leading)
+                GeometryReader { g in
+                    let w = g.size.width
+                    let x = { (t: Double) in w * CGFloat(min(1, max(0, t / total))) }
+                    VStack(alignment: .leading, spacing: 4) {
+                        // The ruler: seconds along the reel; dragging on it looks through.
+                        reelRuler(total: total, width: w)
+                        // Steps: the opening, each step, the ending. Clicking a step picks it in the panel.
+                        ZStack(alignment: .leading) {
+                            ForEach(Array(timeline.parts.enumerated()), id: \.offset) { _, part in
+                                let on = part.part == current
+                                let chosen: Bool = { if case .step(let i) = part.part, plan.steps.indices.contains(i) { return plan.steps[i].id == reelStep }; return false }()
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Self.reelColor(part.part).opacity(on ? 1 : 0.55))
+                                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(.white, lineWidth: chosen ? 1.5 : 0))
+                                    .overlay {
+                                        Text(Self.reelLabel(part.part))
+                                            .font(.system(size: 9, weight: .heavy))
+                                            .foregroundStyle(.white.opacity(on ? 1 : 0.75))
+                                            .lineLimit(1)
+                                    }
+                                    .frame(width: max(2, w * part.length / total - 2), height: 20)
+                                    .offset(x: x(part.start))
+                                    .onTapGesture {
+                                        reelPlayer.pause()
+                                        reelPlayer.seek(part.start + 0.001)
+                                        if case .step(let i) = part.part, plan.steps.indices.contains(i) { reelStep = plan.steps[i].id }
+                                    }
+                                    .help({ if case .step(let i) = part.part { return String(localized: "Step \(i + 1): click to go to it and change it in the panel.") }; return String(localized: "Click to go here.") }())
+                            }
+                        }
+                        .frame(width: w, height: 20, alignment: .leading)
+                        // Camera: how each step's camera moves.
+                        ZStack(alignment: .leading) {
+                            ForEach(Array(steps.enumerated()), id: \.offset) { _, part in
+                                if case .step(let i) = part.part, plan.steps.indices.contains(i) {
+                                    let move = plan.steps[i].move
+                                    HStack(spacing: 3) {
+                                        Image(systemName: move.symbol).font(.system(size: 9, weight: .bold))
+                                        if w * part.length / total > 60 { Text(move.title).font(.system(size: 9, weight: .semibold)).lineLimit(1) }
+                                    }
+                                    .foregroundStyle(.white.opacity(move == .none ? 0.45 : 0.9))
+                                    .frame(width: max(2, w * part.length / total - 2), height: 18)
+                                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .offset(x: x(part.start))
+                                    .help("Step \(i + 1)'s camera: \(move.title).")
+                                }
+                            }
+                        }
+                        .frame(width: w, height: 18, alignment: .leading)
+                        // Sync: where the clip's sync points come in the reel (numbered as on the clip's own bar).
+                        reelSyncTrack(clip, timeline: timeline, x: x, width: w)
+                        // Sound: the song under it all, each effect at its moment.
+                        ZStack(alignment: .leading) {
+                            if let song = plan.music {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "music.note").font(.system(size: 9, weight: .bold))
+                                    Text(song.name).font(.system(size: 9, weight: .semibold)).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 6)
+                                .foregroundStyle(.white.opacity(0.7))
+                                .frame(width: w, height: 22)
+                                .background(Color.purple.opacity(0.28), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .help("The song (chosen in the panel, under Music).")
+                            } else {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white.opacity(0.05))
+                                    .frame(width: w, height: 22)
+                                    .help("No song: choose one in the panel, under Music. Add sound effects with the button above.")
+                            }
+                            ForEach(plan.effects) { effect in
+                                effectPill(clip, effect, x: x(effect.at), width: w, total: total)
+                            }
+                        }
+                        .frame(width: w, height: 22, alignment: .leading)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        // The playhead: a knob on the ruler and a line down the tracks, grabbed anywhere along it.
+                        reelPlayhead(height: Self.reelTracksHeight)
+                            .offset(x: x(reelPlayer.time) - 12)
+                            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("reelTracks")).onChanged { drag in
+                                reelPlayer.pause()
+                                reelPlayer.seek(min(total, max(0, drag.location.x / max(1, w) * total)))
+                            })
+                            .help("The playhead: drag it to look through the reel.")
+                    }
+                    .background(alignment: .top) {
+                        // The ground of the tracks: dragging it looks through the reel.
+                        Color.white.opacity(0.001)
+                            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                                reelPlayer.pause()
+                                reelPlayer.seek(min(total, max(0, drag.location.x / max(1, w) * total)))
+                            })
+                    }
+                    .coordinateSpace(name: "reelTracks")
+                }
+                .frame(height: Self.reelTracksHeight)
+            }
         }
+        .padding(10)
+        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(.ultraThinMaterial.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .frame(width: width)
+    }
+
+    /// The tracks' height: the ruler, steps, camera, sync and sound, with the gaps.
+    private static let reelTracksHeight: CGFloat = 18 + 20 + 18 + 16 + 22 + 4 * 4
+
+    private func reelRuler(total: Double, width: CGFloat) -> some View {
+        let every: Double = total > 40 ? 5 : total > 12 ? 2 : 1
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color.white.opacity(0.06))
+            ForEach(Array(stride(from: 0.0, through: total, by: every)), id: \.self) { t in
+                let at = width * CGFloat(t / total)
+                Rectangle().fill(Color.white.opacity(0.35)).frame(width: 1, height: 6).offset(x: at, y: 12)
+                if at < width - 18 {
+                    Text("\(Int(t))s").font(.system(size: 8, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.secondary).offset(x: at + 2, y: 0)
+                }
+            }
+        }
+        .frame(width: width, height: 18)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+            reelPlayer.pause()
+            reelPlayer.seek(min(total, max(0, drag.location.x / max(1, width) * total)))
+        })
+        .help("The reel's seconds. Click or drag here to go anywhere in it.")
+    }
+
+    private func reelPlayhead(height: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            // (Wide enough to grab easily; only the line and the knob show.)
+            Color.white.opacity(0.001).frame(width: 24, height: height)
+            Capsule().fill(.white).frame(width: 2, height: height).shadow(color: .black.opacity(0.6), radius: 2)
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.white)
+                .frame(width: 14, height: 16)
+                .overlay(Image(systemName: "line.3.horizontal").font(.system(size: 6, weight: .black)).rotationEffect(.degrees(90)).foregroundStyle(.black.opacity(0.6)))
+                .shadow(color: .black.opacity(0.6), radius: 2)
+        }
+        .frame(width: 24, height: height)
+        .contentShape(Rectangle())
+    }
+
+    /// The clip's sync points where they come in the reel: numbered diamonds in the clip's colour (once for each
+    /// time the reel plays through that moment). Clicking one goes there.
+    private func reelSyncTrack(_ clip: Clip, timeline: ReelTimeline, x: @escaping (Double) -> CGFloat, width: CGFloat) -> some View {
+        let index = comparison.clips.firstIndex { $0 === clip } ?? 0
+        let marks = clip.syncs.enumerated().flatMap { n, t in timeline.times(ofClip: t).map { (n: n, at: $0) } }
+        return ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white.opacity(0.04))
+            if marks.isEmpty {
+                Text(clip.syncs.isEmpty ? "No sync points: set them on the clip's bar to line clips up." : "No sync point falls in the reel's parts.")
+                    .font(.system(size: 9)).foregroundStyle(Theme.secondary).padding(.leading, 6).lineLimit(1)
+            }
+            ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
+                Text("\(mark.n + 1)")
+                    .font(.system(size: 8, weight: .heavy))
+                    .foregroundStyle(.black)
+                    .frame(width: 14, height: 14)
+                    .background(Self.colors[min(index, Self.colors.count - 1)].rotationEffect(.degrees(45)).scaleEffect(0.72))
+                    .offset(x: x(mark.at) - 7)
+                    .onTapGesture { reelPlayer.pause(); reelPlayer.seek(mark.at) }
+                    .help("Sync point \(mark.n + 1) of \(clip.syncs.count): click to go to it.")
+            }
+        }
+        .frame(width: width, height: 16, alignment: .leading)
+    }
+
+    private func trackLabel(_ title: LocalizedStringKey, _ symbol: String, height: CGFloat) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Theme.secondary)
+            .labelStyle(.titleAndIcon)
+            .frame(height: height)
+    }
+
+    /// A sound effect on the Sound track: dragged to move it, clicked to change how loud or which, or take it away.
+    private func effectPill(_ clip: Clip, _ effect: ReelEffect, x: CGFloat, width: CGFloat, total: Double) -> some View {
+        let editing = Binding(get: { reelEffectEditing == effect.id }, set: { if !$0, reelEffectEditing == effect.id { reelEffectEditing = nil } })
+        return Image(systemName: effect.kind.symbol)
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 22, height: 18)
+            .background(Color.orange.opacity(0.35 + 0.65 * effect.volume), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(.white.opacity(reelEffectEditing == effect.id ? 1 : 0.3)))
+            .offset(x: x - 11)
+            .gesture(DragGesture(minimumDistance: 3)
+                .onChanged { drag in
+                    if reelEffectDrag == nil { reelEffectDrag = effect.at; reelPlayer.pause() }
+                    let at = min(total, max(0, (reelEffectDrag ?? effect.at) + Double(drag.translation.width / max(1, width)) * total))
+                    changeEffect(clip, effect.id) { $0.at = at }
+                    reelPlayer.seek(at)
+                }
+                .onEnded { _ in
+                    reelEffectDrag = nil
+                    if let moved = (clip.reel?.effects ?? []).first(where: { $0.id == effect.id }) { reelPlayer.audition(moved) }
+                })
+            .onTapGesture { reelEffectEditing = effect.id }
+            .popover(isPresented: editing, arrowEdge: .top) { effectEditor(clip, effect.id) }
+            .help("\(effect.kind.title) at \(Self.clock(effect.at)): drag to move it, click to change it.")
+    }
+
+    private func effectEditor(_ clip: Clip, _ id: UUID) -> some View {
+        let effect = (clip.reel?.effects ?? []).first { $0.id == id }
+        return VStack(alignment: .leading, spacing: 10) {
+            if let effect {
+                Picker("Sound", selection: Binding(get: { effect.kind }, set: { kind in
+                    changeEffect(clip, id) { $0.kind = kind }
+                    if let changed = (clip.reel?.effects ?? []).first(where: { $0.id == id }) { reelPlayer.audition(changed) }
+                })) {
+                    ForEach(ReelEffect.Kind.allCases) { kind in Label(kind.title, systemImage: kind.symbol).tag(kind) }
+                }
+                .help("Which sound it is.")
+                HStack {
+                    Text("Volume").font(.system(size: 11, weight: .semibold))
+                    Slider(value: Binding(get: { effect.volume }, set: { v in changeEffect(clip, id) { $0.volume = v } }), in: 0...1) { editing in
+                        if !editing, let changed = (clip.reel?.effects ?? []).first(where: { $0.id == id }) { reelPlayer.audition(changed) }
+                    }
+                    .help("How loud it is.")
+                    Text("\(Int((effect.volume * 100).rounded()))%").font(.system(size: 11).monospacedDigit()).frame(width: 36)
+                }
+                HStack {
+                    Text("At \(Self.clock(effect.at))").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { reelPlayer.audition(effect) } label: { Image(systemName: "play.fill") }
+                        .help("Hear it.")
+                    Button { changeEffect(clip, id) { $0.at = reelPlayer.time } } label: { Image(systemName: "arrow.right.to.line") }
+                        .help("Moves it to the playhead.")
+                    Button(role: .destructive) {
+                        reelEffectEditing = nil
+                        clip.reel?.effects.removeAll { $0.id == id }
+                    } label: { Image(systemName: "trash") }
+                    .help("Takes this sound effect away.")
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 260)
+    }
+
+    private func changeEffect(_ clip: Clip, _ id: UUID, _ change: (inout ReelEffect) -> Void) {
+        guard var plan = clip.reel, let i = plan.effects.firstIndex(where: { $0.id == id }) else { return }
+        change(&plan.effects[i])
+        clip.reel = plan
+    }
+
+    private func addEffect(_ clip: Clip, _ kind: ReelEffect.Kind) {
+        let effect = ReelEffect(kind: kind, at: reelPlayer.time)
+        var plan = clip.reel ?? ReelPlan()
+        plan.effects.append(effect)
+        plan.effects.sort { $0.at < $1.at }
+        clip.reel = plan
+        reelPlayer.audition(effect)
+    }
+
+    private func currentStep(_ clip: Clip, _ timeline: ReelTimeline) -> ReelStep? {
+        guard case .step(let i) = timeline.at(reelPlayer.time)?.part, let plan = clip.reel, plan.steps.indices.contains(i) else { return nil }
+        return plan.steps[i]
+    }
+
+    /// To the start of the step before or after the one playing (back: to this one's start if well into it).
+    private func goStep(_ clip: Clip, by: Int) {
+        let timeline = reelTimeline(clip)
+        let starts = timeline.parts.map(\.start)
+        reelPlayer.pause()
+        let t = reelPlayer.time
+        let target: Double? = by > 0 ? starts.first { $0 > t + 0.01 } : starts.last { $0 < t - 0.3 }
+        reelPlayer.seek((target ?? (by > 0 ? t : 0)) + 0.001)
+        if case .step(let i) = timeline.at(reelPlayer.time)?.part, let plan = clip.reel, plan.steps.indices.contains(i) { reelStep = plan.steps[i].id }
     }
 
     private static func reelColor(_ part: ReelTimeline.Part) -> Color {
@@ -2649,8 +2937,8 @@ struct StagePane: View {
     /// The reel as it will look: upright (9:16), its views of the body, the marks on it and the words over it.
     private func reelCanvas(_ clip: Clip, index: Int) -> some View {
         GeometryReader { g in
-            // (Room kept under it for the app's own timeline, which lies over the bottom of the pane.)
-            let width = max(120, min(g.size.width - 40, (g.size.height - 120) * 9 / 16)), height = width * 16 / 9
+            // (Room kept under it for the reel's own bar: its tracks and the playhead.)
+            let width = max(120, min(g.size.width - 40, (g.size.height - 250) * 9 / 16)), height = width * 16 / 9
             let scale = width / 360
             let plan = clip.reel ?? ReelPlan()
             let moment = reelTimeline(clip).at(reelPlayer.time)
@@ -2678,7 +2966,7 @@ struct StagePane: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16 * scale, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16 * scale, style: .continuous).stroke(Color.white.opacity(0.1)))
                 .shadow(color: .black.opacity(0.7), radius: 30, y: 12)
-                reelTransport(clip, width: max(width, 300))
+                reelTransport(clip, width: max(300, g.size.width - 32))
             }
             .padding(.bottom, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2800,11 +3088,13 @@ struct StagePane: View {
                 shown.language = target.language
                 shown.floor = look.floor
                 shown.courtTurn = look.courtTurn
+                shown.courtSpot = look.courtSpot
                 let timeline = ReelTimeline(shown, range: reelRange(clip))
-                // With a song: the picture first, then the song laid under it.
+                // With a song or sound effects: the picture first, then the sound laid under it.
                 let music = shown.music.flatMap { FileManager.default.fileExists(atPath: $0.url.path) ? $0 : nil }
-                let picture = music == nil ? target.url : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
-                defer { if music != nil { try? FileManager.default.removeItem(at: picture) } }
+                let heard = music != nil || !shown.effects.isEmpty
+                let picture = !heard ? target.url : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+                defer { if heard { try? FileManager.default.removeItem(at: picture) } }
                 do {
                     try await ReelExporter.export(plan: shown, timeline: timeline, figure: figure, hand: hand, to: picture, frame: { t in
                         // (The figures posed for this frame, without redrawing the screen.)
@@ -2813,7 +3103,7 @@ struct StagePane: View {
                         return ReelExporter.Frame(figures: figures([(index: index, clip: clip)]), moment: moment,
                                                   history: { seconds in history(clip, seconds) })
                     }, progress: { done in exporting = (Double(n) + done * 0.97) / Double(targets.count) })
-                    if let music { try await ReelSongs.mix(video: picture, music: music, to: target.url) }
+                    if heard { try await ReelSongs.mix(video: picture, music: music, effects: shown.effects, to: target.url) }
                 } catch is CancellationError {
                     exportNote = String(localized: "The video was stopped: nothing was saved.")
                     return
@@ -3008,7 +3298,7 @@ struct StagePane: View {
                            safe: CGRect, camera: Binding<StageCamera>) -> some View {
         let figure = index == 0 ? "A" : "B"
         return MotionStage(figures: shown, camera: camera, showsCube: false, floor: look.floor,
-                           floorTurn: look.courtTurn * .pi / 180) { projection in
+                           floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot) { projection in
             AnyView(ReelMarks(projection: projection, step: step, time: local, figure: figure,
                               history: { seconds in history(clip, seconds) }, scale: scale,
                               hand: (grips[index] ?? clip.racketHand ?? .right) == .left ? "LeftHand" : "RightHand", language: plan.language,
@@ -3441,5 +3731,17 @@ struct StagePane: View {
             .foregroundStyle(.white)
             .frame(width: 22, height: 22)
             .background(Self.colors[index].opacity(index == 0 ? 1 : 0.85), in: Circle())
+    }
+}
+
+/// A small round button on the reel's bar.
+private struct ReelBarButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.white.opacity(configuration.isPressed ? 0.6 : 0.9))
+            .frame(width: 26, height: 26)
+            .background(Color.white.opacity(configuration.isPressed ? 0.22 : 0.12), in: Circle())
+            .contentShape(Circle())
     }
 }

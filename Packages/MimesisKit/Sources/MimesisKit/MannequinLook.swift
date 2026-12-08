@@ -20,6 +20,11 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
     /// Which way the court (or the studio's light) faces, in degrees round the player: 0, the court in
     /// front of the player, who faces the net.
     var courtTurn = 0.0
+    /// Where the player stands on the court, in metres: across from the centre mark (to the right,
+    /// facing the net) and back from the baseline (negative: inside the court).
+    var courtAcross = 0.0
+    var courtBack = 1.0
+    var courtSpot: SIMD2<Double> { SIMD2(courtAcross, courtBack) }
 
     /// The look the app starts with (and goes back to).
     static let standard = MannequinLook()
@@ -64,7 +69,7 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
         (try? JSONEncoder().encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
-    private enum Keys: String, CodingKey { case skin, colors, lineColors, density, line, floor, courtTurn }
+    private enum Keys: String, CodingKey { case skin, colors, lineColors, density, line, floor, courtTurn, courtAcross, courtBack }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -76,6 +81,8 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
         line = (try? c.decodeIfPresent(Double.self, forKey: .line)) ?? made.line
         floor = (try? c.decodeIfPresent(StageFloor.self, forKey: .floor)) ?? made.floor
         courtTurn = (try? c.decodeIfPresent(Double.self, forKey: .courtTurn)) ?? made.courtTurn
+        courtAcross = (try? c.decodeIfPresent(Double.self, forKey: .courtAcross)) ?? made.courtAcross
+        courtBack = (try? c.decodeIfPresent(Double.self, forKey: .courtBack)) ?? made.courtBack
     }
 
     func encode(to encoder: Encoder) throws {
@@ -87,6 +94,8 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
         try c.encode(line, forKey: .line)
         try c.encode(floor, forKey: .floor)
         try c.encode(courtTurn, forKey: .courtTurn)
+        try c.encode(courtAcross, forKey: .courtAcross)
+        try c.encode(courtBack, forKey: .courtBack)
     }
 }
 
@@ -153,6 +162,12 @@ struct MannequinPanel: View {
                        help: look.floor == .court
                            ? "Turn the court round the player. At 0° the court lies in front of the player, who faces the net. The same in the 3D, a reel and its video."
                            : "Turn the studio's light round the player. The same in the 3D, a reel and its video.")
+            }
+            if look.floor == .court {
+                slider("Across", value: $look.courtAcross, in: -6...6, step: 0.25, standard: 0, format: "%+.2f",
+                       help: "Where the player stands across the court: metres from the centre mark, to the right (facing the net) or the left (minus). The same in the 3D, a reel and its video.")
+                slider("Back", value: $look.courtBack, in: -11...8, step: 0.25, standard: 1, format: "%+.2f",
+                       help: "Where the player stands along the court: metres behind the baseline, or inside the court (minus; the service line is −5.5 m). The same in the 3D, a reel and its video.")
             }
         }
     }
