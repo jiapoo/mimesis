@@ -6,13 +6,20 @@ import SwiftUI
 /// from it. One setting, kept between runs: changed in one place, changed in all.
 struct MannequinLook: Codable, Equatable, RawRepresentable {
     var skin = StageSkin.grid
-    /// Each body's colour (A, then B) as `#RRGGBB`; nil, the skin's own (or the body's usual colour).
+    /// Each body's skin colour (A, then B) as `#RRGGBB`; nil, the skin's own (or the body's usual colour).
+    /// On a grid skin, the colour under the lines (nil: the usual dark).
     var colors: [String?] = [nil, nil]
+    /// Each body's grid lines' colour (A, then B), on the grid skins; nil, the skin's own (white on the
+    /// mocap suit) or the body's usual colour.
+    var lineColors: [String?] = [nil, nil]
     /// How close the skin's grid lines are: 1 as made, up to 3 times as many.
     var density = 1.0
     /// How thick the grid's lines are: 1 as made.
     var line = 1.0
     var floor = StageFloor.grid
+    /// Which way the court (or the studio's light) faces, in degrees round the player: 0, the court in
+    /// front of the player, who faces the net.
+    var courtTurn = 0.0
 
     /// The look the app starts with (and goes back to).
     static let standard = MannequinLook()
@@ -33,8 +40,18 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
         colors[index] = hex
     }
 
+    func lineColor(_ index: Int) -> String? { lineColors.indices.contains(index) ? lineColors[index] : nil }
+
+    mutating func setLineColor(_ index: Int, _ hex: String?) {
+        while lineColors.count <= index { lineColors.append(nil) }
+        lineColors[index] = hex
+    }
+
     /// Whether the grid's options mean anything for this skin.
-    var hasGrid: Bool { skin == .grid || skin == .ink }
+    var hasGrid: Bool { skin.hasGrid }
+
+    /// Whether the floor can be turned round the player.
+    var turnsFloor: Bool { floor == .court || floor == .studio }
 
     init() {}
 
@@ -47,30 +64,35 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
         (try? JSONEncoder().encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
-    private enum Keys: String, CodingKey { case skin, colors, density, line, floor }
+    private enum Keys: String, CodingKey { case skin, colors, lineColors, density, line, floor, courtTurn }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         let made = MannequinLook()
         skin = (try? c.decodeIfPresent(StageSkin.self, forKey: .skin)) ?? made.skin
         colors = (try? c.decodeIfPresent([String?].self, forKey: .colors)) ?? made.colors
+        lineColors = (try? c.decodeIfPresent([String?].self, forKey: .lineColors)) ?? made.lineColors
         density = (try? c.decodeIfPresent(Double.self, forKey: .density)) ?? made.density
         line = (try? c.decodeIfPresent(Double.self, forKey: .line)) ?? made.line
         floor = (try? c.decodeIfPresent(StageFloor.self, forKey: .floor)) ?? made.floor
+        courtTurn = (try? c.decodeIfPresent(Double.self, forKey: .courtTurn)) ?? made.courtTurn
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         try c.encode(skin, forKey: .skin)
         try c.encode(colors, forKey: .colors)
+        try c.encode(lineColors, forKey: .lineColors)
         try c.encode(density, forKey: .density)
         try c.encode(line, forKey: .line)
         try c.encode(floor, forKey: .floor)
+        try c.encode(courtTurn, forKey: .courtTurn)
     }
 }
 
-/// The mannequins' look, to change: their skin, each one's colour, the grid's size and lines, and the
-/// floor; with a button back to how the app started. The same panel in the 3D and in a reel.
+/// The mannequins' look, to change: their skin and its colour; on a grid skin, the grid's colour, size and
+/// lines on their own; and the floor, which way it faces; with a button back to how the app started. The
+/// same panel in the 3D and in a reel.
 struct MannequinPanel: View {
     @Binding var look: MannequinLook
     /// The bodies shown (1 or 2): a colour for each.
@@ -78,10 +100,13 @@ struct MannequinPanel: View {
     /// Each body's usual colour (A, B), shown when no colour is chosen.
     var usual: [Color] = [Theme.accent, Color(red: 0.3, green: 0.85, blue: 1)]
 
+    /// What's under a grid's lines when no colour is chosen.
+    static let gridGround = Color(red: 0.07, green: 0.085, blue: 0.12)
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Mannequin").font(.caption).foregroundStyle(Theme.secondary)
+                Text("Skin").font(.caption).foregroundStyle(Theme.secondary)
                 Spacer()
                 Button { withAnimation(.snappy) { look = .standard } } label: {
                     Label("Restore", systemImage: "arrow.counterclockwise").font(.caption)
@@ -97,13 +122,22 @@ struct MannequinPanel: View {
                         .help(ReelPanel.help(skin))
                 }
             }
-            ForEach(0..<max(1, min(2, bodies)), id: \.self) { index in
-                colorRow(index)
+            ForEach(0..<shownBodies, id: \.self) { index in
+                colorRow(index, title: look.hasGrid ? "Body" : "Colour",
+                         current: look.color(index), usual: look.hasGrid ? Self.gridGround : (look.skin.ownColor ?? usual[min(index, usual.count - 1)]),
+                         set: { look.setColor(index, $0) },
+                         help: look.hasGrid ? "The colour of the body under the grid's lines" : "The mannequin's colour: the clay, the glow, the metal's tint, the paint")
             }
             if look.hasGrid {
-                slider("Grid size", value: $look.density, in: 0.5...3, standard: MannequinLook.standard.density,
+                Text("Grid").font(.caption).foregroundStyle(Theme.secondary).padding(.top, 2)
+                ForEach(0..<shownBodies, id: \.self) { index in
+                    colorRow(index, title: "Lines", current: look.lineColor(index),
+                             usual: look.skin.ownColor ?? usual[min(index, usual.count - 1)],
+                             set: { look.setLineColor(index, $0) }, help: "The colour of the grid's lines")
+                }
+                slider("Size", value: $look.density, in: 0.5...3, step: nil, standard: MannequinLook.standard.density, format: "%.1f×",
                        help: "How close the grid's lines are on the mannequin: more lines show its twists in finer steps.")
-                slider("Line width", value: $look.line, in: 0.5...3, standard: MannequinLook.standard.line,
+                slider("Width", value: $look.line, in: 0.5...3, step: nil, standard: MannequinLook.standard.line, format: "%.1f×",
                        help: "How thick the grid's lines are on the mannequin.")
             }
             Text("Floor").font(.caption).foregroundStyle(Theme.secondary).padding(.top, 2)
@@ -114,48 +148,57 @@ struct MannequinPanel: View {
                         .help(ReelPanel.help(floor))
                 }
             }
+            if look.turnsFloor {
+                slider(look.floor == .court ? "Faces" : "Light", value: $look.courtTurn, in: -180...180, step: 5, standard: 0, format: "%.0f°",
+                       help: look.floor == .court
+                           ? "Turn the court round the player. At 0° the court lies in front of the player, who faces the net. The same in the 3D, a reel and its video."
+                           : "Turn the studio's light round the player. The same in the 3D, a reel and its video.")
+            }
         }
     }
 
-    private func colorRow(_ index: Int) -> some View {
-        let binding = Binding<Color>(get: {
-            if let hex = look.color(index) { return ReelPanel.color(hex) }
-            return look.skin.ownColor ?? usual[min(index, usual.count - 1)]
-        }, set: { look.setColor(index, ReelPanel.hex($0)) })
-        let name = bodies > 1 ? (index == 0 ? "A" : "B") : ""
+    private var shownBodies: Int { max(1, min(2, bodies)) }
+
+    private func colorRow(_ index: Int, title: String, current: String?, usual: Color, set: @escaping (String?) -> Void, help: String) -> some View {
+        let binding = Binding<Color>(get: { current.map(ReelPanel.color) ?? usual }, set: { set(ReelPanel.hex($0)) })
+        let name = bodies > 1 ? (index == 0 ? " A" : " B") : ""
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(bodies > 1 ? "Colour \(name)" : "Colour").font(.caption).foregroundStyle(Theme.secondary)
+                Text(title + name).font(.caption).foregroundStyle(Theme.secondary)
                 Spacer()
                 ColorPicker("", selection: binding, supportsOpacity: false)
                     .labelsHidden()
-                    .help("The mannequin's colour\(bodies > 1 ? " (\(name))" : ""): the grid's lines, the clay, the glow, the metal's tint.")
-                Button { look.setColor(index, nil) } label: { Image(systemName: "arrow.counterclockwise") }
+                    .help(help + (bodies > 1 ? " (\(name.trimmingCharacters(in: .whitespaces)))." : "."))
+                Button { set(nil) } label: { Image(systemName: "arrow.counterclockwise") }
                     .buttonStyle(.plain)
-                    .disabled(look.color(index) == nil)
-                    .help("Back to the mannequin's usual colour.")
+                    .disabled(current == nil)
+                    .help("Back to the usual colour.")
             }
             HStack(spacing: 6) {
                 ForEach(ReelPanel.swatches, id: \.self) { hex in
-                    Button { look.setColor(index, hex) } label: {
+                    Button { set(hex) } label: {
                         Circle().fill(ReelPanel.color(hex))
                             .frame(width: 18, height: 18)
-                            .overlay(Circle().stroke(look.color(index) == hex ? Color.white : Color.white.opacity(0.2),
-                                                     lineWidth: look.color(index) == hex ? 2 : 1))
+                            .overlay(Circle().stroke(current == hex ? Color.white : Color.white.opacity(0.2), lineWidth: current == hex ? 2 : 1))
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .help("Make the mannequin\(bodies > 1 ? " \(name)" : "") this colour.")
+                    .help("Make it this colour.")
                 }
             }
         }
     }
 
-    private func slider(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, standard: Double, help: String) -> some View {
+    private func slider(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double?, standard: Double, format: String,
+                        help: String) -> some View {
         HStack(spacing: 8) {
-            Text(title).font(.caption).foregroundStyle(Theme.secondary).frame(width: 66, alignment: .leading)
-            Slider(value: value, in: range).controlSize(.small).help(help)
-            Text(String(format: "%.1f×", value.wrappedValue)).font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing)
+            Text(title).font(.caption).foregroundStyle(Theme.secondary).frame(width: 44, alignment: .leading)
+            Group {
+                if let step { Slider(value: value, in: range, step: step) } else { Slider(value: value, in: range) }
+            }
+            .controlSize(.small)
+            .help(help)
+            Text(String(format: format, value.wrappedValue)).font(.caption.monospacedDigit()).frame(width: 38, alignment: .trailing)
             Button { value.wrappedValue = standard } label: { Image(systemName: "arrow.counterclockwise") }
                 .buttonStyle(.plain)
                 .disabled(value.wrappedValue == standard)

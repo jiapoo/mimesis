@@ -108,19 +108,6 @@ struct ReelPanel: View {
     private var lookCard: some View {
         card("Look") {
             MannequinPanel(look: $look)
-            if look.floor == .court || look.floor == .studio {
-                HStack {
-                    Text(look.floor == .court ? "Court faces" : "Light faces").font(.caption).foregroundStyle(Theme.secondary)
-                    Slider(value: plan.courtTurn, in: -180...180, step: 5)
-                        .controlSize(.small)
-                        .help("Turn the court round the player. In the middle the court lies in front of the player, who faces the net.")
-                    Text("\(Int(plan.wrappedValue.courtTurn))°").font(.caption.monospacedDigit()).frame(width: 38, alignment: .trailing)
-                    Button { plan.wrappedValue.courtTurn = 0 } label: { Image(systemName: "arrow.counterclockwise") }
-                        .buttonStyle(.plain)
-                        .disabled(plan.wrappedValue.courtTurn == 0)
-                        .help("Back to the court in front of the player, facing the net.")
-                }
-            }
             Text("Views").font(.caption).foregroundStyle(Theme.secondary).padding(.top, 4)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], alignment: .leading, spacing: 6) {
                 ForEach(ReelAngles.allCases) { angles in

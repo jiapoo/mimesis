@@ -2504,7 +2504,8 @@ struct StagePane: View {
     /// A stage with these clips' bodies on it.
     private func stage(_ items: [(index: Int, clip: Clip)]) -> some View {
         HStack(spacing: 1) {
-            MotionStage(figures: figures(items), camera: $camera, editing: editing, slides: slides, floor: look.floor)
+            MotionStage(figures: figures(items), camera: $camera, editing: editing, slides: slides, floor: look.floor,
+                        floorTurn: look.courtTurn * .pi / 180)
                 .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                 // While a clip is set by hand: its player cut out over the stage, to set against.
                 .overlay {
@@ -2513,7 +2514,8 @@ struct StagePane: View {
                 .clipped()
             // The same bodies from another angle, turned by itself.
             if twoAngles {
-                MotionStage(figures: figures(items), camera: $camera2, slides: slides, showsCube: false, floor: look.floor)
+                MotionStage(figures: figures(items), camera: $camera2, slides: slides, showsCube: false, floor: look.floor,
+                            floorTurn: look.courtTurn * .pi / 180)
                     .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                     .overlay(alignment: .bottom) { angleBar($camera2).padding(.bottom, 12) }
                     .clipped()
@@ -2797,6 +2799,7 @@ struct StagePane: View {
                 var shown = plan
                 shown.language = target.language
                 shown.floor = look.floor
+                shown.courtTurn = look.courtTurn
                 let timeline = ReelTimeline(shown, range: reelRange(clip))
                 // With a song: the picture first, then the song laid under it.
                 let music = shown.music.flatMap { FileManager.default.fileExists(atPath: $0.url.path) ? $0 : nil }
@@ -3005,7 +3008,7 @@ struct StagePane: View {
                            safe: CGRect, camera: Binding<StageCamera>) -> some View {
         let figure = index == 0 ? "A" : "B"
         return MotionStage(figures: shown, camera: camera, showsCube: false, floor: look.floor,
-                           floorTurn: plan.courtTurn * .pi / 180) { projection in
+                           floorTurn: look.courtTurn * .pi / 180) { projection in
             AnyView(ReelMarks(projection: projection, step: step, time: local, figure: figure,
                               history: { seconds in history(clip, seconds) }, scale: scale,
                               hand: (grips[index] ?? clip.racketHand ?? .right) == .left ? "LeftHand" : "RightHand", language: plan.language,
@@ -3191,6 +3194,7 @@ struct StagePane: View {
             // (The same look everywhere: the 3D, a reel, its video.)
             figure.skin = look.skin
             if let hex = look.color(figure.id == "A" ? 0 : 1) { figure.tint = ReelPanel.color(hex) }
+            if let hex = look.lineColor(figure.id == "A" ? 0 : 1) { figure.gridColor = ReelPanel.color(hex) }
             figure.gridDensity = look.density
             figure.gridLine = look.line
             // The point being set by hand: marked, and the close-up turns round it.
@@ -3287,7 +3291,7 @@ struct StagePane: View {
                     .padding(14)
                     .frame(width: 290)
             }
-            .help("How the mannequins look (grid, mocap suit, clay, x-ray, chrome, solid; each one's colour; the grid's size) and what they stand on. The same in a reel and its video.")
+            .help("How the mannequins look (grid, mocap suit, clay, x-ray, chrome, solid; each one's colour; the grid's colour, size and lines) and what they stand on, facing which way. The same in a reel and its video.")
             if loaded.count > 1 {
                 Menu {
                     ForEach(loaded, id: \.index) { item in
