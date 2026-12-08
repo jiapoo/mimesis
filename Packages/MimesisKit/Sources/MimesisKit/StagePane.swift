@@ -361,7 +361,7 @@ struct StagePane: View {
     private func now(_ clip: Clip) -> Double {
         // In a reel, the moment its own time shows.
         if let index = reelClip, comparison.clips.indices.contains(index), comparison.clips[index] === clip,
-           let moment = reelTimeline(clip).at(reelPlayer.time) {
+           let moment = reelTimeline(clip).at(reelPlayer.exporting ?? reelPlayer.time) {
             return moment.clip
         }
         let asked = clip.engine.currentTime
@@ -2785,6 +2785,7 @@ struct StagePane: View {
         exporting = 0
         exportTask = Task { @MainActor in
             defer {
+                reelPlayer.exporting = nil
                 reelPlayer.seek(kept)
                 exporting = nil
                 exportTask = nil
@@ -2799,8 +2800,8 @@ struct StagePane: View {
                 defer { if music != nil { try? FileManager.default.removeItem(at: picture) } }
                 do {
                     try await ReelExporter.export(plan: shown, timeline: timeline, figure: figure, hand: hand, to: picture, frame: { t in
-                        // (The stage's own time, so the figures are posed for this frame.)
-                        reelPlayer.time = t
+                        // (The figures posed for this frame, without redrawing the screen.)
+                        reelPlayer.exporting = t
                         guard let moment = timeline.at(t) else { return nil }
                         return ReelExporter.Frame(figures: figures([(index: index, clip: clip)]), moment: moment,
                                                   history: { seconds in history(clip, seconds) })

@@ -531,6 +531,9 @@ struct ReelTimeline {
 @MainActor @Observable
 final class ReelPlayer {
     var time = 0.0
+    /// The moment being made into a video, when one is: the figures are posed for it without the
+    /// screen redrawing for every frame (it's not watched).
+    @ObservationIgnored var exporting: Double?
     private(set) var playing = false
     private var task: Task<Void, Never>?
     /// The reel's song, heard while it plays.
