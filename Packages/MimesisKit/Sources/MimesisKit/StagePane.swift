@@ -108,8 +108,9 @@ struct StagePane: View {
     @AppStorage("stageTwoAngles") private var twoAngles = false
     @State private var camera2 = StageCamera.side
     /// How the mannequins look and what they stand on (a reel has its own).
-    @AppStorage("stageSkin") private var skin = StageSkin.grid
-    @AppStorage("stageFloor") private var floor = StageFloor.grid
+    /// How the mannequins look, here, in a reel and in its video alike.
+    @AppStorage("mannequinLook") private var look = MannequinLook.kept
+    @State private var showsLook = false
     /// The clip a reel is being made from (`ReelPlan`), and the step and mark chosen in it.
     @State private var reelClip: Int?
     @State private var reelStep: UUID?
@@ -157,7 +158,7 @@ struct StagePane: View {
                               },
                               export: Self.exportable ? { languages in exportReel(clip, index: index, languages: languages) } : nil,
                               exporting: exporting != nil,
-                              chosenStep: $reelStep, chosenMark: $reelMark)
+                              chosenStep: $reelStep, chosenMark: $reelMark, look: $look)
                         .frame(width: wide ? 340 : nil, height: wide ? nil : outer.size.height * 0.45)
                 } else {
                     stages
@@ -212,8 +213,8 @@ struct StagePane: View {
             plan.startFiveKeys(over: clip.trimStart...max(clip.trimStart + 0.1, clip.end), hand: grips[item.index] ?? clip.racketHand ?? .right)
         }
         if parts.count > 0, let angles = ReelAngles(rawValue: parts[0]) { plan.angles = angles }
-        if parts.count > 1, let skin = StageSkin(rawValue: parts[1]) { plan.skin = skin }
-        if parts.count > 2, let floor = StageFloor(rawValue: parts[2]) { plan.floor = floor }
+        if parts.count > 1, let skin = StageSkin(rawValue: parts[1]) { look.skin = skin }
+        if parts.count > 2, let floor = StageFloor(rawValue: parts[2]) { look.floor = floor }
         if parts.count > 5, let language = ReelLanguage(rawValue: parts[5]) { plan.language = language }
         clip.reel = plan
         openReel(item.index)
@@ -2501,7 +2502,7 @@ struct StagePane: View {
     /// A stage with these clips' bodies on it.
     private func stage(_ items: [(index: Int, clip: Clip)]) -> some View {
         HStack(spacing: 1) {
-            MotionStage(figures: figures(items), camera: $camera, editing: editing, slides: slides, floor: floor)
+            MotionStage(figures: figures(items), camera: $camera, editing: editing, slides: slides, floor: look.floor)
                 .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                 // While a clip is set by hand: its player cut out over the stage, to set against.
                 .overlay {
@@ -2510,7 +2511,7 @@ struct StagePane: View {
                 .clipped()
             // The same bodies from another angle, turned by itself.
             if twoAngles {
-                MotionStage(figures: figures(items), camera: $camera2, slides: slides, showsCube: false, floor: floor)
+                MotionStage(figures: figures(items), camera: $camera2, slides: slides, showsCube: false, floor: look.floor)
                     .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                     .overlay(alignment: .bottom) { angleBar($camera2).padding(.bottom, 12) }
                     .clipped()
@@ -2793,6 +2794,7 @@ struct StagePane: View {
             for (n, target) in targets.enumerated() {
                 var shown = plan
                 shown.language = target.language
+                shown.floor = look.floor
                 let timeline = ReelTimeline(shown, range: reelRange(clip))
                 // With a song: the picture first, then the song laid under it.
                 let music = shown.music.flatMap { FileManager.default.fileExists(atPath: $0.url.path) ? $0 : nil }
@@ -2958,7 +2960,7 @@ struct StagePane: View {
     private func reelStage(_ clip: Clip, index: Int, plan: ReelPlan, figures shown: [StageFigure], step: ReelStep?, local: Double, scale: CGFloat,
                            safe: CGRect, camera: Binding<StageCamera>) -> some View {
         let figure = index == 0 ? "A" : "B"
-        return MotionStage(figures: shown, camera: camera, showsCube: false, floor: plan.floor,
+        return MotionStage(figures: shown, camera: camera, showsCube: false, floor: look.floor,
                            floorTurn: plan.courtTurn * .pi / 180) { projection in
             AnyView(ReelMarks(projection: projection, step: step, time: local, figure: figure,
                               history: { seconds in history(clip, seconds) }, scale: scale,
@@ -3142,8 +3144,11 @@ struct StagePane: View {
                     .compactMap { pose(clip, at: t + $0 / 30) }
             }
             figure.look = clip.racketLook
-            figure.skin = reelClip != nil ? (clip.reel?.skin ?? .ink) : skin
-            if reelClip != nil, let hex = clip.reel?.bodyColor { figure.tint = ReelPanel.color(hex) }
+            // (The same look everywhere: the 3D, a reel, its video.)
+            figure.skin = look.skin
+            if let hex = look.color(figure.id == "A" ? 0 : 1) { figure.tint = ReelPanel.color(hex) }
+            figure.gridDensity = look.density
+            figure.gridLine = look.line
             // The point being set by hand: marked, and the close-up turns round it.
             if let index = adjusting, figure.id == (index == 0 ? "A" : "B") {
                 let side = grips[index]
@@ -3224,25 +3229,21 @@ struct StagePane: View {
                 .buttonStyle(ChipStyle(active: twoAngles))
                 .fixedSize()
                 .help(twoAngles ? "Back to one view of the bodies." : "A second view of the same movement beside the first, from another angle: turn each by itself.")
-            Menu {
-                Picker("Mannequin", selection: $skin) {
-                    ForEach(StageSkin.allCases) { Text($0.title).tag($0) }
-                }
-                Picker("Floor", selection: $floor) {
-                    ForEach(StageFloor.allCases) { Text($0.title).tag($0) }
-                }
-            } label: {
-                Label(named ? "Look" : "", systemImage: "figure.stand")
+            Button { showsLook.toggle() } label: {
+                Label(named ? "Mannequin" : "", systemImage: "figure.stand")
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 10)
                     .frame(height: 28)
-                    .background(Color.white.opacity(0.08), in: Capsule())
+                    .background(Color.white.opacity(showsLook ? 0.16 : 0.08), in: Capsule())
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
-            .help("How the mannequins look (grid, mocap suit, clay, x-ray, chrome, solid) and what they stand on (grid, court, studio).")
+            .popover(isPresented: $showsLook, arrowEdge: .bottom) {
+                MannequinPanel(look: $look, bodies: loaded.count, usual: Self.colors)
+                    .padding(14)
+                    .frame(width: 290)
+            }
+            .help("How the mannequins look (grid, mocap suit, clay, x-ray, chrome, solid; each one's colour; the grid's size) and what they stand on. The same in a reel and its video.")
             if loaded.count > 1 {
                 Menu {
                     ForEach(loaded, id: \.index) { item in

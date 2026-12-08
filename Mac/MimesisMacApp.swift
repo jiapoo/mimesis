@@ -20,6 +20,7 @@ struct MimesisMacApp: App {
         }
         // File › projects, export, report, library, Live replay; Edit › Undo, Redo, Edit Clip, Swap.
         .commands { MimesisCommands() }
+        Settings { MimesisSettings() }
     }
 
     /// Debug only: `Mimesis -Left <path> -Right <path>` opens those clips at launch.

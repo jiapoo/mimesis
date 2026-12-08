@@ -408,11 +408,13 @@ public final class Comparison {
     var b: Clip { clips[1] }
 
     private func side(_ clip: Clip) -> SegmentSide {
-        SegmentSide(start: clip.trimStart, end: clip.trimEnd, keys: clip.syncs, speed: clip.speed)
+        // (With no Out set, the clip's own end: the two always end together.)
+        SegmentSide(start: clip.trimStart, end: clip.trimEnd ?? (clip.engine.duration > 0 ? clip.engine.duration : nil), keys: clip.syncs,
+                    speed: clip.speed)
     }
 
     func warp(_ clip: Clip) -> Warp {
-        let pair = Warp.pair(side(a), side(b))
+        let pair = Warp.pair(side(a), side(b), base: SyncBase.chosen)
         return clip === a ? pair.a : pair.b
     }
 

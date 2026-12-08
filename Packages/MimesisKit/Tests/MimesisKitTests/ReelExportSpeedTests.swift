@@ -30,7 +30,8 @@ struct ReelExportSpeedTests {
         try await ReelExporter.export(plan: plan, timeline: timeline, figure: "A", hand: "RightHand",
                                       to: URL(fileURLWithPath: out + ".mp4"), frame: { t in
             guard let moment = timeline.at(t) else { return nil }
-            let figure = StageFigure(id: "A", pose: motion.pose(at: moment.clip), color: .orange, character: body, grip: .right, racket: HandGrip())
+            var figure = StageFigure(id: "A", pose: motion.pose(at: moment.clip), color: .orange, character: body, grip: .right, racket: HandGrip())
+            figure.gridDensity = Double(environment["REEL_GRID"] ?? "1") ?? 1
             return ReelExporter.Frame(figures: [figure], moment: moment, history: { _ in [] })
         }, progress: { _ in })
         let total = Date().timeIntervalSince(started)

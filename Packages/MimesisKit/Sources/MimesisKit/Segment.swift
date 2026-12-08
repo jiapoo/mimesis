@@ -83,10 +83,32 @@ struct SegmentSide {
     var speed: Double?
 }
 
+/// Which clip sets the time when two are lined up: the longer plays at its own speed and the shorter
+/// is slowed to fit (the usual), or the shorter plays at its own speed and the longer is sped up. The
+/// same in the videos, the 3D and a reel. Chosen in Settings.
+public enum SyncBase: String, CaseIterable, Identifiable, Sendable {
+    case longer, shorter
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .longer: String(localized: "The longer clip")
+        case .shorter: String(localized: "The shorter clip")
+        }
+    }
+
+    public static let key = "syncBase"
+
+    public static var chosen: SyncBase {
+        UserDefaults.standard.string(forKey: key).flatMap(SyncBase.init(rawValue:)) ?? .longer
+    }
+}
+
 extension Warp {
     /// How the two clips of a segment run against linked time (seconds from the segment's start, on
-    /// the screen at 1×).
-    static func pair(_ a: SegmentSide, _ b: SegmentSide) -> (a: Warp, b: Warp) {
+    /// the screen at 1×). Between each pair of moments that line up, the `base` clip plays at 1×.
+    static func pair(_ a: SegmentSide, _ b: SegmentSide, base: SyncBase = .longer) -> (a: Warp, b: Warp) {
         // The moments that line up: the starts, the sync points in order, and the ends once both are set.
         var ta = [a.start], tb = [b.start]
         for (ka, kb) in zip(a.keys, b.keys) where ka > ta[ta.count - 1] && kb > tb[tb.count - 1] {
@@ -99,10 +121,12 @@ extension Warp {
             ta.append(ea)
             tb.append(eb)
         }
-        // Each phase lasts as long as the longer of the two: that one plays at 1×, the other slower.
+        // Each phase lasts as long as the longer of the two (that one plays at 1×, the other slower);
+        // or, with the shorter as the base, as long as the shorter (the longer one faster).
         var us = [0.0]
         for i in 1..<max(1, ta.count) {
-            us.append(us[i - 1] + max(ta[i] - ta[i - 1], tb[i] - tb[i - 1]))
+            let da = ta[i] - ta[i - 1], db = tb[i] - tb[i - 1]
+            us.append(us[i - 1] + (base == .longer ? max(da, db) : min(da, db)))
         }
         func warp(_ side: SegmentSide, _ ts: [Double]) -> Warp {
             if let speed = side.speed { return Warp(u: [0], t: [side.start], outside: max(0.05, speed)) }

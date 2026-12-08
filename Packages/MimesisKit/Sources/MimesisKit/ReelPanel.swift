@@ -19,6 +19,8 @@ struct ReelPanel: View {
     let exporting: Bool
     @Binding var chosenStep: UUID?
     @Binding var chosenMark: UUID?
+    /// How the mannequins look (the app's one setting).
+    @Binding var look: MannequinLook
     @State private var pickingSong = false
     @State private var songProblem: String?
     @State private var styledRole = ReelTextRole.title
@@ -64,7 +66,7 @@ struct ReelPanel: View {
                         .help("Leave the reel and go back to the 3D as it was. The reel is kept with the clip.")
                 }
                 languageSwitch
-                look
+                lookCard
                 words
                 textStyle
                 bookends
@@ -103,50 +105,12 @@ struct ReelPanel: View {
 
     // MARK: Look
 
-    private var look: some View {
+    private var lookCard: some View {
         card("Look") {
-            Text("Mannequin").font(.caption).foregroundStyle(Theme.secondary)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-                ForEach(StageSkin.allCases) { skin in
-                    tile(skin.title, on: plan.wrappedValue.skin == skin, swatch: Self.swatch(skin)) { plan.wrappedValue.skin = skin }
-                        .help(Self.help(skin))
-                }
-            }
-            HStack(spacing: 8) {
-                Text("Colour").font(.caption).foregroundStyle(Theme.secondary)
-                Spacer()
-                ColorPicker("", selection: bodyColor, supportsOpacity: false)
-                    .labelsHidden()
-                    .help("The mannequin's colour: the grid's lines, the clay, the glow, the metal's tint.")
-                Button { plan.wrappedValue.bodyColor = nil } label: { Image(systemName: "arrow.counterclockwise") }
-                    .buttonStyle(.plain)
-                    .disabled(plan.wrappedValue.bodyColor == nil)
-                    .help("Back to the look's own colour.")
-            }
-            HStack(spacing: 6) {
-                ForEach(Self.swatches, id: \.self) { hex in
-                    Button { plan.wrappedValue.bodyColor = hex } label: {
-                        Circle().fill(Self.color(hex))
-                            .frame(width: 18, height: 18)
-                            .overlay(Circle().stroke(plan.wrappedValue.bodyColor == hex ? Color.white : Color.white.opacity(0.2),
-                                                     lineWidth: plan.wrappedValue.bodyColor == hex ? 2 : 1))
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Make the mannequin this colour.")
-                }
-            }
-            Text("Floor").font(.caption).foregroundStyle(Theme.secondary).padding(.top, 4)
-            HStack(spacing: 6) {
-                ForEach(StageFloor.allCases) { floor in
-                    Button(floor.title) { plan.wrappedValue.floor = floor }
-                        .buttonStyle(ChipStyle(active: plan.wrappedValue.floor == floor))
-                        .help(Self.help(floor))
-                }
-            }
-            if plan.wrappedValue.floor == .court || plan.wrappedValue.floor == .studio {
+            MannequinPanel(look: $look)
+            if look.floor == .court || look.floor == .studio {
                 HStack {
-                    Text(plan.wrappedValue.floor == .court ? "Court faces" : "Light faces").font(.caption).foregroundStyle(Theme.secondary)
+                    Text(look.floor == .court ? "Court faces" : "Light faces").font(.caption).foregroundStyle(Theme.secondary)
                     Slider(value: plan.courtTurn, in: -180...180, step: 5)
                         .controlSize(.small)
                         .help("Turn the court round the player. In the middle the court lies in front of the player, who faces the net.")
@@ -200,14 +164,6 @@ struct ReelPanel: View {
 
     /// Colours to choose with one click: white, silver, Mimesis's crimson, gold, tennis-ball yellow, sky, mint, black.
     static let swatches = ["#FFFFFF", "#B8BEC8", "#EC3A55", "#F5B700", "#D8F53A", "#3AA0FF", "#3AE0A8", "#1A1A1E"]
-
-    /// The mannequin's colour as chosen, or the look's own (or the clip's).
-    private var bodyColor: Binding<Color> {
-        Binding(get: {
-            if let hex = plan.wrappedValue.bodyColor { return Self.color(hex) }
-            return plan.wrappedValue.skin.ownColor ?? Theme.accent
-        }, set: { plan.wrappedValue.bodyColor = Self.hex($0) })
-    }
 
     static func color(_ hex: String) -> Color {
         let c = RacketLook.rgb(hex) ?? SIMD3(1, 1, 1)

@@ -31,6 +31,14 @@ struct SegmentTests {
         #expect(abs(pair.a.time(at: 1.2) - 3.2) < 1e-9 && abs(pair.b.time(at: 1.2) - 6) < 1e-9)
     }
 
+    @Test func withTheShorterAsTheBaseTheLongerIsSpedUp() {
+        // A: 2.0 to 3.2 (1.2 s). B: 5.0 to 6.0 (1.0 s), with a sync point in each.
+        let pair = Warp.pair(SegmentSide(start: 2, end: 3.2, keys: [2.8]), SegmentSide(start: 5, end: 6, keys: [5.4]), base: .shorter)
+        // Before the sync point B's 0.4 s sets the time; after it A's 0.4 s.
+        #expect(abs(pair.b.time(at: 0.4) - 5.4) < 1e-9 && abs(pair.a.time(at: 0.4) - 2.8) < 1e-9)
+        #expect(abs(pair.a.time(at: 0.8) - 3.2) < 1e-9 && abs(pair.b.time(at: 0.8) - 6) < 1e-9)
+    }
+
     @Test func withoutAnEndOnBothTheClipsPlayAtTheirOwnPace() {
         let pair = Warp.pair(SegmentSide(start: 2, end: 3.2), SegmentSide(start: 5, end: nil))
         #expect(pair.a.overall == 1 && pair.b.overall == 1)
