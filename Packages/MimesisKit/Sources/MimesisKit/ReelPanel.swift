@@ -70,7 +70,7 @@ struct ReelPanel: View {
                         .buttonStyle(.plain)
                         .menuIndicator(.hidden)
                         .fixedSize()
-                        .disabled(exporting || plan.wrappedValue.steps.isEmpty && !plan.wrappedValue.intro.on)
+                        .disabled(exporting || plan.wrappedValue.steps.isEmpty)
                         .help("Make the reel an upright video (1080 × 1920, 30 frames a second, MP4), as it plays here: in English, in Chinese, or both.")
                     }
                     Button("Done", action: close)
@@ -367,40 +367,43 @@ struct ReelPanel: View {
 
     private var bookends: some View {
         card("Opening and ending") {
-            Toggle("Play it all first, with a title", isOn: plan.intro.on)
-                .font(.callout)
-                .help("The reel opens with the whole movement, clean: no marks, only a big title.")
-            if plan.wrappedValue.intro.on {
-                field("Title", text: plan.intro.title, help: "The opening's title, at the top as a step's is (\"ALCARAZ'S FOREHAND SECRET\").")
-                field("Under it", text: plan.intro.subtitle, help: "The line under the opening's title (\"Watch it first\"). Empty: none.")
-                speed(plan.intro.speed, help: "How fast the opening plays.")
-                Toggle("Fade to dark at its end", isOn: plan.intro.fade)
-                    .font(.callout)
-                    .help("A moment of dark between the opening and the first step. Off: the steps follow straight on, as one video.")
-                Button { goTo(.intro) } label: { Label("Go to the opening", systemImage: "arrow.right.circle") }
-                    .buttonStyle(ChipStyle(active: false))
-                    .help("Look at the opening.")
-            }
-            Divider().overlay(Theme.line)
-            Toggle("Play it all again at the end", isOn: plan.outro.on)
-                .font(.callout)
-                .help("After the steps, the whole movement once more, with the title and the closing line.")
-            if plan.wrappedValue.outro.on {
-                field("Title at the end", text: plan.outro.title,
-                      help: plan.wrappedValue.intro.on ? "The ending's title, at the top. Empty: the opening's title again."
-                                                       : "The ending's title, at the top. Empty: none.")
-                field("Under it", text: plan.outro.subtitle, help: "The line under the ending's title (\"All together\"). Empty: none.")
-                Toggle("Fade in from dark", isOn: plan.outro.fade)
-                    .font(.callout)
-                    .help("A moment of dark before the ending. Off: it follows straight on from the last step, as one video.")
-                speed(plan.outro.speed, help: "How fast the ending plays.")
-            }
+            bookend(.opening, "Play it all first, with a title",
+                    help: "The reel opens with the whole movement and a big title: a step of its own (\"OPEN\" in the steps), with its stop, words, marks, camera and speed to change like any step.")
+            bookend(.ending, "Play it all again at the end",
+                    help: "After the steps, the whole movement once more, with the closing line: a step of its own (\"END\" in the steps), to change like any step.")
             field("Closing line", text: plan.ending,
                   help: "A last line (\"SAVE THIS FOR YOUR NEXT HIT\"): over the ending, or on the last step when there's no ending. Empty: none.")
-            if plan.wrappedValue.outro.on {
-                Button { goTo(.outro) } label: { Label("Go to the ending", systemImage: "arrow.right.circle") }
-                    .buttonStyle(ChipStyle(active: false))
-                    .help("Look at the ending.")
+        }
+    }
+
+    /// The opening or the ending, on or off: ticked, it's put in the steps (and chosen there, to change).
+    private func bookend(_ kind: ReelStep.Kind, _ title: LocalizedStringKey, help: String) -> some View {
+        let there = plan.wrappedValue.index(of: kind)
+        return HStack {
+            Toggle(title, isOn: Binding(get: { there != nil }, set: { on in
+                if on {
+                    let step = kind == .opening ? ReelStep.opening(over: range) : ReelStep.ending(over: range)
+                    plan.wrappedValue.steps.append(step)
+                    plan.wrappedValue.sort()
+                    chosenStep = step.id
+                    chosenMark = nil
+                    if let index = plan.wrappedValue.index(of: kind) { goTo(.step(index)) }
+                } else if let index = plan.wrappedValue.index(of: kind) {
+                    if plan.wrappedValue.steps[index].id == chosenStep { chosenStep = nil }
+                    plan.wrappedValue.steps.remove(at: index)
+                }
+            }))
+            .font(.callout)
+            .help(help)
+            Spacer()
+            if let there {
+                Button {
+                    chosenStep = plan.wrappedValue.steps[there].id
+                    chosenMark = nil
+                    goTo(.step(there))
+                } label: { Image(systemName: "slider.horizontal.3") }
+                    .buttonStyle(.plain)
+                    .help(kind == .opening ? "Change the opening (its step)." : "Change the ending (its step).")
             }
         }
     }
@@ -470,19 +473,28 @@ struct ReelPanel: View {
     }
 
     /// As filmed, half as fast, or a quarter.
+    /// How fast a step plays: the usual ones to pick, and any between ¼× and 8× on the slider (a clip
+    /// filmed in slow motion plays at its real speed sped up: 4× for one slowed four times).
     private func speed(_ value: Binding<Double>, help: String) -> some View {
-        HStack {
-            Text("Speed").font(.caption).foregroundStyle(Theme.secondary)
-            Spacer()
-            Picker("Speed", selection: value) {
-                Text("1×").tag(1.0)
-                Text("½×").tag(0.5)
-                Text("¼×").tag(0.25)
+        let presets: [Double] = [0.25, 0.5, 1, 2, 4, 8]
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text("Speed").font(.caption).foregroundStyle(Theme.secondary)
+                Spacer()
+                ForEach(presets, id: \.self) { v in
+                    Button(ReelStep.said(speed: v)) { value.wrappedValue = v }
+                        .buttonStyle(ChipStyle(active: abs(value.wrappedValue - v) < 0.001))
+                        .help(v < 1 ? "Slow motion: \(ReelStep.said(speed: v)) as fast as the clip." : v == 1 ? "As the clip plays." : "\(ReelStep.said(speed: v)) as fast as the clip: for a clip filmed in slow motion, back towards real speed.")
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .help(help)
+            // (On a log scale: ¼× to 8×, 1× in the middle-left.)
+            HStack {
+                Slider(value: Binding(get: { log2(min(8, max(0.25, value.wrappedValue))) },
+                                      set: { value.wrappedValue = (pow(2, $0) * 20).rounded() / 20 }), in: -2...3)
+                    .controlSize(.small)
+                    .help(help + " Any speed from ¼× to 8×.")
+                Text(ReelStep.said(speed: value.wrappedValue)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+            }
         }
     }
 
@@ -490,7 +502,7 @@ struct ReelPanel: View {
 
     private var steps: some View {
         card("Steps") {
-            if plan.wrappedValue.steps.isEmpty {
+            if plan.wrappedValue.keyCount == 0 {
                 Text("Each step is a stretch of the movement with its own title and marks. Start with five, or add one where the clip is.")
                     .font(.caption).foregroundStyle(Theme.secondary)
                 Button { startFiveKeys() } label: { Label("Start with 5 keys", systemImage: "sparkles") }
@@ -506,13 +518,14 @@ struct ReelPanel: View {
                     goTo(.step(index))
                 } label: {
                     HStack(spacing: 8) {
-                        Text("\(index + 1)")
-                            .font(.system(size: 11, weight: .black))
-                            .frame(width: 20, height: 20)
-                            .background(on || playing ? Theme.accent : Color.white.opacity(0.12), in: Circle())
+                        Text(plan.wrappedValue.number(of: index).map { "\($0)" } ?? (step.kind == .opening ? "OPEN" : "END"))
+                            .font(.system(size: step.kind == .key ? 11 : 7, weight: .black))
+                            .frame(width: step.kind == .key ? 20 : 30, height: 20)
+                            .background(on || playing ? Theme.accent : Color.white.opacity(0.12), in: Capsule())
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(step.title[plan.wrappedValue.language].isEmpty ? "Step \(index + 1)" : step.title[plan.wrappedValue.language]).font(.system(size: 12, weight: .bold)).lineLimit(1)
-                            Text("\(Self.seconds(step.start)) – \(Self.seconds(step.end)) · \(step.marks.count) mark\(step.marks.count == 1 ? "" : "s")")
+                            let title = plan.wrappedValue.title(of: index)[plan.wrappedValue.language]
+                            Text(title.isEmpty ? plan.wrappedValue.name(of: index) : title).font(.system(size: 12, weight: .bold)).lineLimit(1)
+                            Text("\(Self.seconds(step.start)) – \(Self.seconds(min(step.end, range.upperBound))) · \(step.marks.count) mark\(step.marks.count == 1 ? "" : "s")\(abs(step.speed - 1) > 0.01 ? " · " + ReelStep.said(speed: step.speed) : "")")
                                 .font(.system(size: 10).monospacedDigit()).foregroundStyle(Theme.secondary)
                         }
                         Spacer()
@@ -533,7 +546,7 @@ struct ReelPanel: View {
     private func addStep() {
         let start = min(max(range.lowerBound, now), range.upperBound - 0.1)
         var step = ReelStep(start: start, end: min(range.upperBound, start + 1.5))
-        step.title = ReelText("KEY \(plan.wrappedValue.steps.count + 1)", "要点 \(plan.wrappedValue.steps.count + 1)")
+        step.title = ReelText("KEY \(plan.wrappedValue.keyCount + 1)", "要点 \(plan.wrappedValue.keyCount + 1)")
         plan.wrappedValue.steps.append(step)
         plan.wrappedValue.sort()
         chosenStep = step.id
@@ -543,8 +556,9 @@ struct ReelPanel: View {
     /// Five steps over the clip, with marks to start from.
     private func startFiveKeys() {
         plan.wrappedValue.startFiveKeys(over: range, hand: hand)
-        chosenStep = plan.wrappedValue.steps.first?.id
-        goTo(.step(0))
+        let first = plan.wrappedValue.steps.firstIndex { $0.kind == .key } ?? 0
+        chosenStep = plan.wrappedValue.steps.indices.contains(first) ? plan.wrappedValue.steps[first].id : nil
+        goTo(.step(first))
     }
 
     // MARK: A step
@@ -552,8 +566,10 @@ struct ReelPanel: View {
     @ViewBuilder private func stepEditor(_ index: Int) -> some View {
         let step = Binding(get: { plan.wrappedValue.steps[min(index, plan.wrappedValue.steps.count - 1)] },
                            set: { if plan.wrappedValue.steps.indices.contains(index) { plan.wrappedValue.steps[index] = $0 } })
-        card("Step \(index + 1)") {
-            field("Title", text: step.title, help: "The step's name, big, lettered in 3D (\"UNIT TURN\").")
+        card(plan.wrappedValue.name(of: index)) {
+            field("Title", text: step.title, help: step.wrappedValue.kind == .ending
+                  ? "The ending's title, big, lettered in 3D. Empty: the opening's title again (or none)."
+                  : "The step's name, big, lettered in 3D (\"UNIT TURN\").")
             field("Under it", text: step.subtitle, help: "A line under the title: what to do (\"Left hand stays on the throat\").")
             field("Tip", text: step.tip, help: "A short tip in a pill with a tick (\"HAND UP\"). Empty: none.")
             HStack(spacing: 6) {
@@ -620,7 +636,7 @@ struct ReelPanel: View {
                     chosenStep = nil
                 } label: { Image(systemName: "trash") }
                     .buttonStyle(ChipStyle(active: false))
-                    .help("Delete this step and its marks.")
+                    .help(step.wrappedValue.kind == .key ? "Delete this step and its marks." : "Take this away (the tick in Opening and ending puts it back).")
             }
             ForEach(step.wrappedValue.marks) { mark in
                 if let at = step.wrappedValue.marks.firstIndex(where: { $0.id == mark.id }) {

@@ -2586,6 +2586,11 @@ struct StagePane: View {
         let clip = comparison.clips[index]
         adjusting = nil
         if clip.reel == nil { clip.reel = ReelPlan() }
+        // (An opening or ending made before the clip was known goes over its whole stretch.)
+        if var plan = clip.reel {
+            plan.fit(to: reelRange(clip))
+            if plan != clip.reel { clip.reel = plan }
+        }
         reelStep = nil
         reelMark = nil
         clip.engine.pause()
@@ -2727,11 +2732,11 @@ struct StagePane: View {
                                 let on = part.part == current
                                 let chosen: Bool = { if case .step(let i) = part.part, plan.steps.indices.contains(i) { return plan.steps[i].id == reelStep }; return false }()
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Self.reelColor(part.part).opacity(on ? 1 : 0.55))
+                                    .fill(Self.reelColor(plan, part.part).opacity(on ? 1 : 0.55))
                                     .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(.white, lineWidth: chosen ? 1.5 : 0))
                                     .overlay(alignment: .leading) { stepDetails(plan, part: part.part, length: part.length, width: w * part.length / total, total: total, w: w) }
                                     .overlay {
-                                        Text(Self.reelLabel(part.part) + speedNote(plan, part.part))
+                                        Text(Self.reelLabel(plan, part.part) + speedNote(plan, part.part))
                                             .font(.system(size: 9, weight: .heavy))
                                             .foregroundStyle(.white.opacity(on ? 1 : 0.75))
                                             .lineLimit(1)
@@ -2865,26 +2870,13 @@ struct StagePane: View {
     private static func reelMarksHeight(_ plan: ReelPlan) -> CGFloat { CGFloat(reelMarkRows(plan)) * 12 + CGFloat(reelMarkRows(plan) - 1) * 2 }
 
     private func speedNote(_ plan: ReelPlan, _ part: ReelTimeline.Part) -> String {
-        let speed: Double = {
-            switch part {
-            case .intro: plan.intro.speed
-            case .outro: plan.outro.speed
-            case .step(let i): plan.steps.indices.contains(i) ? plan.steps[i].speed : 1
-            }
-        }()
-        guard abs(speed - 1) > 0.01 else { return "" }
-        return speed == 0.5 ? " · ½×" : speed == 0.25 ? " · ¼×" : String(format: " · %.2g×", speed)
+        guard case .step(let i) = part, plan.steps.indices.contains(i), abs(plan.steps[i].speed - 1) > 0.01 else { return "" }
+        return " · " + ReelStep.said(speed: plan.steps[i].speed)
     }
 
     /// On a step's bar: where it's stopped (lighter, striped by its camera stops) and its fade in from dark.
     @ViewBuilder private func stepDetails(_ plan: ReelPlan, part: ReelTimeline.Part, length: Double, width: CGFloat, total: Double, w: CGFloat) -> some View {
-        let fades: Bool = {
-            switch part {
-            case .intro: false
-            case .outro: plan.outro.fade
-            case .step(let i): plan.steps.indices.contains(i) && plan.steps[i].fade
-            }
-        }()
+        let fades: Bool = { if case .step(let i) = part { return plan.steps.indices.contains(i) && plan.steps[i].fade }; return false }()
         ZStack(alignment: .leading) {
             if case .step(let i) = part, plan.steps.indices.contains(i), plan.steps[i].stopLength > 0.01 {
                 let step = plan.steps[i]
@@ -2914,17 +2906,11 @@ struct StagePane: View {
         for part in timeline.parts {
             let end = part.start + part.length
             switch part.part {
-            case .intro:
-                let t = plan.intro.title[language], u = plan.intro.subtitle[language]
-                if !(t + u).isEmpty { pieces.append(Piece(start: part.start, end: end, text: [t, u].filter { !$0.isEmpty }.joined(separator: " · "), row: 0, step: nil, symbol: "textformat", help: String(localized: "The opening's title"))) }
-            case .outro:
-                let t = plan.endingTitle[language], u = plan.outro.subtitle[language]
-                if !(t + u).isEmpty { pieces.append(Piece(start: part.start, end: end, text: [t, u].filter { !$0.isEmpty }.joined(separator: " · "), row: 0, step: nil, symbol: "textformat", help: String(localized: "The ending's title"))) }
             case .step(let i):
                 guard plan.steps.indices.contains(i) else { continue }
                 let step = plan.steps[i]
-                let t = step.title[language], u = step.subtitle[language]
-                if !(t + u).isEmpty { pieces.append(Piece(start: part.start, end: end, text: [t, u].filter { !$0.isEmpty }.joined(separator: " · "), row: 0, step: i, symbol: "textformat", help: String(localized: "Step \(i + 1)'s title and the line under it"))) }
+                let t = plan.title(of: i)[language], u = step.subtitle[language]
+                if !(t + u).isEmpty { pieces.append(Piece(start: part.start, end: end, text: [t, u].filter { !$0.isEmpty }.joined(separator: " · "), row: 0, step: i, symbol: "textformat", help: String(localized: "\(plan.name(of: i))'s title and the line under it"))) }
                 if !step.tip[language].isEmpty { pieces.append(Piece(start: part.start + 0.35, end: end, text: step.tip[language], row: 1, step: i, symbol: "checkmark.circle.fill", help: String(localized: "Step \(i + 1)'s tip"))) }
                 for (j, shot) in step.tour.enumerated() where !shot.note[language].isEmpty {
                     let at = part.start + step.arrives(at: j)
@@ -3165,18 +3151,18 @@ struct StagePane: View {
         if case .step(let i) = timeline.at(reelPlayer.time)?.part, let plan = clip.reel, plan.steps.indices.contains(i) { reelStep = plan.steps[i].id }
     }
 
-    private static func reelColor(_ part: ReelTimeline.Part) -> Color {
-        switch part {
-        case .intro, .outro: Color(white: 0.32)
-        case .step(let i): i % 2 == 0 ? Theme.accent : Theme.accent.mix(with: .black, by: 0.3)
-        }
+    private static func reelColor(_ plan: ReelPlan, _ part: ReelTimeline.Part) -> Color {
+        guard case .step(let i) = part, plan.steps.indices.contains(i) else { return Color(white: 0.32) }
+        guard let n = plan.number(of: i) else { return Color(white: 0.32) }
+        return n % 2 == 1 ? Theme.accent : Theme.accent.mix(with: .black, by: 0.3)
     }
 
-    private static func reelLabel(_ part: ReelTimeline.Part) -> String {
-        switch part {
-        case .intro: "OPEN"
-        case .step(let i): "\(i + 1)"
-        case .outro: "END"
+    private static func reelLabel(_ plan: ReelPlan, _ part: ReelTimeline.Part) -> String {
+        guard case .step(let i) = part, plan.steps.indices.contains(i) else { return "" }
+        switch plan.steps[i].kind {
+        case .opening: return "OPEN"
+        case .ending: return "END"
+        case .key: return "\(plan.number(of: i) ?? i + 1)"
         }
     }
 
@@ -3191,7 +3177,7 @@ struct StagePane: View {
             let scale = width / 360
             let plan = clip.reel ?? ReelPlan()
             let moment = reelTimeline(clip).at(reelPlayer.time)
-            let part = moment?.part ?? .intro
+            let part = moment?.part ?? .step(0)
             let step: ReelStep? = { if case .step(let i) = part, plan.steps.indices.contains(i) { return plan.steps[i] }; return nil }()
             let local = moment?.local ?? 0
             VStack(spacing: 12) {

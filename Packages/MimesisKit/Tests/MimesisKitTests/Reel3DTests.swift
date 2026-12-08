@@ -9,9 +9,7 @@ import Testing
 struct Reel3DTests {
     private func plan(_ steps: [ReelStep], intro: Bool = true, outro: Bool = true) -> ReelPlan {
         var plan = ReelPlan()
-        plan.steps = steps
-        plan.intro.on = intro
-        plan.outro.on = outro
+        plan.steps = (intro ? [ReelStep.opening()] : []) + steps + (outro ? [ReelStep.ending()] : [])
         return plan
     }
 
@@ -21,17 +19,17 @@ struct Reel3DTests {
         let timeline = ReelTimeline(plan([step]), range: 0...6)
         // 6 s of opening, 1 s of step and its 0.5 s stop, 6 s of ending.
         #expect(abs(timeline.duration - 13.5) < 1e-9)
-        #expect(timeline.parts.map(\.part) == [.intro, .step(0), .outro])
+        #expect(timeline.parts.map(\.part) == [.step(0), .step(1), .step(2)])
 
         let opening = try #require(timeline.at(3))
-        #expect(opening.part == .intro && abs(opening.clip - 3) < 1e-9)
+        #expect(opening.part == .step(0) && abs(opening.clip - 3) < 1e-9)
         let playing = try #require(timeline.at(6.4))
-        #expect(playing.part == .step(0) && abs(playing.clip - 1.4) < 1e-9 && abs(playing.local - 0.4) < 1e-9)
+        #expect(playing.part == .step(1) && abs(playing.clip - 1.4) < 1e-9 && abs(playing.local - 0.4) < 1e-9)
         // Stopped at the step's end, while its time still runs (so its marks go on moving).
         let stopped = try #require(timeline.at(7.2))
-        #expect(stopped.part == .step(0) && abs(stopped.clip - 2) < 1e-9 && abs(stopped.local - 1.2) < 1e-9)
+        #expect(stopped.part == .step(1) && abs(stopped.clip - 2) < 1e-9 && abs(stopped.local - 1.2) < 1e-9)
         let ending = try #require(timeline.at(10.5))
-        #expect(ending.part == .outro && abs(ending.clip - 3) < 1e-9)
+        #expect(ending.part == .step(2) && abs(ending.clip - 3) < 1e-9)
     }
 
     @Test func aStepStopsAtItsKeyMomentAndPlaysSlowlyWhenAsked() throws {
@@ -48,28 +46,56 @@ struct Reel3DTests {
     }
 
     @Test func itPlaysOnAsOneVideoUnlessAPartFadesInFromDark() throws {
-        // The opening goes to dark into the steps, and the ending comes in from dark, unless turned off.
+        // The ending comes in from dark to start with; the rest follow straight on.
         let usual = ReelTimeline(plan([ReelStep(start: 1, end: 2), ReelStep(start: 2, end: 3)]), range: 0...6)
-        #expect(try #require(usual.at(5.98)).dip > 0.5)
+        #expect(try #require(usual.at(5.98)).dip == 0 && (try #require(usual.at(6.02))).dip == 0)
+        // (Each step: a second, then its usual stop of a second.)
         #expect(try #require(usual.at(7.98)).dip == 0 && (try #require(usual.at(8.02))).dip == 0)
-        #expect(try #require(usual.at(10.02)).dip > 0.5)
+        #expect(try #require(usual.at(9.98)).dip > 0.5 && (try #require(usual.at(10.02))).dip > 0.5)
 
-        var quiet = plan([ReelStep(start: 1, end: 2)])
-        quiet.intro.fade = false
-        quiet.outro.fade = false
-        let straight = ReelTimeline(quiet, range: 0...6)
-        #expect(try #require(straight.at(5.98)).dip == 0)
-        #expect(try #require(straight.at(6.02)).dip == 0)
-
+        // A step that comes in from dark: dark either side of where it starts, not at the very start.
+        var quiet = plan([ReelStep(start: 1, end: 2)], outro: false)
         var step = ReelStep(start: 1, end: 2)
         step.fade = true
-        quiet.steps = [step]
+        quiet.steps[1] = step
         let timeline = ReelTimeline(quiet, range: 0...6)
         #expect(try #require(timeline.at(0)).dip == 0)
         #expect(try #require(timeline.at(5.98)).dip > 0.5)
         #expect(try #require(timeline.at(6.02)).dip > 0.5)
         #expect(try #require(timeline.at(6.6)).dip == 0)
         #expect(try #require(timeline.at(timeline.duration)).dip == 0)
+
+        // The ending (fading in from dark as it's made).
+        let ended = ReelTimeline(plan([ReelStep(start: 1, end: 2)], intro: false), range: 0...6)
+        #expect(try #require(ended.at(2.02)).dip > 0.5)
+    }
+
+    @Test func aReelKeptWithAnOpeningAndAnEndingComesBackWithThemAsSteps() throws {
+        struct Old: Encodable {
+            var steps: [ReelStep]
+            var intro: ReelBookend
+            var outro: ReelBookend
+        }
+        var intro = ReelBookend(title: ReelText("MY TITLE", "我的标题"), subtitle: ReelText("Watch", "看"))
+        intro.speed = 0.5
+        var outro = ReelBookend(title: "", subtitle: ReelText("Again", "再看"))
+        outro.fade = false
+        let data = try JSONEncoder().encode(Old(steps: [ReelStep(start: 1, end: 2), ReelStep(start: 2, end: 3)], intro: intro, outro: outro))
+        var plan = try JSONDecoder().decode(ReelPlan.self, from: data)
+        #expect(plan.steps.map(\.kind) == [.opening, .key, .key, .ending])
+        #expect(plan.steps[0].title == ReelText("MY TITLE", "我的标题") && plan.steps[0].speed == 0.5)
+        // (Its fade to dark at its end: the first step comes in from it.)
+        #expect(plan.steps[1].fade)
+        #expect(plan.steps[3].subtitle == ReelText("Again", "再看") && !plan.steps[3].fade)
+        // The ending says the opening's title; the key steps are numbered without them.
+        #expect(plan.title(of: 3) == ReelText("MY TITLE", "我的标题"))
+        #expect(plan.number(of: 1) == 1 && plan.number(of: 2) == 2 && plan.number(of: 0) == nil)
+        // Over the whole clip once it's known.
+        plan.fit(to: 0...6)
+        #expect(plan.steps[0].start == 0 && plan.steps[0].end == 6 && plan.steps[3].end == 6)
+        // Saved again, as steps.
+        let again = try JSONDecoder().decode(ReelPlan.self, from: JSONEncoder().encode(plan))
+        #expect(again == plan)
     }
 
     @Test func wordsKeptBeforeThereWereTwoLanguagesOpenAsEnglish() throws {

@@ -84,10 +84,6 @@ struct ReelPlan: Codable, Hashable {
     /// one over the other (a share of the views' height): dragged by hand; nil, the layout's own.
     var splitAcross: Double?
     var splitDown: Double?
-    /// The whole movement first, clean, with only a title; and again at the end.
-    /// (Off to start with: the reel opens on its first step.)
-    var intro = ReelBookend(title: ReelText("MY FOREHAND SECRET", "我的正手秘诀"), subtitle: ReelText("Watch it first", "先看完整动作"), on: false)
-    var outro = ReelBookend(title: "", subtitle: ReelText("All together", "连起来看"))
     /// What's said at the very end (empty: nothing).
     var ending = ReelText("SAVE THIS FOR YOUR NEXT HIT", "收藏起来，下次练球用")
     /// The dots that show how far through the steps it is.
@@ -99,7 +95,8 @@ struct ReelPlan: Codable, Hashable {
     /// How its words look, and where they go.
     var look = ReelWords()
 
-    init() {}
+    /// (To start with: the steps, then the whole movement again at the end.)
+    init() { steps = [.ending()] }
 
     private enum Keys: String, CodingKey { case header, language, steps, skin, bodyColor, floor, courtTurn, angles, camera, second, more, inset, intro, outro, ending, showsProgress, music, effects, look, splitAcross, splitDown }
 
@@ -121,12 +118,29 @@ struct ReelPlan: Codable, Hashable {
         inset = try c.decodeIfPresent(ReelRect.self, forKey: .inset) ?? made.inset
         splitAcross = try c.decodeIfPresent(Double.self, forKey: .splitAcross)
         splitDown = try c.decodeIfPresent(Double.self, forKey: .splitDown)
-        intro = try c.decodeIfPresent(ReelBookend.self, forKey: .intro) ?? made.intro
-        outro = try c.decodeIfPresent(ReelBookend.self, forKey: .outro) ?? made.outro
-        // (Kept before they had a line under their titles: the usual ones.)
-        struct Lined: Decodable { var subtitle: ReelText? }
-        if try c.decodeIfPresent(Lined.self, forKey: .intro)?.subtitle == nil { intro.subtitle = made.intro.subtitle }
-        if try c.decodeIfPresent(Lined.self, forKey: .outro)?.subtitle == nil { outro.subtitle = made.outro.subtitle }
+        // (Kept before the opening and the ending were steps: made steps of, as they were.)
+        if !steps.contains(where: { $0.kind != .key }) {
+            struct Lined: Decodable { var subtitle: ReelText? }
+            if let intro = try c.decodeIfPresent(ReelBookend.self, forKey: .intro), intro.on {
+                var opening = ReelStep.opening(title: intro.title)
+                if try c.decodeIfPresent(Lined.self, forKey: .intro)?.subtitle != nil { opening.subtitle = intro.subtitle }
+                opening.speed = intro.speed
+                steps.insert(opening, at: 0)
+                // (Its fade to dark: the step after comes in from it.)
+                if intro.fade, steps.count > 1 { steps[1].fade = true }
+            }
+            let outro = try c.decodeIfPresent(ReelBookend.self, forKey: .outro)
+            if outro?.on ?? true {
+                var ending = ReelStep.ending()
+                if let outro {
+                    ending.title = outro.title
+                    if try c.decodeIfPresent(Lined.self, forKey: .outro)?.subtitle != nil { ending.subtitle = outro.subtitle }
+                    ending.speed = outro.speed
+                    ending.fade = outro.fade
+                }
+                steps.append(ending)
+            }
+        }
         ending = try c.decodeIfPresent(ReelText.self, forKey: .ending) ?? made.ending
         showsProgress = try c.decodeIfPresent(Bool.self, forKey: .showsProgress) ?? true
         music = try? c.decodeIfPresent(ReelMusic.self, forKey: .music)
@@ -150,8 +164,6 @@ struct ReelPlan: Codable, Hashable {
         try c.encode(inset, forKey: .inset)
         try c.encodeIfPresent(splitAcross, forKey: .splitAcross)
         try c.encodeIfPresent(splitDown, forKey: .splitDown)
-        try c.encode(intro, forKey: .intro)
-        try c.encode(outro, forKey: .outro)
         try c.encode(ending, forKey: .ending)
         try c.encode(showsProgress, forKey: .showsProgress)
         try c.encodeIfPresent(music, forKey: .music)
@@ -166,18 +178,58 @@ struct ReelPlan: Codable, Hashable {
         return step.tourLook(at: moment.local).apply(to: step.move.apply(to: camera.camera, at: moment.share))
     }
 
-    /// The ending's title: its own; empty, the opening's again (only when there is an opening).
-    var endingTitle: ReelText {
-        var title = outro.title
-        for language in ReelLanguage.allCases where title[language].isEmpty {
-            title[language] = intro.on ? intro.title[language] : ""
+    /// A step's title as shown: the ending's, empty, is the opening's again (when there is one).
+    func title(of index: Int) -> ReelText {
+        guard steps.indices.contains(index) else { return "" }
+        var title = steps[index].title
+        if steps[index].kind == .ending, let opening = steps.first(where: { $0.kind == .opening }) {
+            for language in ReelLanguage.allCases where title[language].isEmpty { title[language] = opening.title[language] }
         }
         return title
     }
 
+    /// The key steps (not the opening or the ending).
+    var keyCount: Int { steps.filter { $0.kind == .key }.count }
+
+    /// A key step's number (1 on), counting only key steps; nil for the opening and the ending.
+    func number(of index: Int) -> Int? {
+        guard steps.indices.contains(index), steps[index].kind == .key else { return nil }
+        return steps[..<index].filter { $0.kind == .key }.count + 1
+    }
+
+    /// What a step's called in the app ("Step 3", "Opening", "Ending").
+    func name(of index: Int) -> String {
+        guard steps.indices.contains(index) else { return "" }
+        switch steps[index].kind {
+        case .opening: return String(localized: "Opening")
+        case .ending: return String(localized: "Ending")
+        case .key: return String(localized: "Step \(number(of: index) ?? index + 1)")
+        }
+    }
+
+    /// Where the closing line comes: on the ending, or on the last step when there's none.
+    func closes(_ index: Int) -> Bool {
+        guard steps.indices.contains(index) else { return false }
+        return steps.contains { $0.kind == .ending } ? steps[index].kind == .ending : index == steps.count - 1
+    }
+
+    /// The opening's or the ending's place, if it's there.
+    func index(of kind: ReelStep.Kind) -> Int? { steps.firstIndex { $0.kind == kind } }
+
+    /// The opening and the ending put over the whole of the clip's stretch, where they reach past it
+    /// (made before the clip was known), and every step kept inside it.
+    mutating func fit(to range: ClosedRange<Double>) {
+        for i in steps.indices {
+            let whole = steps[i].kind != .key && steps[i].end >= ReelStep.toTheEnd / 2
+            steps[i].start = min(range.upperBound - 0.05, max(range.lowerBound, steps[i].start))
+            steps[i].end = whole ? range.upperBound : min(range.upperBound, max(steps[i].start + 0.05, steps[i].end))
+            if let at = steps[i].pauseAt { steps[i].pauseAt = min(steps[i].end, max(steps[i].start, at)) }
+        }
+    }
+
     /// Every piece of words in the reel.
     var texts: [ReelText] {
-        [header, intro.title, intro.subtitle, outro.title, outro.subtitle, ending] + steps.flatMap { [$0.title, $0.subtitle, $0.tip] + $0.marks.map(\.label) }
+        [header, ending] + steps.flatMap { [$0.title, $0.subtitle, $0.tip] + $0.marks.map(\.label) }
     }
 
     /// The plan without where its views look from: turning a view isn't an edit to undo.
@@ -217,8 +269,11 @@ struct ReelPlan: Codable, Hashable {
         }
     }
 
-    /// Steps in the order they come.
-    mutating func sort() { steps.sort { $0.start < $1.start } }
+    /// Steps in the order they come: the opening first, the ending last, the key steps by where they start.
+    mutating func sort() {
+        func place(_ step: ReelStep) -> Int { step.kind == .opening ? 0 : step.kind == .key ? 1 : 2 }
+        steps.sort { (place($0), $0.start) < (place($1), $1.start) }
+    }
 
     /// Five steps spread over a stretch of the clip (Unit turn, Load, Drop & lag, Contact, Finish), each
     /// with marks to start from, on the side of the hand that holds the racket.
@@ -247,6 +302,7 @@ struct ReelPlan: Codable, Hashable {
             (ReelText("FINISH", "随挥"), ReelText("Wrap it over your shoulder", "收拍绕过肩膀"), "",
              [mark(.swing, "Spine2"), mark(.tag, s + "Hand", label: ReelText("OVER THE SHOULDER", "绕过肩膀"), delay: 0.4)]),
         ]
+        let bookends = steps.filter { $0.kind != .key }
         steps = keys.enumerated().map { i, key in
             var step = ReelStep(start: range.lowerBound + Double(i) * length, end: range.lowerBound + Double(i + 1) * length - 0.001)
             step.title = key.0
@@ -263,6 +319,8 @@ struct ReelPlan: Codable, Hashable {
         steps[0].tour = toward([ReelShot(turn: 180, tilt: 10, zoom: 1.1, note: ReelText("BACK TO THE NET", "背对球网"))])
         steps[2].tour = toward([ReelShot(turn: 90, zoom: 1.4, note: ReelText("RACKET TIP DOWN", "拍头朝下"))])
         steps[3].tour = toward(ReelShot.round)
+        steps += bookends
+        sort()
         if header == ReelPlan().header { header = ReelText("MY FOREHAND · 5 KEYS", "我的正手 · 5个要点") }
     }
 }
@@ -335,13 +393,51 @@ struct ReelStep: Codable, Hashable, Identifiable {
     /// Where the camera goes while it's stopped: to each in turn (gliding round, nearer or further), held
     /// there with its words, then back to the step's view and on.
     var tour: [ReelShot] = []
+    /// A key step, or the whole movement played first (the opening) or again at the end (the ending).
+    var kind = Kind.key
+
+    enum Kind: String, Codable { case key, opening, ending }
 
     init(start: Double, end: Double) {
         self.start = start
         self.end = end
     }
 
-    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade, tour }
+    /// A speed as said: ¼×, ½×, 1×, 2×, 1.5×.
+    static func said(speed: Double) -> String {
+        switch speed {
+        case 0.25: "¼×"
+        case 0.5: "½×"
+        default: speed == speed.rounded() ? "\(Int(speed))×" : String(format: "%.2g×", speed)
+        }
+    }
+
+    /// An end past any clip's: the opening and the ending made before the clip's known reach to its end
+    /// (`ReelPlan.fit(to:)`).
+    static let toTheEnd = 1_000_000.0
+
+    /// The whole movement first, clean, with a big title.
+    static func opening(title: ReelText = ReelText("MY FOREHAND SECRET", "我的正手秘诀"), over range: ClosedRange<Double>? = nil) -> ReelStep {
+        var step = ReelStep(start: range?.lowerBound ?? 0, end: range?.upperBound ?? toTheEnd)
+        step.kind = .opening
+        step.title = title
+        step.subtitle = ReelText("Watch it first", "先看完整动作")
+        step.pause = 0
+        return step
+    }
+
+    /// The whole movement again after the steps; with no title of its own, the opening's.
+    static func ending(over range: ClosedRange<Double>? = nil) -> ReelStep {
+        var step = ReelStep(start: range?.lowerBound ?? 0, end: range?.upperBound ?? toTheEnd)
+        step.kind = .ending
+        step.title = ""
+        step.subtitle = ReelText("All together", "连起来看")
+        step.pause = 0
+        step.fade = true
+        return step
+    }
+
+    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade, tour, kind }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -358,6 +454,7 @@ struct ReelStep: Codable, Hashable, Identifiable {
         move = try c.decodeIfPresent(ReelMove.self, forKey: .move) ?? .none
         fade = try c.decodeIfPresent(Bool.self, forKey: .fade) ?? false
         tour = try c.decodeIfPresent([ReelShot].self, forKey: .tour) ?? []
+        kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .key
     }
 
     /// Where it stops, kept inside it.
@@ -594,7 +691,7 @@ struct ReelBookend: Codable, Hashable {
 /// of the clip shows.
 struct ReelTimeline {
     enum Part: Hashable {
-        case intro, step(Int), outro
+        case step(Int)
     }
 
     struct Piece {
@@ -646,7 +743,9 @@ struct ReelTimeline {
             body()
             if t > start { parts.append((part, start, t - start)) }
         }
-        if plan.intro.on { open(.intro) { add(.intro, range.lowerBound, range.upperBound, speed: plan.intro.speed) } }
+        // (Kept inside the clip's stretch: an opening made before the clip was known reaches past it.)
+        var plan = plan
+        plan.fit(to: range)
         for (i, step) in plan.steps.enumerated() {
             open(.step(i)) {
                 add(.step(i), step.start, step.stop, speed: step.speed)
@@ -654,11 +753,7 @@ struct ReelTimeline {
                 add(.step(i), step.stop, step.end, speed: step.speed)
             }
         }
-        if plan.outro.on { open(.outro) { add(.outro, range.lowerBound, range.upperBound, speed: plan.outro.speed) } }
         for (i, step) in plan.steps.enumerated() where step.fade { fadesIn.insert(.step(i)) }
-        // (The opening goes to dark at its end: what follows comes in from it.)
-        if plan.intro.on, plan.intro.fade, parts.count > 1, parts[0].part == .intro { fadesIn.insert(parts[1].part) }
-        if plan.outro.fade { fadesIn.insert(.outro) }
     }
 
     func start(of part: Part) -> Double? { parts.first { $0.part == part }?.start }
@@ -1441,13 +1536,9 @@ struct ReelTitles: View {
                 switch part {
                 case .step(let index) where plan.steps.indices.contains(index):
                     let step = plan.steps[index]
-                    // (With no ending played after the steps, the closing line comes on the last one.)
-                    words(badge: index + 1, title: step.title, subtitle: step.subtitle, tip: step.tip,
-                          ending: !plan.outro.on && index == plan.steps.count - 1)
-                case .intro:
-                    words(badge: nil, title: plan.intro.title, subtitle: plan.intro.subtitle, tip: "", ending: false)
-                case .outro:
-                    words(badge: nil, title: plan.endingTitle, subtitle: plan.outro.subtitle, tip: "", ending: true)
+                    // (The closing line comes on the ending, or on the last step when there's none.)
+                    words(badge: plan.number(of: index), title: plan.title(of: index), subtitle: step.subtitle, tip: step.tip,
+                          ending: plan.closes(index))
                 default:
                     EmptyView()
                 }
@@ -1505,7 +1596,7 @@ struct ReelTitles: View {
                 .foregroundStyle(tint(.header) ?? .white.opacity(0.85))
                 .lineLimit(1)
             Spacer(minLength: 8 * scale)
-            if plan.showsProgress, plan.steps.count > 1 { progress }
+            if plan.showsProgress, plan.keyCount > 1 { progress }
         }
     }
 
@@ -1568,15 +1659,17 @@ struct ReelTitles: View {
 
     /// A segment for each step: the one shown long and lit, the ones before lit; all lit at the end.
     private var progress: some View {
+        // (Only the key steps have dots: none lit in the opening, all in the ending.)
         let shown: Int = {
-            switch part {
-            case .intro: -1
-            case .step(let i): i
-            case .outro: plan.steps.count
+            guard case .step(let i) = part, plan.steps.indices.contains(i) else { return -1 }
+            switch plan.steps[i].kind {
+            case .opening: return -1
+            case .ending: return plan.keyCount
+            case .key: return (plan.number(of: i) ?? 1) - 1
             }
         }()
         return HStack(spacing: 4 * scale) {
-            ForEach(plan.steps.indices, id: \.self) { i in
+            ForEach(0..<plan.keyCount, id: \.self) { i in
                 Capsule()
                     .fill(i == shown ? color : Color.white.opacity(shown > i ? 0.75 : 0.3))
                     .frame(width: (i == shown ? 16 : 5) * scale, height: 5 * scale)
