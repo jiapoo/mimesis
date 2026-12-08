@@ -1303,11 +1303,11 @@ public struct ComparisonView: View {
         // action after the view changes, so one that held a clip kept driving it after Tab.
         Group {
             // (While drawing, [ and ] are the thickness: see `MarkupKeys`.)
-            if comparison.drawing == nil {
+            if comparison.drawing == nil && !(comparison.in3D && comparison.inReel) {
                 key("[") { if !comparison.linked { comparison.focused?.setTrimStart() } }
                 key("]") { if !comparison.linked { comparison.focused?.setTrimEnd() } }
             }
-            key("s") { if !comparison.linked { comparison.focused?.toggleSync() } }
+            key("s") { if !comparison.linked && !(comparison.in3D && comparison.inReel) { comparison.focused?.toggleSync() } }
             key("l") { if comparison.canLink { comparison.linked.toggle() } }
             key("\t") { switchFocus() }
             // Esc: put the snapshot's box away; stop drawing; else watch both clips (neither dimmed).
@@ -1368,7 +1368,10 @@ public struct ComparisonView: View {
                         : [comparison.clips[target == .clip(1) ? 1 : 0]],
                        pen: comparison.pen, enabled: !comparison.typing && snapBox == nil)
         }
-        if comparison.linked {
+        if comparison.in3D && comparison.inReel {
+            // (A reel's being made: the same keys drive the reel's own time instead: see `ReelKeys`.)
+            EmptyView()
+        } else if comparison.linked {
             Group {
                 key(.space) { comparison.togglePlay() }
                 key(",") { comparison.step(-1) }

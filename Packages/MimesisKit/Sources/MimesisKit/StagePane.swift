@@ -164,6 +164,7 @@ struct StagePane: View {
                                   reelPlayer.seek(start + plan.steps[step].arrives(at: stop) + 0.6)
                                   reelStep = plan.steps[step].id
                               },
+                              typing: { comparison.typing = $0 },
                               close: {
                                   reelPlayer.stop()
                                   exportTask?.cancel()
@@ -197,6 +198,8 @@ struct StagePane: View {
         #if DEBUG
         .task { await debugReel() }
         #endif
+        // The timeline's keys, on the reel while one's being made.
+        .background { if let index = reelClip, comparison.clips.indices.contains(index) { reelKeys(comparison.clips[index]) } }
         // (The comparison's own timeline and bar step aside while a reel is made.)
         .onChange(of: reelClip, initial: true) { _, now in comparison.inReel = now != nil }
         // The reel's song, heard as it plays.
@@ -2594,6 +2597,37 @@ struct StagePane: View {
     private func reelRange(_ clip: Clip) -> ClosedRange<Double> { clip.trimStart...max(clip.trimStart + 0.1, clip.end) }
     private func reelTimeline(_ clip: Clip) -> ReelTimeline { ReelTimeline(clip.reel ?? ReelPlan(), range: reelRange(clip)) }
 
+    /// The timeline's keys (as on a clip, Movist's), on the reel: Space plays and pauses; , and . a frame;
+    /// ← → 5 s (⌥ 30 s); Home and End its start and end; ⌘← ⌘→ the step before and after; - and = zoom
+    /// the timeline out and in.
+    private func reelKeys(_ clip: Clip) -> some View {
+        let frame = 1.0 / 30
+        func go(_ t: Double) {
+            reelPlayer.seek(min(reelTimeline(clip).duration, max(0, t)))
+        }
+        func key(_ k: KeyEquivalent, _ mods: EventModifiers = [], _ action: @escaping () -> Void) -> some View {
+            Button("", action: action).keyboardShortcut(k, modifiers: mods)
+        }
+        return Group {
+            key(.space) { reelPlayer.toggle(length: { reelTimeline(clip).duration }) }
+            key(",") { reelPlayer.pause(); go(reelPlayer.time - frame) }
+            key(".") { reelPlayer.pause(); go(reelPlayer.time + frame) }
+            key(.leftArrow) { go(reelPlayer.time - 5) }
+            key(.rightArrow) { go(reelPlayer.time + 5) }
+            key(.leftArrow, [.option]) { go(reelPlayer.time - 30) }
+            key(.rightArrow, [.option]) { go(reelPlayer.time + 30) }
+            key(.home) { go(0) }
+            key(.end) { reelPlayer.pause(); go(reelTimeline(clip).duration) }
+            key(.leftArrow, [.command]) { goStep(clip, by: -1) }
+            key(.rightArrow, [.command]) { goStep(clip, by: 1) }
+            key("-") { reelZoom = max(1, reelZoom / 1.6) }
+            key("=") { reelZoom = min(16, reelZoom * 1.6) }
+        }
+        .disabled(comparison.typing)
+        .hidden()
+        .accessibilityHidden(true)
+    }
+
     /// The reel's bar: play and pause, step to step, the time and an effect to add; under it the reel's
     /// tracks along its time (its steps, how the camera moves in each, its song and sound effects) with the
     /// playhead over them all. Drag along it to look through; drag an effect to move it, click it to change it.
@@ -2608,7 +2642,7 @@ struct StagePane: View {
             HStack(spacing: 10) {
                 Button { goStep(clip, by: -1) } label: { Image(systemName: "backward.end.fill") }
                     .buttonStyle(ReelBarButton())
-                    .help("Back to the step before (or the start of this one).")
+                    .help("Back to the step before (or the start of this one). ⌘←")
                 Button { reelPlayer.toggle(length: { reelTimeline(clip).duration }) } label: {
                     Image(systemName: reelPlayer.playing ? "pause.fill" : "play.fill")
                         .font(.system(size: 13, weight: .bold))
@@ -2618,10 +2652,10 @@ struct StagePane: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help(reelPlayer.playing ? "Pause the reel." : "Play the reel as it will be: the opening, each step with its stop, the ending, with its song and sound effects.")
+                .help(reelPlayer.playing ? "Pause the reel. (Space)" : "Play the reel as it will be: the opening, each step with its stop, the ending, with its song and sound effects. (Space; , and . a frame; ← → 5 s)")
                 Button { goStep(clip, by: 1) } label: { Image(systemName: "forward.end.fill") }
                     .buttonStyle(ReelBarButton())
-                    .help("On to the next step.")
+                    .help("On to the next step. ⌘→")
                 Text("\(Self.clock(reelPlayer.time)) / \(Self.clock(timeline.duration))")
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Theme.secondary)
@@ -2639,10 +2673,10 @@ struct StagePane: View {
                     Button { reelZoom = max(1, reelZoom / 1.6) } label: { Image(systemName: "minus.magnifyingglass") }
                         .buttonStyle(ReelBarButton())
                         .disabled(reelZoom <= 1)
-                        .help("Zoom the timeline out.")
+                        .help("Zoom the timeline out. (-)")
                     Button { reelZoom = min(16, reelZoom * 1.6) } label: { Image(systemName: "plus.magnifyingglass") }
                         .buttonStyle(ReelBarButton())
-                        .help("Zoom the timeline in, to see the steps' words, marks and camera stops laid out (scroll across it).")
+                        .help("Zoom the timeline in, to see the steps' words, marks and camera stops laid out (scroll across it). (=)")
                     Button {
                         if let part = timeline.parts.first(where: { $0.part == current }), part.length > 0.05 {
                             reelZoom = min(16, max(1, total / part.length * 0.85))

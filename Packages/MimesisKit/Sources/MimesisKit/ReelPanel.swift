@@ -14,6 +14,10 @@ struct ReelPanel: View {
     let goTo: (ReelTimeline.Part) -> Void
     /// Goes to where a step's camera is held at one of its stops (the step, the stop).
     var goToStop: (Int, Int) -> Void = { _, _ in }
+    /// Told when typing starts and stops in its fields (the timeline's plain keys wait meanwhile).
+    var typing: (Bool) -> Void = { _ in }
+    /// The field being typed in, if any.
+    @FocusState private var typingIn: String?
     let close: () -> Void
     /// Makes the reel a video, in these languages (nil: not on this device).
     let export: (([ReelLanguage]) -> Void)?
@@ -33,6 +37,12 @@ struct ReelPanel: View {
     private var range: ClosedRange<Double> { clip.trimStart...max(clip.trimStart + 0.1, clip.end) }
 
     var body: some View {
+        panel
+            .onChange(of: typingIn) { _, now in typing(now != nil) }
+            .onDisappear { typing(false) }
+    }
+
+    private var panel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -329,6 +339,7 @@ struct ReelPanel: View {
                                     })
                 Text(axis).font(.caption2.weight(.bold)).foregroundStyle(Theme.secondary)
                 TextField(axis, value: value, format: .number.precision(.fractionLength(0)))
+                    .focused($typingIn, equals: "\(title)-\(axis)")
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 44)
                     .help(help)
@@ -725,6 +736,7 @@ struct ReelPanel: View {
                         .frame(width: 22, height: 18)
                         .background(language == shown ? Theme.accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
                     TextField(language == .en ? title : "中文", text: text[language])
+                        .focused($typingIn, equals: "\(title)-\(language.rawValue)")
                         .textFieldStyle(.roundedBorder)
                         .opacity(language == shown ? 1 : 0.75)
                         .help(help + (language == .en ? " (In English.)" : " (In Chinese.)"))
