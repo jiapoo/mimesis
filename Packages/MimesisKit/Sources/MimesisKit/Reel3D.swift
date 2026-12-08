@@ -94,11 +94,13 @@ struct ReelPlan: Codable, Hashable {
     var effects: [ReelEffect] = []
     /// How its words look, and where they go.
     var look = ReelWords()
+    /// Camera angles kept by name, to choose wherever an angle's set.
+    var savedAngles: [ReelAngle] = []
 
     /// (To start with: the steps, then the whole movement again at the end.)
     init() { steps = [.ending()] }
 
-    private enum Keys: String, CodingKey { case header, language, steps, skin, bodyColor, floor, courtTurn, angles, camera, second, more, inset, intro, outro, ending, showsProgress, music, effects, look, splitAcross, splitDown }
+    private enum Keys: String, CodingKey { case header, language, steps, skin, bodyColor, floor, courtTurn, angles, camera, second, more, inset, intro, outro, ending, showsProgress, music, effects, look, splitAcross, splitDown, savedAngles }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -146,6 +148,7 @@ struct ReelPlan: Codable, Hashable {
         music = try? c.decodeIfPresent(ReelMusic.self, forKey: .music)
         effects = (try? c.decodeIfPresent([ReelEffect].self, forKey: .effects)) ?? []
         look = (try? c.decodeIfPresent(ReelWords.self, forKey: .look)) ?? ReelWords()
+        savedAngles = (try? c.decodeIfPresent([ReelAngle].self, forKey: .savedAngles)) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -169,6 +172,7 @@ struct ReelPlan: Codable, Hashable {
         try c.encodeIfPresent(music, forKey: .music)
         if !effects.isEmpty { try c.encode(effects, forKey: .effects) }
         try c.encode(look, forKey: .look)
+        if !savedAngles.isEmpty { try c.encode(savedAngles, forKey: .savedAngles) }
     }
 
     /// Where the main view looks from at a moment: as set, moved as its step moves it.
@@ -415,6 +419,18 @@ enum ReelAngles: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// A camera angle kept with the reel, by name.
+struct ReelAngle: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var name: String
+    var camera: ReelCamera
+
+    /// Whether `view` looks from here (to the nearest degree, and 5 cm).
+    func matches(_ view: StageCamera) -> Bool {
+        ReelCamera.same(camera.camera, view, distance: true)
+    }
+}
+
 /// A stage camera, kept in a file.
 struct ReelCamera: Codable, Hashable {
     var yaw: Double, pitch: Double, distance: Double, panX: Double, panY: Double
@@ -435,6 +451,14 @@ struct ReelCamera: Codable, Hashable {
     }
 
     /// A view as said: how far round, how high, how far away ("35° · up 12° · 4.6 m").
+    /// Whether two views look from the same way round and as high (to the nearest degree), and as far if asked.
+    static func same(_ a: StageCamera, _ b: StageCamera, distance: Bool) -> Bool {
+        var round = (a.yaw - b.yaw).truncatingRemainder(dividingBy: 2 * .pi)
+        if round > .pi { round -= 2 * .pi } else if round < -.pi { round += 2 * .pi }
+        let degree = Double.pi / 180
+        return abs(round) < degree && abs(a.pitch - b.pitch) < degree && (!distance || abs(a.distance - b.distance) < 0.05)
+    }
+
     static func said(_ c: StageCamera) -> String {
         var round = (c.yaw * 180 / .pi).truncatingRemainder(dividingBy: 360)
         if round > 180 { round -= 360 } else if round <= -180 { round += 360 }

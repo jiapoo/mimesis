@@ -172,6 +172,7 @@ struct StagePane: View {
                                   reelPlayer.seek(atEnd ? part.start + part.length - 0.02 : part.start + 0.02)
                                   reelStep = plan.steps[step].id
                               },
+                              viewNow: { reelCamera(clip, view: 0).wrappedValue },
                               typing: { comparison.typing = $0 },
                               close: {
                                   reelPlayer.stop()
@@ -2548,7 +2549,7 @@ struct StagePane: View {
     }
 
     /// Where a view looks from: the front, the side, behind, above.
-    private func angleBar(_ camera: Binding<StageCamera>) -> some View {
+    private func angleBar(_ camera: Binding<StageCamera>, saved: [ReelAngle] = []) -> some View {
         HStack(spacing: 2) {
             ForEach(ReelPanel.presets, id: \.name) { preset in
                 let on = abs(camera.wrappedValue.yaw - preset.camera.yaw) < 0.01 && abs(camera.wrappedValue.pitch - preset.camera.pitch) < 0.01
@@ -2567,6 +2568,23 @@ struct StagePane: View {
                 }
                 .buttonStyle(.plain)
                 .help("Look at the body from \(preset.said) in this view (or drag the view to turn it; pinch or scroll to come closer).")
+            }
+            if !saved.isEmpty {
+                Menu {
+                    ForEach(saved) { angle in
+                        Button(angle.name) { withAnimation(.easeOut(duration: 0.25)) { camera.wrappedValue = angle.camera.camera } }
+                    }
+                } label: {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(saved.contains { $0.matches(camera.wrappedValue) } ? Theme.accent : Color.white.opacity(0.8))
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Look from one of the reel's camera angles in this view (kept in the panel's Camera angles).")
             }
         }
         .padding(2)
@@ -3223,7 +3241,7 @@ struct StagePane: View {
                 HStack(spacing: 8) {
                     letter(index)
                     Text("Reel").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                    angleBar(reelCamera(clip, view: 0))
+                    angleBar(reelCamera(clip, view: 0), saved: plan.savedAngles)
                 }
                 ZStack {
                     reelViews(clip, index: index, plan: plan, step: step, local: local, scale: scale, size: CGSize(width: width, height: height))

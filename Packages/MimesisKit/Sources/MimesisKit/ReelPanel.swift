@@ -16,6 +16,8 @@ struct ReelPanel: View {
     var goToStop: (Int, Int) -> Void = { _, _ in }
     /// Goes to a step's start (false) or its end (true): to set where its view starts or ends by turning it.
     var goToMoment: (Int, Bool) -> Void = { _, _ in }
+    /// Where the reel's main view looks from now (to keep as a camera angle).
+    var viewNow: () -> StageCamera = { StageCamera() }
     /// Told when typing starts and stops in its fields (the timeline's plain keys wait meanwhile).
     var typing: (Bool) -> Void = { _ in }
     /// The field being typed in, if any.
@@ -32,6 +34,10 @@ struct ReelPanel: View {
     @State private var pickingSong = false
     @State private var songProblem: String?
     @State private var styledRole = ReelTextRole.title
+    /// The sections opened (all start folded).
+    @State private var opened: Set<String> = []
+    /// The angles whose exact sliders are showing (all start folded).
+    @State private var exact: Set<String> = []
 
     private var plan: Binding<ReelPlan> {
         Binding(get: { clip.reel ?? ReelPlan() }, set: { clip.reel = $0 })
@@ -41,6 +47,10 @@ struct ReelPanel: View {
     var body: some View {
         panel
             .onChange(of: typingIn) { _, now in typing(now != nil) }
+            // A step chosen (here or on the timeline): its section opens, to change it.
+            .onChange(of: chosenStep) { _, step in
+                if step != nil { withAnimation(.snappy) { opened.formUnion(["Steps", "Step"]) } }
+            }
             .onDisappear { typing(false) }
     }
 
@@ -80,15 +90,16 @@ struct ReelPanel: View {
                         .help("Leave the reel and go back to the 3D as it was. The reel is kept with the clip.")
                 }
                 languageSwitch
-                lookCard
                 words
-                textStyle
                 bookends
-                music
                 steps
                 if let index = plan.wrappedValue.steps.firstIndex(where: { $0.id == chosenStep }) {
                     stepEditor(index)
                 }
+                savedAngles
+                music
+                textStyle
+                lookCard
             }
             .padding(14)
         }
@@ -101,7 +112,7 @@ struct ReelPanel: View {
 
     private var languageSwitch: some View {
         let missing = plan.wrappedValue.texts.filter(\.untranslated).count
-        return card("Language") {
+        return card("Language", summary: plan.wrappedValue.language.title) {
             Picker("Language", selection: plan.language) {
                 ForEach(ReelLanguage.allCases) { Text($0.title).tag($0) }
             }
@@ -147,6 +158,17 @@ struct ReelPanel: View {
                         .buttonStyle(ChipStyle(active: false))
                         .controlSize(.small)
                         .help("Look at the body from \(preset.said) in the \(Self.viewName(view).lowercased()) (or drag that view to turn it).")
+                    }
+                    if !plan.wrappedValue.savedAngles.isEmpty {
+                        Menu {
+                            ForEach(plan.wrappedValue.savedAngles) { saved in
+                                Button(saved.name) { withAnimation(.easeOut(duration: 0.25)) { plan.wrappedValue.setCamera(view, saved.camera) } }
+                            }
+                        } label: { Image(systemName: "camera.viewfinder") }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("Look from one of the reel's camera angles in the \(Self.viewName(view).lowercased()).")
                     }
                 }
             }
@@ -413,7 +435,7 @@ struct ReelPanel: View {
     // MARK: Music
 
     private var music: some View {
-        card("Music") {
+        card("Music", summary: plan.wrappedValue.music?.name ?? "None") {
             if let song = plan.wrappedValue.music {
                 let music = Binding(get: { plan.wrappedValue.music ?? song }, set: { plan.wrappedValue.music = $0 })
                 HStack(spacing: 8) {
@@ -481,11 +503,12 @@ struct ReelPanel: View {
         let presets: [Double] = [0.25, 0.5, 1, 2, 4, 8]
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                Text("Speed").font(.caption).foregroundStyle(Theme.secondary)
-                Spacer()
+                Text("Speed").font(.caption).foregroundStyle(Theme.secondary).fixedSize()
+                Spacer(minLength: 0)
                 ForEach(presets, id: \.self) { v in
                     Button(ReelStep.said(speed: v)) { value.wrappedValue = v }
                         .buttonStyle(ChipStyle(active: abs(value.wrappedValue - v) < 0.001))
+                        .fixedSize()
                         .help(v < 1 ? "Slow motion: \(ReelStep.said(speed: v)) as fast as the clip." : v == 1 ? "As the clip plays." : "\(ReelStep.said(speed: v)) as fast as the clip: for a clip filmed in slow motion, back towards real speed.")
                 }
             }
@@ -503,7 +526,7 @@ struct ReelPanel: View {
     // MARK: Steps
 
     private var steps: some View {
-        card("Steps") {
+        card("Steps", summary: "\(plan.wrappedValue.steps.count) step\(plan.wrappedValue.steps.count == 1 ? "" : "s")") {
             if plan.wrappedValue.keyCount == 0 {
                 Text("Each step is a stretch of the movement with its own title and marks. Start with five, or add one where the clip is.")
                     .font(.caption).foregroundStyle(Theme.secondary)
@@ -568,7 +591,7 @@ struct ReelPanel: View {
     @ViewBuilder private func stepEditor(_ index: Int) -> some View {
         let step = Binding(get: { plan.wrappedValue.steps[min(index, plan.wrappedValue.steps.count - 1)] },
                            set: { if plan.wrappedValue.steps.indices.contains(index) { plan.wrappedValue.steps[index] = $0 } })
-        card(plan.wrappedValue.name(of: index)) {
+        card(plan.wrappedValue.name(of: index), key: "Step", summary: plan.wrappedValue.title(of: index)[plan.wrappedValue.language]) {
             field("Title", text: step.title, help: step.wrappedValue.kind == .ending
                   ? "The ending's title, big, lettered in 3D. Empty: the opening's title again (or none)."
                   : "The step's name, big, lettered in 3D (\"UNIT TURN\").")
@@ -624,12 +647,6 @@ struct ReelPanel: View {
                     .fixedSize()
                     .help("Put a mark on the body for this step: a ring, a halo, an arrow, a line, an impact, a trail, an angle or a tag. It follows the joint it's on.")
                 Spacer()
-                Button(role: .destructive) {
-                    plan.wrappedValue.steps.remove(at: index)
-                    chosenStep = nil
-                } label: { Image(systemName: "trash") }
-                    .buttonStyle(ChipStyle(active: false))
-                    .help(step.wrappedValue.kind == .key ? "Delete this step and its marks." : "Take this away (the tick in Opening and ending puts it back).")
             }
             ForEach(step.wrappedValue.marks) { mark in
                 if let at = step.wrappedValue.marks.firstIndex(where: { $0.id == mark.id }) {
@@ -638,6 +655,19 @@ struct ReelPanel: View {
                             length: step.wrappedValue.end - step.wrappedValue.start,
                             delete: { step.wrappedValue.marks.removeAll { $0.id == mark.id } })
                 }
+            }
+            Divider().padding(.top, 4)
+            HStack {
+                Spacer()
+                Button(role: .destructive) {
+                    plan.wrappedValue.steps.remove(at: index)
+                    chosenStep = nil
+                } label: {
+                    Label(step.wrappedValue.kind == .key ? "Delete this step" : "Take this away", systemImage: "trash")
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(ChipStyle(active: false))
+                .help(step.wrappedValue.kind == .key ? "Delete this step and its marks." : "Take this away (the tick in Opening and ending puts it back).")
             }
         }
     }
@@ -714,10 +744,30 @@ struct ReelPanel: View {
 
     // MARK: Pieces
 
-    private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title.uppercased()).font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Theme.secondary)
-            content()
+    /// A section, folded to its title (and a word on what's in it) until opened.
+    private func card<Content: View>(_ title: String, key: String? = nil, summary: String = "", @ViewBuilder content: () -> Content) -> some View {
+        let key = key ?? title
+        let open = opened.contains(key)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy) { if open { opened.remove(key) } else { opened.insert(key) } }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .heavy))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text(title.uppercased()).font(.system(size: 10, weight: .heavy)).tracking(1.2)
+                    Spacer()
+                    if !open && !summary.isEmpty {
+                        Text(summary).font(.caption2).lineLimit(1)
+                    }
+                }
+                .foregroundStyle(Theme.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(open ? "Fold this section away." : "Open this section.")
+            if open { content() }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -797,7 +847,7 @@ struct ReelPanel: View {
             }
             angle(Binding(get: { plan.wrappedValue.startCamera(of: index) },
                           set: { view in plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].camera = ReelCamera(view) }),
-                  what: "it starts")
+                  what: "it starts", key: "\(index)-start")
             HStack(spacing: 6) {
                 Text("Moves").font(.caption.weight(.semibold))
                 Spacer()
@@ -843,7 +893,7 @@ struct ReelPanel: View {
                 }
                 angle(Binding(get: { plan.wrappedValue.endCamera(of: index) ?? plan.wrappedValue.startCamera(of: index) },
                               set: { view in plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].endCamera = ReelCamera(view) }),
-                      what: "it ends")
+                      what: "it ends", key: "\(index)-end")
             }
         }
     }
@@ -860,8 +910,110 @@ struct ReelPanel: View {
         ("Lower", { var c = $0; c.pitch = max(-0.15, c.pitch - 0.3); return c }),
     ]
 
+    /// An angle: chosen from the reel's camera angles (or the four sides), its exact round, up and
+    /// distance folded away under it.
+    private func angle(_ view: Binding<StageCamera>, what: String, key: String) -> some View {
+        let p = plan.wrappedValue
+        let shown = view.wrappedValue
+        let name = p.savedAngles.first { $0.matches(shown) }?.name
+            ?? Self.presets.first { ReelCamera.same($0.camera, shown, distance: false) }?.name
+        let open = exact.contains(key)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Menu {
+                    if !p.savedAngles.isEmpty {
+                        Section("Camera angles") {
+                            ForEach(p.savedAngles) { saved in
+                                Button(saved.name) { view.wrappedValue = saved.camera.camera }
+                            }
+                        }
+                    }
+                    Section("Sides (as far as it is)") {
+                        ForEach(Self.presets, id: \.name) { preset in
+                            Button(preset.name) {
+                                view.wrappedValue = StageCamera(yaw: preset.camera.yaw, pitch: preset.camera.pitch, distance: shown.distance)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Keep as a camera angle") { saveAngle(shown) }
+                } label: {
+                    Text(name ?? "Own angle").font(.caption)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Choose where the camera is where \(what): one of the reel's camera angles, or a side. Or keep this one as a camera angle, to use again.")
+                Text(ReelCamera.said(shown)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
+                Spacer()
+                Button {
+                    withAnimation(.snappy) { if open { exact.remove(key) } else { exact.insert(key) } }
+                } label: { Image(systemName: open ? "chevron.up" : "slider.horizontal.3") }
+                    .buttonStyle(.plain)
+                    .help(open ? "Fold the exact angle away." : "Set the angle exactly: how far round, how high, how far away.")
+            }
+            if open { sliders(view, what: what) }
+        }
+    }
+
+    /// The view kept as a camera angle, named in turn (rename it in Camera angles).
+    private func saveAngle(_ view: StageCamera) {
+        let n = plan.wrappedValue.savedAngles.count + 1
+        plan.wrappedValue.savedAngles.append(ReelAngle(name: String(localized: "Angle \(n)"), camera: ReelCamera(view)))
+        opened.insert("Camera angles")
+    }
+
+    // MARK: Camera angles
+
+    /// The reel's camera angles: kept by name, to choose wherever an angle's set.
+    private var savedAngles: some View {
+        let kept = plan.wrappedValue.savedAngles
+        return card("Camera angles", summary: kept.isEmpty ? "None" : "\(kept.count) kept") {
+            Text("Keep the angles you like by name, then choose them for any step's start or end, or for the other views.")
+                .font(.caption).foregroundStyle(Theme.secondary)
+            Button { saveAngle(viewNow()) } label: { Label("Keep the view shown", systemImage: "plus") }
+                .buttonStyle(ChipStyle(active: true))
+                .help("Keep where the reel's view looks from now as a camera angle: turn the view first, then name it.")
+            ForEach(kept) { saved in
+                let angle = Binding(get: { plan.wrappedValue.savedAngles.first { $0.id == saved.id } ?? saved },
+                                    set: { new in
+                                        if let at = plan.wrappedValue.savedAngles.firstIndex(where: { $0.id == saved.id }) {
+                                            plan.wrappedValue.savedAngles[at] = new
+                                        }
+                                    })
+                let key = "saved-" + saved.id.uuidString
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        TextField("Name", text: angle.name)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout)
+                            .focused($typingIn, equals: key)
+                            .help("The angle's name, as it's listed wherever an angle's chosen.")
+                        Button { angle.wrappedValue.camera = ReelCamera(viewNow()) } label: { Image(systemName: "camera.viewfinder") }
+                            .buttonStyle(.plain)
+                            .help("Make this angle where the reel's view looks from now.")
+                        Button {
+                            withAnimation(.snappy) { if exact.contains(key) { exact.remove(key) } else { exact.insert(key) } }
+                        } label: { Image(systemName: exact.contains(key) ? "chevron.up" : "slider.horizontal.3") }
+                            .buttonStyle(.plain)
+                            .help(exact.contains(key) ? "Fold the exact angle away." : "Set the angle exactly: how far round, how high, how far away.")
+                        Button(role: .destructive) { plan.wrappedValue.savedAngles.removeAll { $0.id == saved.id } } label: { Image(systemName: "trash") }
+                            .buttonStyle(.plain)
+                            .help("Forget this angle (steps that use it keep where they look from).")
+                    }
+                    Text(ReelCamera.said(saved.camera.camera)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    if exact.contains(key) {
+                        sliders(Binding(get: { angle.wrappedValue.camera.camera }, set: { angle.wrappedValue.camera = ReelCamera($0) }),
+                                what: "this angle is")
+                    }
+                }
+                .padding(8)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
     /// A view set exactly: how far round the body, how high, how far away.
-    private func angle(_ view: Binding<StageCamera>, what: String) -> some View {
+    private func sliders(_ view: Binding<StageCamera>, what: String) -> some View {
         let round = Binding(get: {
             var d = (view.wrappedValue.yaw * 180 / .pi).truncatingRemainder(dividingBy: 360)
             if d > 180 { d -= 360 } else if d <= -180 { d += 360 }

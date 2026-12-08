@@ -255,4 +255,16 @@ struct Reel3DTests {
         #expect(again.steps[1].camera == p.steps[1].camera && again.steps[1].endCamera == p.steps[1].endCamera)
         #expect(again.steps[1].moveLength == 2)
     }
+
+    @Test func cameraAnglesAreKeptByNameAndKnownWhereverTheyreUsed() throws {
+        var p = ReelPlan()
+        p.savedAngles = [ReelAngle(name: "Low behind", camera: ReelCamera(StageCamera(yaw: .pi, pitch: 0.05, distance: 3)))]
+        let again = try JSONDecoder().decode(ReelPlan.self, from: JSONEncoder().encode(p))
+        #expect(again.savedAngles == p.savedAngles)
+        // Known the other way round too (-180° is 180°), but not from further away.
+        #expect(p.savedAngles[0].matches(StageCamera(yaw: -.pi, pitch: 0.05, distance: 3)))
+        #expect(!p.savedAngles[0].matches(StageCamera(yaw: .pi, pitch: 0.05, distance: 5)))
+        // Kept before there were any: none.
+        #expect(try JSONDecoder().decode(ReelPlan.self, from: Data(#"{"steps":[]}"#.utf8)).savedAngles.isEmpty)
+    }
 }
