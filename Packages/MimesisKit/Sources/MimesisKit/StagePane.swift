@@ -2549,7 +2549,7 @@ struct StagePane: View {
     }
 
     /// Where a view looks from: the front, the side, behind, above.
-    private func angleBar(_ camera: Binding<StageCamera>, saved: [ReelAngle] = []) -> some View {
+    private func angleBar(_ camera: Binding<StageCamera>, saved: [ReelAngle] = [], pick: ((ReelAngle) -> Void)? = nil) -> some View {
         HStack(spacing: 2) {
             ForEach(ReelPanel.presets, id: \.name) { preset in
                 let on = abs(camera.wrappedValue.yaw - preset.camera.yaw) < 0.01 && abs(camera.wrappedValue.pitch - preset.camera.pitch) < 0.01
@@ -2572,7 +2572,9 @@ struct StagePane: View {
             if !saved.isEmpty {
                 Menu {
                     ForEach(saved) { angle in
-                        Button(angle.name) { withAnimation(.easeOut(duration: 0.25)) { camera.wrappedValue = angle.camera.camera } }
+                        Button(angle.name) {
+                            if let pick { pick(angle) } else { withAnimation(.easeOut(duration: 0.25)) { camera.wrappedValue = angle.camera.camera } }
+                        }
                     }
                 } label: {
                     Image(systemName: "camera.viewfinder")
@@ -2584,7 +2586,7 @@ struct StagePane: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Look from one of the reel's camera angles in this view (kept in the panel's Camera angles).")
+                .help("Look from one of the reel's camera angles here, linked: change the angle in the panel's Camera angles and this follows.")
             }
         }
         .padding(2)
@@ -2790,7 +2792,7 @@ struct StagePane: View {
                                     // The step's start angle along it; its move, a bar of its own over when the camera moves.
                                     HStack(spacing: 3) {
                                         Image(systemName: plan.steps[i].camera == nil ? "camera" : "camera.fill").font(.system(size: 8, weight: .bold))
-                                        if partWidth > 70 { Text(ReelCamera.said(start)).font(.system(size: 8, weight: .semibold).monospacedDigit()).lineLimit(1) }
+                                        if partWidth > 70 { Text(plan.saved(plan.steps[i].startAngle)?.name ?? ReelCamera.said(start)).font(.system(size: 8, weight: .semibold).monospacedDigit()).lineLimit(1) }
                                     }
                                     .padding(.leading, 3)
                                     .foregroundStyle(.white.opacity(0.75))
@@ -2809,7 +2811,7 @@ struct StagePane: View {
                                         let from = part.start + part.length - length
                                         HStack(spacing: 3) {
                                             Image(systemName: "arrow.right").font(.system(size: 8, weight: .black))
-                                            if w * length / total > 70 { Text(ReelCamera.said(end)).font(.system(size: 8, weight: .semibold).monospacedDigit()).lineLimit(1) }
+                                            if w * length / total > 70 { Text(plan.saved(plan.steps[i].endAngle)?.name ?? ReelCamera.said(end)).font(.system(size: 8, weight: .semibold).monospacedDigit()).lineLimit(1) }
                                         }
                                         .padding(.leading, 3)
                                         .foregroundStyle(.white)
@@ -3241,7 +3243,15 @@ struct StagePane: View {
                 HStack(spacing: 8) {
                     letter(index)
                     Text("Reel").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                    angleBar(reelCamera(clip, view: 0), saved: plan.savedAngles)
+                    angleBar(reelCamera(clip, view: 0), saved: plan.savedAngles, pick: { angle in
+                        var plan = clip.reel ?? ReelPlan()
+                        if let moment = reelTimeline(clip).at(reelPlayer.time), case .step(let i) = moment.part, plan.steps.indices.contains(i) {
+                            plan.link(i, to: angle.id, at: moment)
+                        } else {
+                            plan.camera = angle.camera
+                        }
+                        withAnimation(.easeOut(duration: 0.25)) { clip.reel = plan }
+                    })
                 }
                 ZStack {
                     reelViews(clip, index: index, plan: plan, step: step, local: local, scale: scale, size: CGSize(width: width, height: height))

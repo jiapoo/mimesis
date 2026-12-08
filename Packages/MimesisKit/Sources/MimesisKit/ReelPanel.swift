@@ -840,14 +840,19 @@ struct ReelPanel: View {
                     .buttonStyle(.plain)
                     .help("Go to the step's start: turning the view there sets where it starts.")
                 if step.wrappedValue.camera != nil {
-                    Button { step.wrappedValue.camera = nil } label: { Image(systemName: "arrow.counterclockwise") }
+                    Button { step.wrappedValue.camera = nil; step.wrappedValue.startAngle = nil } label: { Image(systemName: "arrow.counterclockwise") }
                         .buttonStyle(.plain)
                         .help("Start from the reel's own view again (as steps with no angle of their own do).")
                 }
             }
             angle(Binding(get: { plan.wrappedValue.startCamera(of: index) },
-                          set: { view in plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].camera = ReelCamera(view) }),
-                  what: "it starts", key: "\(index)-start")
+                          set: { view in
+                              plan.wrappedValue.ownCamera(index)
+                              plan.wrappedValue.steps[index].camera = ReelCamera(view)
+                              plan.wrappedValue.steps[index].startAngle = nil
+                          }),
+                  what: "it starts", key: "\(index)-start",
+                  linked: step.wrappedValue.startAngle, link: { plan.wrappedValue.link(index, end: false, to: $0) })
             HStack(spacing: 6) {
                 Text("Moves").font(.caption.weight(.semibold))
                 Spacer()
@@ -855,12 +860,14 @@ struct ReelPanel: View {
                     Button("Still") {
                         plan.wrappedValue.ownCamera(index)
                         plan.wrappedValue.steps[index].endCamera = nil
+                        plan.wrappedValue.steps[index].endAngle = nil
                     }
                     Divider()
                     ForEach(Self.cameraMoves, id: \.name) { move in
                         Button(move.name) {
                             plan.wrappedValue.ownCamera(index)
                             plan.wrappedValue.steps[index].endCamera = ReelCamera(move.end(plan.wrappedValue.startCamera(of: index)))
+                            plan.wrappedValue.steps[index].endAngle = nil
                         }
                     }
                 } label: { Text(moves ? "To its end angle" : "Still").font(.caption) }
@@ -892,8 +899,13 @@ struct ReelPanel: View {
                         .help("Go to the step's end: turning the view there sets where it ends.")
                 }
                 angle(Binding(get: { plan.wrappedValue.endCamera(of: index) ?? plan.wrappedValue.startCamera(of: index) },
-                              set: { view in plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].endCamera = ReelCamera(view) }),
-                      what: "it ends", key: "\(index)-end")
+                              set: { view in
+                                  plan.wrappedValue.ownCamera(index)
+                                  plan.wrappedValue.steps[index].endCamera = ReelCamera(view)
+                                  plan.wrappedValue.steps[index].endAngle = nil
+                              }),
+                      what: "it ends", key: "\(index)-end",
+                      linked: step.wrappedValue.endAngle, link: { plan.wrappedValue.link(index, end: true, to: $0) })
             }
         }
     }
@@ -912,10 +924,13 @@ struct ReelPanel: View {
 
     /// An angle: chosen from the reel's camera angles (or the four sides), its exact round, up and
     /// distance folded away under it.
-    private func angle(_ view: Binding<StageCamera>, what: String, key: String) -> some View {
+    /// (`linked`: the camera angle it is, and follows; `link`: makes it one, nil where it can't be.)
+    private func angle(_ view: Binding<StageCamera>, what: String, key: String,
+                       linked: UUID? = nil, link: ((UUID) -> Void)? = nil) -> some View {
         let p = plan.wrappedValue
         let shown = view.wrappedValue
-        let name = p.savedAngles.first { $0.matches(shown) }?.name
+        let follows = p.saved(linked)
+        let name = follows?.name
             ?? Self.presets.first { ReelCamera.same($0.camera, shown, distance: false) }?.name
         let open = exact.contains(key)
         return VStack(alignment: .leading, spacing: 2) {
@@ -924,7 +939,9 @@ struct ReelPanel: View {
                     if !p.savedAngles.isEmpty {
                         Section("Camera angles") {
                             ForEach(p.savedAngles) { saved in
-                                Button(saved.name) { view.wrappedValue = saved.camera.camera }
+                                Button(saved.name) {
+                                    if let link { link(saved.id) } else { view.wrappedValue = saved.camera.camera }
+                                }
                             }
                         }
                     }
@@ -936,13 +953,22 @@ struct ReelPanel: View {
                         }
                     }
                     Divider()
-                    Button("Keep as a camera angle") { saveAngle(shown) }
+                    Button("Keep as a camera angle") {
+                        let id = saveAngle(shown)
+                        link?(id)
+                    }
                 } label: {
-                    Text(name ?? "Own angle").font(.caption)
+                    HStack(spacing: 3) {
+                        if follows != nil { Image(systemName: "link") }
+                        Text(name ?? "Own angle")
+                    }
+                    .font(.caption)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Choose where the camera is where \(what): one of the reel's camera angles, or a side. Or keep this one as a camera angle, to use again.")
+                .help(follows != nil
+                      ? "Where \(what): the camera angle \"\(follows!.name)\", linked, so changing that angle changes this too. Set it by hand (or turn the view) to make it its own again."
+                      : "Choose where the camera is where \(what): one of the reel's camera angles (linked: change the angle, and this follows), or a side. Or keep this one as a camera angle, to use again.")
                 Text(ReelCamera.said(shown)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
                 Spacer()
                 Button {
@@ -956,10 +982,12 @@ struct ReelPanel: View {
     }
 
     /// The view kept as a camera angle, named in turn (rename it in Camera angles).
-    private func saveAngle(_ view: StageCamera) {
+    @discardableResult private func saveAngle(_ view: StageCamera) -> UUID {
         let n = plan.wrappedValue.savedAngles.count + 1
-        plan.wrappedValue.savedAngles.append(ReelAngle(name: String(localized: "Angle \(n)"), camera: ReelCamera(view)))
+        let angle = ReelAngle(name: String(localized: "Angle \(n)"), camera: ReelCamera(view))
+        plan.wrappedValue.savedAngles.append(angle)
         opened.insert("Camera angles")
+        return angle.id
     }
 
     // MARK: Camera angles
@@ -996,11 +1024,13 @@ struct ReelPanel: View {
                         } label: { Image(systemName: exact.contains(key) ? "chevron.up" : "slider.horizontal.3") }
                             .buttonStyle(.plain)
                             .help(exact.contains(key) ? "Fold the exact angle away." : "Set the angle exactly: how far round, how high, how far away.")
-                        Button(role: .destructive) { plan.wrappedValue.savedAngles.removeAll { $0.id == saved.id } } label: { Image(systemName: "trash") }
+                        Button(role: .destructive) { plan.wrappedValue.forgetAngle(saved.id) } label: { Image(systemName: "trash") }
                             .buttonStyle(.plain)
-                            .help("Forget this angle (steps that use it keep where they look from).")
+                            .help("Forget this angle (steps that use it keep where it looks from, as angles of their own).")
                     }
-                    Text(ReelCamera.said(saved.camera.camera)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    let used = plan.wrappedValue.steps.filter { $0.startAngle == saved.id || ($0.endCamera != nil && $0.endAngle == saved.id) }.count
+                    Text(ReelCamera.said(saved.camera.camera) + (used == 0 ? "" : " · " + String(localized: "\(used) step\(used == 1 ? "" : "s") follow it")))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
                     if exact.contains(key) {
                         sliders(Binding(get: { angle.wrappedValue.camera.camera }, set: { angle.wrappedValue.camera = ReelCamera($0) }),
                                 what: "this angle is")

@@ -183,13 +183,50 @@ struct ReelPlan: Codable, Hashable {
 
     /// Where step `i`'s view looks from as it starts.
     func startCamera(of i: Int) -> StageCamera {
-        steps.indices.contains(i) ? steps[i].camera?.camera ?? camera.camera : camera.camera
+        guard steps.indices.contains(i) else { return camera.camera }
+        return saved(steps[i].startAngle)?.camera.camera ?? steps[i].camera?.camera ?? camera.camera
+    }
+
+    /// One of the reel's camera angles, if it's still kept.
+    func saved(_ id: UUID?) -> ReelAngle? {
+        id.flatMap { id in savedAngles.first { $0.id == id } }
+    }
+
+    /// Step `i`'s start (or end) linked to camera angle `id`: it follows it, changed.
+    mutating func link(_ i: Int, end: Bool, to id: UUID) {
+        guard steps.indices.contains(i), let angle = saved(id) else { return }
+        ownCamera(i)
+        if end {
+            steps[i].endCamera = angle.camera
+            steps[i].endAngle = id
+        } else {
+            steps[i].camera = angle.camera
+            steps[i].startAngle = id
+        }
+    }
+
+    /// Step `i`'s view at `moment` made camera angle `id` (chosen there): its start, or its end once it's
+    /// more than half way there, as turning it by hand would set.
+    mutating func link(_ i: Int, to id: UUID, at moment: ReelTimeline.Moment) {
+        guard steps.indices.contains(i) else { return }
+        ownCamera(i)
+        link(i, end: steps[i].endCamera != nil && moveShare(i, at: moment) >= 0.5, to: id)
+    }
+
+    /// Camera angle `id` forgotten: steps that were it keep where it looked from, as angles of their own.
+    mutating func forgetAngle(_ id: UUID) {
+        guard let angle = saved(id) else { return }
+        for i in steps.indices {
+            if steps[i].startAngle == id { steps[i].camera = angle.camera; steps[i].startAngle = nil }
+            if steps[i].endAngle == id { steps[i].endCamera = angle.camera; steps[i].endAngle = nil }
+        }
+        savedAngles.removeAll { $0.id == id }
     }
 
     /// Where it ends up, if it moves (a step made before with a `move` goes where that takes it).
     func endCamera(of i: Int) -> StageCamera? {
         guard steps.indices.contains(i) else { return nil }
-        if let end = steps[i].endCamera { return end.camera }
+        if let end = steps[i].endCamera { return saved(steps[i].endAngle)?.camera.camera ?? end.camera }
         return steps[i].move == .none ? nil : steps[i].move.apply(to: startCamera(of: i), at: 1)
     }
 
@@ -215,10 +252,13 @@ struct ReelPlan: Codable, Hashable {
     mutating func setView(_ i: Int, _ view: StageCamera, at moment: ReelTimeline.Moment) {
         guard steps.indices.contains(i) else { return }
         ownCamera(i)
+        // (Turned by hand: an angle of its own now, no longer one of the reel's.)
         if steps[i].endCamera != nil, moveShare(i, at: moment) >= 0.5 {
             steps[i].endCamera = ReelCamera(view)
+            steps[i].endAngle = nil
         } else {
             steps[i].camera = ReelCamera(view)
+            steps[i].startAngle = nil
         }
     }
 
@@ -243,6 +283,8 @@ struct ReelPlan: Codable, Hashable {
             steps[t].endCamera = end
             steps[t].moveOver = from.endCamera == nil && from.move != .none ? .whole : from.moveOver
             steps[t].moveLength = from.moveLength
+            steps[t].startAngle = saved(from.startAngle) == nil ? nil : from.startAngle
+            steps[t].endAngle = end == nil || saved(from.endAngle) == nil ? nil : from.endAngle
             steps[t].move = .none
         }
     }
@@ -511,6 +553,10 @@ struct ReelStep: Codable, Hashable, Identifiable {
     /// When the view goes from one to the other: over its last seconds (`moveLength`), or all of it.
     var moveOver = MoveSpan.end
     var moveLength = 1.2
+    /// The reel's camera angles its start and end are (`ReelPlan.savedAngles`): they follow them, changed;
+    /// nil, an angle of its own. (`camera` and `endCamera` keep a copy, should the angle be forgotten.)
+    var startAngle: UUID?
+    var endAngle: UUID?
 
     enum MoveSpan: String, Codable, CaseIterable { case end, whole }
 
@@ -555,7 +601,7 @@ struct ReelStep: Codable, Hashable, Identifiable {
         return step
     }
 
-    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade, tour, kind, camera, endCamera, moveOver, moveLength }
+    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade, tour, kind, camera, endCamera, moveOver, moveLength, startAngle, endAngle }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -577,6 +623,8 @@ struct ReelStep: Codable, Hashable, Identifiable {
         endCamera = try c.decodeIfPresent(ReelCamera.self, forKey: .endCamera)
         moveOver = try c.decodeIfPresent(MoveSpan.self, forKey: .moveOver) ?? .end
         moveLength = try c.decodeIfPresent(Double.self, forKey: .moveLength) ?? 1.2
+        startAngle = try c.decodeIfPresent(UUID.self, forKey: .startAngle)
+        endAngle = try c.decodeIfPresent(UUID.self, forKey: .endAngle)
     }
 
     /// Where it stops, kept inside it.

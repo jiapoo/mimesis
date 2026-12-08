@@ -267,4 +267,29 @@ struct Reel3DTests {
         // Kept before there were any: none.
         #expect(try JSONDecoder().decode(ReelPlan.self, from: Data(#"{"steps":[]}"#.utf8)).savedAngles.isEmpty)
     }
+
+    @Test func aStepLinkedToACameraAngleFollowsItUntilTurnedByHandOrTheAngleIsForgotten() throws {
+        var step = ReelStep(start: 1, end: 3)
+        step.pause = 0
+        var p = plan([step, ReelStep(start: 3, end: 4)], intro: false, outro: false)
+        let angle = ReelAngle(name: "Behind", camera: ReelCamera(.behind))
+        p.savedAngles = [angle]
+        p.link(0, end: false, to: angle.id)
+        p.copyCamera(0, to: [1])
+        // Changed, both steps follow it.
+        p.savedAngles[0].camera = ReelCamera(.top)
+        #expect(p.startCamera(of: 0).pitch == StageCamera.top.pitch && p.startCamera(of: 1).pitch == StageCamera.top.pitch)
+        // Turned by hand: its own again.
+        let moment = try #require(ReelTimeline(p, range: 0...6).at(0.2))
+        p.setView(0, .side, at: moment)
+        #expect(p.steps[0].startAngle == nil && p.startCamera(of: 0).yaw == StageCamera.side.yaw)
+        // Forgotten: the step that followed it keeps where it looked from.
+        p.forgetAngle(angle.id)
+        #expect(p.savedAngles.isEmpty && p.steps[1].startAngle == nil && p.startCamera(of: 1).pitch == StageCamera.top.pitch)
+        // Kept in the file.
+        p.savedAngles = [angle]
+        p.link(1, end: false, to: angle.id)
+        let again = try JSONDecoder().decode(ReelPlan.self, from: JSONEncoder().encode(p))
+        #expect(again.steps[1].startAngle == angle.id)
+    }
 }
