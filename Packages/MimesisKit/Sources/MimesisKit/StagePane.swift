@@ -164,6 +164,14 @@ struct StagePane: View {
                                   reelPlayer.seek(start + plan.steps[step].arrives(at: stop) + 0.6)
                                   reelStep = plan.steps[step].id
                               },
+                              goToMoment: { step, atEnd in
+                                  let timeline = reelTimeline(clip)
+                                  guard let plan = clip.reel, plan.steps.indices.contains(step),
+                                        let part = timeline.parts.first(where: { $0.part == .step(step) }) else { return }
+                                  reelPlayer.pause()
+                                  reelPlayer.seek(atEnd ? part.start + part.length - 0.02 : part.start + 0.02)
+                                  reelStep = plan.steps[step].id
+                              },
                               typing: { comparison.typing = $0 },
                               close: {
                                   reelPlayer.stop()
@@ -2665,12 +2673,15 @@ struct StagePane: View {
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Theme.secondary)
                     .fixedSize()
-                if let step = currentStep(clip, timeline) {
-                    Label(step.move.title, systemImage: step.move.symbol)
+                if case .step(let i) = timeline.at(reelPlayer.time)?.part, plan.steps.indices.contains(i) {
+                    let moves = plan.endCamera(of: i) != nil
+                    let throughout = plan.steps[i].endCamera == nil || plan.steps[i].moveOver == .whole
+                    Label(moves ? (throughout ? "Moves throughout" : "Moves at the end") : "Still",
+                          systemImage: moves ? "video.badge.waveform" : "camera")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.8))
                         .lineLimit(1)
-                        .help("How the camera moves in this step (set in the step, in the panel).")
+                        .help("How the camera moves in this step: from its start angle to its end angle (set in the step, in the panel, or by turning the view at its start and its end).")
                 }
                 Spacer(minLength: 4)
                 // Zoom along the tracks: to see a step's words and marks laid out.
@@ -2748,7 +2759,7 @@ struct StagePane: View {
                                         reelPlayer.seek(part.start + 0.001)
                                         if case .step(let i) = part.part, plan.steps.indices.contains(i) { reelStep = plan.steps[i].id }
                                     }
-                                    .help({ if case .step(let i) = part.part { return String(localized: "Step \(i + 1): click to go to it and change it in the panel.") }; return String(localized: "Click to go here.") }())
+                                    .help({ if case .step(let i) = part.part { return String(localized: "\(plan.name(of: i)): click to go to it and change it in the panel.") }; return String(localized: "Click to go here.") }())
                             }
                         }
                         .frame(width: w, height: 20, alignment: .leading)
@@ -2756,16 +2767,44 @@ struct StagePane: View {
                         ZStack(alignment: .leading) {
                             ForEach(Array(steps.enumerated()), id: \.offset) { _, part in
                                 if case .step(let i) = part.part, plan.steps.indices.contains(i) {
-                                    let move = plan.steps[i].move
+                                    let partWidth = w * part.length / total
+                                    let start = plan.startCamera(of: i)
+                                    // The step's start angle along it; its move, a bar of its own over when the camera moves.
                                     HStack(spacing: 3) {
-                                        Image(systemName: move.symbol).font(.system(size: 9, weight: .bold))
-                                        if w * part.length / total > 60 { Text(move.title).font(.system(size: 9, weight: .semibold)).lineLimit(1) }
+                                        Image(systemName: plan.steps[i].camera == nil ? "camera" : "camera.fill").font(.system(size: 8, weight: .bold))
+                                        if partWidth > 70 { Text(ReelCamera.said(start)).font(.system(size: 8, weight: .semibold).monospacedDigit()).lineLimit(1) }
                                     }
-                                    .foregroundStyle(.white.opacity(move == .none ? 0.45 : 0.9))
-                                    .frame(width: max(2, w * part.length / total - 2), height: 18)
+                                    .padding(.leading, 3)
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .frame(width: max(2, partWidth - 2), height: 18, alignment: .leading)
                                     .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                                     .offset(x: x(part.start))
-                                    .help("Step \(i + 1)'s camera: \(move.title).")
+                                    .onTapGesture {
+                                        reelPlayer.pause()
+                                        reelPlayer.seek(part.start + 0.02)
+                                        reelStep = plan.steps[i].id
+                                    }
+                                    .help("\(plan.name(of: i))'s camera starts at \(ReelCamera.said(start))\(plan.steps[i].camera == nil ? String(localized: " (the reel's own view)") : ""). Click to go to its start: turning the view there sets it.")
+                                    if let end = plan.endCamera(of: i) {
+                                        let whole = plan.steps[i].endCamera == nil || plan.steps[i].moveOver == .whole
+                                        let length = whole ? part.length : min(part.length, plan.steps[i].moveLength)
+                                        let from = part.start + part.length - length
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "arrow.right").font(.system(size: 8, weight: .black))
+                                            if w * length / total > 70 { Text(ReelCamera.said(end)).font(.system(size: 8, weight: .semibold).monospacedDigit()).lineLimit(1) }
+                                        }
+                                        .padding(.leading, 3)
+                                        .foregroundStyle(.white)
+                                        .frame(width: max(4, w * length / total - 2), height: 12, alignment: .leading)
+                                        .background(Color.blue.opacity(0.55), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                        .offset(x: x(from))
+                                        .onTapGesture {
+                                            reelPlayer.pause()
+                                            reelPlayer.seek(part.start + part.length - 0.02)
+                                            reelStep = plan.steps[i].id
+                                        }
+                                        .help("\(plan.name(of: i))'s camera moves here, to \(ReelCamera.said(end)). Click to go to its end: turning the view there sets where it ends.")
+                                    }
                                     // Its camera stops, where the camera's arrived at each.
                                     ForEach(Array(plan.steps[i].tour.enumerated()), id: \.element.id) { j, shot in
                                         let at = part.start + plan.steps[i].arrives(at: j)
@@ -2780,7 +2819,7 @@ struct StagePane: View {
                                                 reelPlayer.seek(at + 0.6)
                                                 reelStep = plan.steps[i].id
                                             }
-                                            .help("Step \(i + 1)'s camera stop \(j + 1) (\(Int(shot.turn))° round, \(String(format: "%.1f", shot.zoom))×): click to go to it.")
+                                            .help("\(plan.name(of: i))'s camera stop \(j + 1) (\(Int(shot.turn))° round, \(String(format: "%.1f", shot.zoom))×): click to go to it.")
                                     }
                                 }
                             }
@@ -2886,7 +2925,7 @@ struct StagePane: View {
                     }
                     .frame(width: max(2, w * step.stopLength / total))
                     .offset(x: w * step.reachesStop / total)
-                    .help("Step \(i + 1) stops here for \(String(format: "%.1f", step.stopLength)) s\(step.tour.isEmpty ? "" : String(localized: ", while the camera goes to its \(step.tour.count) stops")).")
+                    .help("\(plan.name(of: i)) stops here for \(String(format: "%.1f", step.stopLength)) s\(step.tour.isEmpty ? "" : String(localized: ", while the camera goes to its \(step.tour.count) stops")).")
             }
             if fades {
                 LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .leading, endPoint: .trailing)
@@ -2911,10 +2950,10 @@ struct StagePane: View {
                 let step = plan.steps[i]
                 let t = plan.title(of: i)[language], u = step.subtitle[language]
                 if !(t + u).isEmpty { pieces.append(Piece(start: part.start, end: end, text: [t, u].filter { !$0.isEmpty }.joined(separator: " · "), row: 0, step: i, symbol: "textformat", help: String(localized: "\(plan.name(of: i))'s title and the line under it"))) }
-                if !step.tip[language].isEmpty { pieces.append(Piece(start: part.start + 0.35, end: end, text: step.tip[language], row: 1, step: i, symbol: "checkmark.circle.fill", help: String(localized: "Step \(i + 1)'s tip"))) }
+                if !step.tip[language].isEmpty { pieces.append(Piece(start: part.start + 0.35, end: end, text: step.tip[language], row: 1, step: i, symbol: "checkmark.circle.fill", help: String(localized: "\(plan.name(of: i))'s tip"))) }
                 for (j, shot) in step.tour.enumerated() where !shot.note[language].isEmpty {
                     let at = part.start + step.arrives(at: j)
-                    pieces.append(Piece(start: at, end: at + shot.hold, text: shot.note[language], row: 1, step: i, symbol: "rotate.3d", help: String(localized: "What step \(i + 1)'s camera stop \(j + 1) says")))
+                    pieces.append(Piece(start: at, end: at + shot.hold, text: shot.note[language], row: 1, step: i, symbol: "rotate.3d", help: String(localized: "What \(plan.name(of: i).lowercased())'s camera stop \(j + 1) says")))
                 }
             }
         }
@@ -2979,7 +3018,7 @@ struct StagePane: View {
                     reelStep = plan.steps[item.step].id
                     reelMark = item.mark.id
                 }
-                .help("Step \(item.step + 1)'s \(item.mark.kind.title.lowercased())\(label.isEmpty ? "" : " “\(label)”"): from \(Self.clock(item.start)) to the step's end. Click to pick it (change it in the panel).")
+                .help("\(plan.name(of: item.step))'s \(item.mark.kind.title.lowercased())\(label.isEmpty ? "" : " “\(label)”"): from \(Self.clock(item.start)) to the step's end. Click to pick it (change it in the panel).")
             }
         }
         .frame(width: w, height: Self.reelMarksHeight(plan), alignment: .topLeading)
@@ -3230,7 +3269,7 @@ struct StagePane: View {
                 let look = step.tourLook(at: moment.local)
                 if let stop = look.stop, step.tour.indices.contains(stop) {
                     // Held at one of the step's camera stops: turning the view sets where that stop looks from.
-                    let base = step.move.apply(to: plan.camera.camera, at: moment.share)
+                    let base = plan.moved(i, at: moment)
                     let set = ReelShot.Look.between(base, camera)
                     let old = step.tour[stop].turn
                     // (Kept the same way round as it was: 300 stays 300, not -60.)
@@ -3240,7 +3279,8 @@ struct StagePane: View {
                     plan.steps[i].tour[stop].tilt = set.tilt
                     plan.steps[i].tour[stop].zoom = set.zoom
                 } else {
-                    plan.camera = ReelCamera(step.move.undo(look.undo(camera), at: moment.share))
+                    // The step's own view: where it starts, or where it ends up once it's more than half way there.
+                    plan.setView(i, look.undo(camera), at: moment)
                 }
             } else {
                 plan.camera = ReelCamera(camera)

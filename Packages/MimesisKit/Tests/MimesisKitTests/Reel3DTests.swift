@@ -203,4 +203,56 @@ struct Reel3DTests {
         plan.angles = .stacked
         #expect(ReelFrame.slots(plan).allSatisfy { $0.rect.minY + $0.safe.minY >= CGFloat(plan.look.bottom) - 0.5 })
     }
+
+    @Test func eachStepsCameraStartsAndEndsWhereSetMovingAtItsEndOrAllOfIt() throws {
+        var step = ReelStep(start: 1, end: 3)
+        step.pause = 0
+        step.camera = ReelCamera(StageCamera(yaw: 0, pitch: 0.1, distance: 4))
+        step.endCamera = ReelCamera(StageCamera(yaw: .pi / 2, pitch: 0.1, distance: 4))
+        step.moveLength = 1
+        var p = plan([step], intro: false, outro: false)
+        let timeline = ReelTimeline(p, range: 0...6)
+        // At the end (as it starts): still for its first second, then round to its end.
+        let early = try #require(timeline.at(0.5)), late = try #require(timeline.at(1.98))
+        #expect(abs(p.view(at: early).yaw) < 1e-9)
+        #expect(abs(p.view(at: late).yaw - .pi / 2) < 0.01)
+        let halfway = try #require(timeline.at(1.5))
+        #expect(p.moveShare(0, at: early) == 0 && abs(p.moveShare(0, at: halfway) - 0.5) < 1e-9)
+        // All the step: already moving half way through.
+        p.steps[0].moveOver = .whole
+        let middle = try #require(timeline.at(1))
+        #expect(abs(p.view(at: middle).yaw - .pi / 4) < 0.01)
+
+        // Turned by hand: near the start sets the start, near the end sets the end.
+        p.setView(0, .behind, at: early)
+        #expect(p.startCamera(of: 0).yaw == .pi)
+        p.setView(0, .top, at: late)
+        #expect(p.endCamera(of: 0)?.pitch == StageCamera.top.pitch && p.startCamera(of: 0).yaw == .pi)
+        // The shortest way round: 350° to 10° goes forward 20°, not back 340°.
+        let a = StageCamera(yaw: 350 * .pi / 180), b = StageCamera(yaw: 10 * .pi / 180)
+        let half = ReelCamera.blend(a, b, 0.5).yaw.truncatingRemainder(dividingBy: 2 * .pi)
+        #expect(abs(half) < 1e-6 || abs(half - 2 * .pi) < 1e-6)
+    }
+
+    @Test func aStepsCameraCopiesToOtherStepsAndAnOldMoveBecomesAnEnd() throws {
+        var a = ReelStep(start: 1, end: 2), b = ReelStep(start: 2, end: 3)
+        a.camera = ReelCamera(.side)
+        a.endCamera = ReelCamera(.behind)
+        a.moveLength = 2
+        b.move = .orbitLeft
+        var p = plan([a, b], intro: false, outro: false)
+        // An old move: from the reel's view, over all the step; owning it keeps where it went.
+        let went = try #require(p.endCamera(of: 1))
+        p.ownCamera(1)
+        #expect(p.steps[1].move == .none && p.steps[1].moveOver == .whole)
+        #expect(p.steps[1].endCamera == ReelCamera(went) && p.steps[1].camera == p.camera)
+
+        p.copyCamera(0, to: [0, 1])
+        #expect(p.steps[1].camera == ReelCamera(.side) && p.steps[1].endCamera == ReelCamera(.behind))
+        #expect(p.steps[1].moveOver == .end && p.steps[1].moveLength == 2)
+        // Kept, and steps saved before have none of their own.
+        let again = try JSONDecoder().decode(ReelPlan.self, from: JSONEncoder().encode(p))
+        #expect(again.steps[1].camera == p.steps[1].camera && again.steps[1].endCamera == p.steps[1].endCamera)
+        #expect(again.steps[1].moveLength == 2)
+    }
 }

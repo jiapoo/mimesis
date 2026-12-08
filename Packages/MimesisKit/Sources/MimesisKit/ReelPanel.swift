@@ -14,6 +14,8 @@ struct ReelPanel: View {
     let goTo: (ReelTimeline.Part) -> Void
     /// Goes to where a step's camera is held at one of its stops (the step, the stop).
     var goToStop: (Int, Int) -> Void = { _, _ in }
+    /// Goes to a step's start (false) or its end (true): to set where its view starts or ends by turning it.
+    var goToMoment: (Int, Bool) -> Void = { _, _ in }
     /// Told when typing starts and stops in its fields (the timeline's plain keys wait meanwhile).
     var typing: (Bool) -> Void = { _ in }
     /// The field being typed in, if any.
@@ -608,16 +610,7 @@ struct ReelPanel: View {
             Toggle("Fade in from dark", isOn: step.fade)
                 .font(.callout)
                 .help("A moment of dark before this step. Off: it follows straight on from what came before, as one video.")
-            HStack {
-                Text("View").font(.caption).foregroundStyle(Theme.secondary)
-                Spacer()
-                Picker("View", selection: step.move) {
-                    ForEach(ReelMove.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .help("How the view moves through the step, slowly: still, round the body, in closer, out, or up. It starts from where the view is set.")
-            }
+            camera(step, index: index)
             tour(step, index: index)
             HStack {
                 Menu {
@@ -758,6 +751,133 @@ struct ReelPanel: View {
                         .help(help + (language == .en ? " (In English.)" : " (In Chinese.)"))
                 }
             }
+        }
+    }
+
+    /// The step's camera: where it starts, whether it moves and when (over its last seconds, or all of
+    /// it), where it ends; each angle set exactly (as the court's is), or by turning the view there.
+    @ViewBuilder private func camera(_ step: Binding<ReelStep>, index: Int) -> some View {
+        let p = plan.wrappedValue
+        let moves = p.endCamera(of: index) != nil
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Camera").font(.caption).foregroundStyle(Theme.secondary)
+                Spacer()
+                Button("Copy to all") { plan.wrappedValue.copyCamera(index, to: Array(p.steps.indices)) }
+                    .buttonStyle(ChipStyle(active: false))
+                    .disabled(p.steps.count < 2)
+                    .help("Give every other step this step's camera: where it starts, how it moves and where it ends.")
+                Menu {
+                    ForEach(p.steps.indices.filter { $0 != index }, id: \.self) { other in
+                        Button(p.name(of: other) + (p.title(of: other)[p.language].isEmpty ? "" : " · " + p.title(of: other)[p.language])) {
+                            plan.wrappedValue.copyCamera(index, to: [other])
+                        }
+                    }
+                } label: { Image(systemName: "doc.on.doc") }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(p.steps.count < 2)
+                    .help("Copy this step's camera to one other step.")
+            }
+            HStack(spacing: 6) {
+                Text("Starts at").font(.caption.weight(.semibold))
+                if step.wrappedValue.camera == nil {
+                    Text("(the reel's view)").font(.caption2).foregroundStyle(Theme.secondary)
+                }
+                Spacer()
+                Button { goToMoment(index, false) } label: { Image(systemName: "eye") }
+                    .buttonStyle(.plain)
+                    .help("Go to the step's start: turning the view there sets where it starts.")
+                if step.wrappedValue.camera != nil {
+                    Button { step.wrappedValue.camera = nil } label: { Image(systemName: "arrow.counterclockwise") }
+                        .buttonStyle(.plain)
+                        .help("Start from the reel's own view again (as steps with no angle of their own do).")
+                }
+            }
+            angle(Binding(get: { plan.wrappedValue.startCamera(of: index) },
+                          set: { view in plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].camera = ReelCamera(view) }),
+                  what: "it starts")
+            HStack(spacing: 6) {
+                Text("Moves").font(.caption.weight(.semibold))
+                Spacer()
+                Menu {
+                    Button("Still") {
+                        plan.wrappedValue.ownCamera(index)
+                        plan.wrappedValue.steps[index].endCamera = nil
+                    }
+                    Divider()
+                    ForEach(Self.cameraMoves, id: \.name) { move in
+                        Button(move.name) {
+                            plan.wrappedValue.ownCamera(index)
+                            plan.wrappedValue.steps[index].endCamera = ReelCamera(move.end(plan.wrappedValue.startCamera(of: index)))
+                        }
+                    }
+                } label: { Text(moves ? "To its end angle" : "Still").font(.caption) }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Whether the camera moves in this step, from where it starts to where it ends: pick a move to start from, then set the end exactly below (or by turning the view at the step's end).")
+            }
+            if moves {
+                HStack(spacing: 4) {
+                    Text("When").font(.caption).foregroundStyle(Theme.secondary)
+                    Spacer()
+                    let whole = step.wrappedValue.endCamera == nil || step.wrappedValue.moveOver == .whole
+                    Button("At the end") { plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].moveOver = .end }
+                        .buttonStyle(ChipStyle(active: !whole))
+                        .help("The camera moves over the step's last seconds, after its stop.")
+                    Button("All the step") { plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].moveOver = .whole }
+                        .buttonStyle(ChipStyle(active: whole))
+                        .help("The camera moves slowly over the whole step, from its start to its end.")
+                }
+                if step.wrappedValue.endCamera != nil && step.wrappedValue.moveOver == .end {
+                    slider("Takes", value: step.moveLength, in: 0.3...4, said: String(format: "%.1f s", step.wrappedValue.moveLength),
+                           help: "How long the camera takes to get to its end angle, at the end of the step.")
+                }
+                HStack(spacing: 6) {
+                    Text("Ends at").font(.caption.weight(.semibold))
+                    Spacer()
+                    Button { goToMoment(index, true) } label: { Image(systemName: "eye") }
+                        .buttonStyle(.plain)
+                        .help("Go to the step's end: turning the view there sets where it ends.")
+                }
+                angle(Binding(get: { plan.wrappedValue.endCamera(of: index) ?? plan.wrappedValue.startCamera(of: index) },
+                              set: { view in plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].endCamera = ReelCamera(view) }),
+                      what: "it ends")
+            }
+        }
+    }
+
+    /// Moves to start from: where each ends, from where the step starts.
+    private static let cameraMoves: [(name: String, end: (StageCamera) -> StageCamera)] = [
+        ("Round to the left, 35°", { var c = $0; c.yaw -= 35 * .pi / 180; return c }),
+        ("Round to the right, 35°", { var c = $0; c.yaw += 35 * .pi / 180; return c }),
+        ("Round to the left, 90°", { var c = $0; c.yaw -= .pi / 2; return c }),
+        ("Round to the right, 90°", { var c = $0; c.yaw += .pi / 2; return c }),
+        ("Push in", { var c = $0; c.distance *= 0.68; return c }),
+        ("Pull out", { var c = $0; c.distance *= 1.35; return c }),
+        ("Rise", { var c = $0; c.pitch = min(1.4, c.pitch + 0.45); return c }),
+        ("Lower", { var c = $0; c.pitch = max(-0.15, c.pitch - 0.3); return c }),
+    ]
+
+    /// A view set exactly: how far round the body, how high, how far away.
+    private func angle(_ view: Binding<StageCamera>, what: String) -> some View {
+        let round = Binding(get: {
+            var d = (view.wrappedValue.yaw * 180 / .pi).truncatingRemainder(dividingBy: 360)
+            if d > 180 { d -= 360 } else if d <= -180 { d += 360 }
+            return d
+        }, set: { (d: Double) in var c = view.wrappedValue; c.yaw = d.rounded() * .pi / 180; view.wrappedValue = c })
+        let up = Binding(get: { view.wrappedValue.pitch * 180 / .pi },
+                         set: { (d: Double) in var c = view.wrappedValue; c.pitch = d.rounded() * .pi / 180; view.wrappedValue = c })
+        let far = Binding(get: { view.wrappedValue.distance },
+                          set: { (d: Double) in var c = view.wrappedValue; c.distance = (d * 10).rounded() / 10; view.wrappedValue = c })
+        return VStack(spacing: 2) {
+            slider("Round", value: round, in: -180...180, said: String(format: "%.0f°", round.wrappedValue),
+                   help: "How far round the body the camera is where \(what): 0° in front, 90° side on, 180° behind (as the court's Faces).")
+            slider("Up", value: up, in: -10...85, said: String(format: "%.0f°", up.wrappedValue),
+                   help: "How high the camera is where \(what): 0° level with the body, 85° looking straight down.")
+            slider("Distance", value: far, in: 1.5...12, said: String(format: "%.1f m", far.wrappedValue),
+                   help: "How far from the body the camera is where \(what), in metres: nearer is bigger.")
         }
     }
 
