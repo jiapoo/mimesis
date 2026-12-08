@@ -917,6 +917,8 @@ public struct ComparisonView: View {
         case .report: if anyLoaded, ProStore.shared.allows(.report) { reporting = true }
         case .maskTest: maskTest = true
         case .loadMotion(let index): loadMotion(into: index)
+        case .export3D(let index): export3D(of: index)
+        case .import3D(let index): import3D(into: index)
         case .saveThenQuit:
             #if os(macOS)
             saveProject(then: {
@@ -1075,6 +1077,74 @@ public struct ComparisonView: View {
         #else
         pickingProject = true
         importing = 0
+        #endif
+    }
+
+    /// A clip's body in 3D, what was set by hand on it and the racket found, as one sealed file for
+    /// that video only.
+    private func export3D(of index: Int) {
+        #if os(macOS)
+        let clip = comparison.clips[index]
+        guard let video = clip.url else { return }
+        guard let track = clip.motion, let found = track.found, !found.isEmpty else {
+            openProblem = String(localized: "\(index == 0 ? "A" : "B") has no body in 3D yet: make it in 3D first.")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [Motion3DFile.type]
+        panel.nameFieldStringValue = video.deletingPathExtension().lastPathComponent + "." + Motion3DFile.fileExtension
+        panel.title = String(localized: "Export 3D of \(index == 0 ? "A" : "B")")
+        panel.message = String(localized: "Sealed: it opens only in Mimesis, and only on “\(video.lastPathComponent)”.")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let file = Motion3DFile(
+                video: try Motion3DFile.video(video),
+                motion: StoredMotion(start: track.range.lowerBound, end: track.range.upperBound, mirrored: track.mirrored,
+                                     motion: found, racketHand: clip.racketHand),
+                adjustments: StoredAdjustments(hold: clip.hold, layers: clip.layers, look: clip.racketLook, smooth: clip.bodySmooth),
+                racket: clip.foundRacket.isEmpty ? nil : StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket))
+            try file.sealed().write(to: url, options: .atomic)
+            say(String(localized: "Saved \(url.lastPathComponent)"))
+        } catch {
+            openProblem = error.localizedDescription
+        }
+        #endif
+    }
+
+    /// A 3D file made for this clip's video, shown in 3D in place of finding the body again. Refused,
+    /// with the reason, when it was made for another video.
+    private func import3D(into index: Int) {
+        #if os(macOS)
+        let clip = comparison.clips[index]
+        guard let video = clip.url else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [Motion3DFile.type]
+        panel.canChooseDirectories = false
+        panel.title = String(localized: "Import 3D into \(index == 0 ? "A" : "B")")
+        panel.message = String(localized: "A 3D file exported from Mimesis for “\(video.lastPathComponent)”.")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let file = try Motion3DFile.open(Data(contentsOf: url), for: video, mirrored: clip.engine.mirroredHorizontally)
+            let stored = file.motion
+            clip.motion?.cancel()
+            clip.motion = MotionTrack(url: video, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: stored.mirrored,
+                                      motion: stored.motion)
+            clip.racketHand = stored.racketHand
+            if let adjusted = file.adjustments {
+                clip.hold = adjusted.hold
+                clip.layers = adjusted.layers
+                clip.racketLook = adjusted.look
+                clip.bodySmooth = adjusted.smooth
+                clip.layer = max(0, clip.layers.count - 1)
+            }
+            if let racket = file.racket {
+                clip.foundRacket = racket.keys
+                clip.showsFoundRacket = racket.shown
+            }
+            say(String(localized: "3D imported into \(index == 0 ? "A" : "B")"))
+        } catch {
+            openProblem = error.localizedDescription
+        }
         #endif
     }
 

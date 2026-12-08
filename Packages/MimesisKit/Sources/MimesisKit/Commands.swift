@@ -18,6 +18,8 @@ public final class MenuRequests {
         case close, recentProjects, showInFinder, library, liveReplay, report, maskTest, saveThenQuit
         /// A body in 3D made by another tool, for clip A (0) or B (1).
         case loadMotion(Int)
+        /// One clip's 3D as a file of its own (sealed, for that video only), and back.
+        case export3D(Int), import3D(Int)
     }
 
     public var pending: Request?
@@ -76,6 +78,20 @@ public struct MimesisCommands: Commands {
                 .disabled(!menu.hasBoth)
             Button("Report (PDF)…") { menu.pending = .report }
                 .disabled(!menu.hasClips)
+            #if os(macOS)
+            Menu("3D File") {
+                Button("Export 3D of A…") { menu.pending = .export3D(0) }
+                    .disabled(!menu.hasClips)
+                Button("Export 3D of B…") { menu.pending = .export3D(1) }
+                    .disabled(!menu.hasBoth)
+                Divider()
+                Button("Import 3D into A…") { menu.pending = .import3D(0) }
+                    .disabled(!menu.hasClips)
+                Button("Import 3D into B…") { menu.pending = .import3D(1) }
+                    .disabled(!menu.hasBoth)
+            }
+            .help("A clip's body in 3D as a file of its own, sealed: it opens only in Mimesis, and only on the same video.")
+            #endif
             #if os(macOS) && DEBUG
             // Development builds only: a movement another tool made for a video (`<video's name>.motion.json`),
             // to try a model before the app runs it. The Mac's sandbox lets Mimesis read only the files
