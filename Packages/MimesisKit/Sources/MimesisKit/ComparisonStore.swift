@@ -212,6 +212,20 @@ public final class ComparisonStore {
                     kept.insert(file)
                 }
             }
+            // The reel made from the clip's 3D, in a file of its own.
+            if let reel = clip.reel {
+                let file = StoredReel.fileName(for: name)
+                if let data = try? ProjectSeal.seal(JSONEncoder().encode(reel)),
+                   (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
+                    kept.insert(file)
+                }
+                // And its song, so the project takes it along.
+                if let music = reel.music {
+                    let song = ReelSongs.projectFile(music)
+                    let copy = target.appendingPathComponent(song)
+                    if files.fileExists(atPath: copy.path) || (try? files.copyItem(at: music.url, to: copy)) != nil { kept.insert(song) }
+                }
+            }
             // What was set by hand in 3D (the fingers, the racket), in a file of its own: the movement
             // found from the video is never changed by it.
             if clip.hold != HandGrip() || clip.layers.contains(where: { !$0.isEmpty }) || clip.racketLook != RacketLook() || clip.bodySmooth != 0 {
@@ -412,12 +426,27 @@ public final class ComparisonStore {
     public func remember(_ comparison: Comparison) {
         if let state = comparison.state() {
             write(state, to: lastFile)
+            // Each clip's reel too (a project keeps it in a file of its own, written only when saved): the
+            // next launch shows it as it was left, saved or not.
+            let reels = comparison.clips.compactMap { clip in
+                clip.reel.flatMap { plan in clip.url.map { RememberedReel(video: $0.lastPathComponent, plan: plan) } }
+            }
+            if let data = try? ProjectSeal.seal(JSONEncoder().encode(reels)) { try? data.write(to: lastReelsFile, options: .atomic) }
             let bookmark = currentURL.flatMap { try? $0.bookmarkData(options: projectBookmark) }
             UserDefaults.standard.set(bookmark, forKey: "currentProjectFile")
         } else {
             try? FileManager.default.removeItem(at: lastFile)
+            try? FileManager.default.removeItem(at: lastReelsFile)
         }
     }
+
+    /// A clip's reel as it was left, for the next launch.
+    private struct RememberedReel: Codable {
+        var video: String
+        var plan: ReelPlan
+    }
+
+    private var lastReelsFile: URL { folder.appendingPathComponent("Last reels.json") }
 
     /// Opens what was on screen last time, if anything.
     public func restoreLast(into comparison: Comparison) async {
@@ -435,6 +464,13 @@ public final class ComparisonStore {
         }
         await comparison.restore(state, videos: project)
         currentURL = project
+        // The reels as they were left (over what the project last saved).
+        if let sealed = try? Data(contentsOf: lastReelsFile), let data = ProjectSeal.open(sealed),
+           let reels = try? JSONDecoder().decode([RememberedReel].self, from: data) {
+            for clip in comparison.clips {
+                if let name = clip.url?.lastPathComponent, let kept = reels.first(where: { $0.video == name }) { clip.reel = kept.plan }
+            }
+        }
     }
 
     private func write(_ value: some Encodable, to file: URL) {
@@ -493,6 +529,12 @@ extension Clip {
             found = url
         }
         guard let url = found else { return false }
+        // The video's name in the project, for what's kept beside it (its body in 3D, its reel, what was set
+        // by hand). Reopened at launch (from the comparison remembered, which doesn't say it): the video's own
+        // name, when the project has it.
+        let projectFile = state.file ?? videos.flatMap { folder in
+            FileManager.default.fileExists(atPath: folder.appendingPathComponent(url.lastPathComponent).path) ? url.lastPathComponent : nil
+        }
         await open(url)
         trimStart = state.trimStart
         trimEnd = state.trimEnd
@@ -507,14 +549,21 @@ extension Clip {
             cutout?.boxed = state.box ?? false
         }
         // The body found in 3D for this video, kept in the project.
-        if let videos, let file = state.file,
+        if let videos, let file = projectFile,
            let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredMotion.fileName(for: file))),
            let data = ProjectSeal.open(sealed), let stored = try? JSONDecoder().decode(StoredMotion.self, from: data) {
             motion = MotionTrack(url: url, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: stored.mirrored, motion: stored.motion)
             racketHand = stored.racketHand
         }
+        // The reel made from its 3D.
+        if let videos, let file = projectFile,
+           let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredReel.fileName(for: file))),
+           let data = ProjectSeal.open(sealed), let plan = try? JSONDecoder().decode(ReelPlan.self, from: data) {
+            reel = plan
+            if let music = plan.music { ReelSongs.restore(music, from: videos) }
+        }
         // And what was set by hand in 3D, kept apart from it.
-        if let videos, let file = state.file,
+        if let videos, let file = projectFile,
            let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredAdjustments.fileName(for: file))),
            let data = ProjectSeal.open(sealed), let adjusted = try? JSONDecoder().decode(StoredAdjustments.self, from: data) {
             hold = adjusted.hold
@@ -529,7 +578,7 @@ extension Clip {
             layer = max(0, layers.count - 1)
         }
         // The racket found in the video, kept apart.
-        if let videos, let file = state.file,
+        if let videos, let file = projectFile,
            let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredRacket.fileName(for: file))),
            let data = ProjectSeal.open(sealed), let stored = try? JSONDecoder().decode(StoredRacket.self, from: data) {
             foundRacket = stored.keys
@@ -598,6 +647,11 @@ struct StoredAdjustments: Codable {
 
 /// The racket found in a video (`RacketFinder`), as a project keeps it (`<video's name>.racket.json`,
 /// beside the video, sealed as the rest): its moments, and whether it shows. Apart from what's set by hand.
+/// A clip's reel (`ReelPlan`), kept beside its video in a project.
+enum StoredReel {
+    static func fileName(for video: String) -> String { video + ".reel.json" }
+}
+
 struct StoredRacket: Codable {
     var keys: [RacketKey]
     var shown: Bool

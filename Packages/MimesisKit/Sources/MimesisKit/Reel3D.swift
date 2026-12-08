@@ -1,0 +1,1299 @@
+import MotionCore
+import MotionKit
+import SwiftUI
+import simd
+
+// MARK: What a reel is
+
+/// The languages a reel is made in: each version shows its own words only.
+enum ReelLanguage: String, Codable, CaseIterable, Identifiable {
+    case en, zh
+    var id: String { rawValue }
+    var title: String { self == .en ? "English" : "中文" }
+}
+
+/// Words in a reel, in each of its languages.
+struct ReelText: Codable, Hashable, ExpressibleByStringLiteral {
+    var en = ""
+    var zh = ""
+
+    init(_ en: String, _ zh: String = "") {
+        self.en = en
+        self.zh = zh
+    }
+
+    init(stringLiteral value: String) { en = value }
+
+    subscript(language: ReelLanguage) -> String {
+        get { language == .en ? en : zh }
+        set { if language == .en { en = newValue } else { zh = newValue } }
+    }
+
+    var isEmpty: Bool { en.isEmpty && zh.isEmpty }
+    /// Said in one language but not in the other.
+    var untranslated: Bool { en.isEmpty != zh.isEmpty }
+
+    private enum Keys: String, CodingKey { case en, zh }
+
+    init(from decoder: Decoder) throws {
+        // (Kept before there were two languages: the words alone, in English.)
+        if let alone = try? decoder.singleValueContainer().decode(String.self) {
+            en = alone
+            return
+        }
+        let c = try decoder.container(keyedBy: Keys.self)
+        en = try c.decodeIfPresent(String.self, forKey: .en) ?? ""
+        zh = try c.decodeIfPresent(String.self, forKey: .zh) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(en, forKey: .en)
+        try c.encode(zh, forKey: .zh)
+    }
+}
+
+/// A short vertical clip made from one clip's 3D: steps, each a stretch of the movement with a title, a
+/// line under it, a tip, and marks over the body that follow it (rings, arrows, lines). Kept in the
+/// project with the clip (`StoredReel`).
+struct ReelPlan: Codable, Hashable {
+    /// The small line along the top, on every step.
+    var header = ReelText("MY FOREHAND · KEYS", "我的正手 · 要点")
+    /// The language shown (each version of the reel is in one).
+    var language = ReelLanguage.en
+    var steps: [ReelStep] = []
+    /// How the mannequin looks and what it stands on.
+    var skin = StageSkin.ink
+    /// The mannequin's colour (`#RRGGBB`): a grid's lines, clay, the glow, the metal's tint; nil, the
+    /// skin's own (or the clip's).
+    var bodyColor: String?
+    var floor = StageFloor.court
+    /// Which way the court lies, in degrees round the player: 0, in front (the player faces the net).
+    var courtTurn = 0.0
+    /// One view of the body, two (one above the other), or a small second one in the corner.
+    var angles = ReelAngles.one
+    var camera = ReelCamera(StageCamera(yaw: 0.6, pitch: 0.12, distance: 4.6))
+    var second = ReelCamera(.side)
+    /// The third and fourth views' (three or four views).
+    var more = [ReelCamera(.front), ReelCamera(.behind)]
+    /// Where the small view goes (inset): moved and sized by hand.
+    var inset = ReelRect.corner
+    /// The whole movement first, clean, with only a title; and again at the end.
+    /// (Off to start with: the reel opens on its first step.)
+    var intro = ReelBookend(title: ReelText("MY FOREHAND SECRET", "我的正手秘诀"), subtitle: ReelText("Watch it first", "先看完整动作"), on: false)
+    var outro = ReelBookend(title: "", subtitle: ReelText("All together", "连起来看"))
+    /// What's said at the very end (empty: nothing).
+    var ending = ReelText("SAVE THIS FOR YOUR NEXT HIT", "收藏起来，下次练球用")
+    /// The dots that show how far through the steps it is.
+    var showsProgress = true
+    /// A song under it (none: silent).
+    var music: ReelMusic?
+    /// How its words look, and where they go.
+    var look = ReelWords()
+
+    init() {}
+
+    private enum Keys: String, CodingKey { case header, language, steps, skin, bodyColor, floor, courtTurn, angles, camera, second, more, inset, intro, outro, ending, showsProgress, music, look }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let made = ReelPlan()
+        header = try c.decodeIfPresent(ReelText.self, forKey: .header) ?? made.header
+        language = try c.decodeIfPresent(ReelLanguage.self, forKey: .language) ?? .en
+        steps = try c.decodeIfPresent([ReelStep].self, forKey: .steps) ?? []
+        skin = try c.decodeIfPresent(StageSkin.self, forKey: .skin) ?? made.skin
+        bodyColor = try c.decodeIfPresent(String.self, forKey: .bodyColor)
+        floor = try c.decodeIfPresent(StageFloor.self, forKey: .floor) ?? made.floor
+        courtTurn = try c.decodeIfPresent(Double.self, forKey: .courtTurn) ?? 0
+        angles = try c.decodeIfPresent(ReelAngles.self, forKey: .angles) ?? made.angles
+        camera = try c.decodeIfPresent(ReelCamera.self, forKey: .camera) ?? made.camera
+        second = try c.decodeIfPresent(ReelCamera.self, forKey: .second) ?? made.second
+        more = try c.decodeIfPresent([ReelCamera].self, forKey: .more) ?? made.more
+        if more.count < 2 { more += made.more.suffix(2 - more.count) }
+        inset = try c.decodeIfPresent(ReelRect.self, forKey: .inset) ?? made.inset
+        intro = try c.decodeIfPresent(ReelBookend.self, forKey: .intro) ?? made.intro
+        outro = try c.decodeIfPresent(ReelBookend.self, forKey: .outro) ?? made.outro
+        // (Kept before they had a line under their titles: the usual ones.)
+        struct Lined: Decodable { var subtitle: ReelText? }
+        if try c.decodeIfPresent(Lined.self, forKey: .intro)?.subtitle == nil { intro.subtitle = made.intro.subtitle }
+        if try c.decodeIfPresent(Lined.self, forKey: .outro)?.subtitle == nil { outro.subtitle = made.outro.subtitle }
+        ending = try c.decodeIfPresent(ReelText.self, forKey: .ending) ?? made.ending
+        showsProgress = try c.decodeIfPresent(Bool.self, forKey: .showsProgress) ?? true
+        music = try? c.decodeIfPresent(ReelMusic.self, forKey: .music)
+        look = (try? c.decodeIfPresent(ReelWords.self, forKey: .look)) ?? ReelWords()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(header, forKey: .header)
+        try c.encode(language, forKey: .language)
+        try c.encode(steps, forKey: .steps)
+        try c.encode(skin, forKey: .skin)
+        try c.encodeIfPresent(bodyColor, forKey: .bodyColor)
+        try c.encode(floor, forKey: .floor)
+        try c.encode(courtTurn, forKey: .courtTurn)
+        try c.encode(angles, forKey: .angles)
+        try c.encode(camera, forKey: .camera)
+        try c.encode(second, forKey: .second)
+        try c.encode(more, forKey: .more)
+        try c.encode(inset, forKey: .inset)
+        try c.encode(intro, forKey: .intro)
+        try c.encode(outro, forKey: .outro)
+        try c.encode(ending, forKey: .ending)
+        try c.encode(showsProgress, forKey: .showsProgress)
+        try c.encodeIfPresent(music, forKey: .music)
+        try c.encode(look, forKey: .look)
+    }
+
+    /// Where the main view looks from at a moment: as set, moved as its step moves it.
+    func view(at moment: ReelTimeline.Moment?) -> StageCamera {
+        guard let moment, case .step(let i) = moment.part, steps.indices.contains(i) else { return camera.camera }
+        return steps[i].move.apply(to: camera.camera, at: moment.share)
+    }
+
+    /// The ending's title: its own; empty, the opening's again (only when there is an opening).
+    var endingTitle: ReelText {
+        var title = outro.title
+        for language in ReelLanguage.allCases where title[language].isEmpty {
+            title[language] = intro.on ? intro.title[language] : ""
+        }
+        return title
+    }
+
+    /// Every piece of words in the reel.
+    var texts: [ReelText] {
+        [header, intro.title, intro.subtitle, outro.title, outro.subtitle, ending] + steps.flatMap { [$0.title, $0.subtitle, $0.tip] + $0.marks.map(\.label) }
+    }
+
+    /// The plan without where its views look from: turning a view isn't an edit to undo.
+    var withoutCameras: ReelPlan {
+        var plan = self
+        plan.camera = ReelPlan().camera
+        plan.second = ReelPlan().second
+        plan.more = ReelPlan().more
+        return plan
+    }
+
+    /// The plan with its views looking where another's do.
+    func looking(as other: ReelPlan) -> ReelPlan {
+        var plan = self
+        plan.camera = other.camera
+        plan.second = other.second
+        plan.more = other.more
+        return plan
+    }
+
+    /// Where a view looks from as set (1 to 3: the other views'; 0: the main one's, before its step moves it).
+    func camera(_ view: Int) -> ReelCamera {
+        switch view {
+        case 0: camera
+        case 1: second
+        default: more.indices.contains(view - 2) ? more[view - 2] : second
+        }
+    }
+
+    mutating func setCamera(_ view: Int, _ value: ReelCamera) {
+        switch view {
+        case 0: camera = value
+        case 1: second = value
+        default:
+            while more.count < view - 1 { more.append(ReelCamera(.front)) }
+            more[view - 2] = value
+        }
+    }
+
+    /// Steps in the order they come.
+    mutating func sort() { steps.sort { $0.start < $1.start } }
+
+    /// Five steps spread over a stretch of the clip (Unit turn, Load, Drop & lag, Contact, Finish), each
+    /// with marks to start from, on the side of the hand that holds the racket.
+    mutating func startFiveKeys(over range: ClosedRange<Double>, hand: BodySide) {
+        let s = hand == .left ? "Left" : "Right", o = hand == .left ? "Right" : "Left"
+        let length = (range.upperBound - range.lowerBound) / 5
+        func mark(_ kind: ReelMark.Kind, _ joint: String, to: String? = nil, label: ReelText? = nil, delay: Double = 0.15,
+                  motion: ReelMark.Motion? = nil) -> ReelMark {
+            var m = ReelMark(kind: kind, joint: joint)
+            m.to = to
+            if let label { m.label = label }
+            if let motion { m.motion = motion }
+            m.delay = delay
+            return m
+        }
+        let racket = StageEditing.racket
+        let keys: [(ReelText, ReelText, ReelText, [ReelMark])] = [
+            (ReelText("UNIT TURN", "转体引拍"), ReelText("Free hand stays on the throat", "非持拍手扶住拍喉"), "",
+             [mark(.halo, racket), mark(.ring, o + "Hand", delay: 0.4)]),
+            (ReelText("LOAD", "蓄力"), ReelText("Free arm points at the ball", "非持拍手指向来球"), "",
+             [mark(.arrow, o + "Arm", to: o + "Hand"), mark(.trail, racket, delay: 0)]),
+            (ReelText("DROP & LAG", "落拍与滞后"), ReelText("Racket drops below the ball", "拍头沉到球的下方"), "",
+             [mark(.guide, s + "Hand", label: ReelText("BALL HEIGHT", "球的高度")), mark(.halo, racket, delay: 0.35), mark(.trail, racket, delay: 0)]),
+            (ReelText("CONTACT", "击球"), ReelText("In line with your front foot", "击球点与前脚对齐"), ReelText("OUT IN FRONT", "在身前击球"),
+             [mark(.burst, racket, motion: .pop), mark(.plumb, racket, delay: 0.3)]),
+            (ReelText("FINISH", "随挥"), ReelText("Wrap it over your shoulder", "收拍绕过肩膀"), "",
+             [mark(.swing, "Spine2"), mark(.tag, s + "Hand", label: ReelText("OVER THE SHOULDER", "绕过肩膀"), delay: 0.4)]),
+        ]
+        steps = keys.enumerated().map { i, key in
+            var step = ReelStep(start: range.lowerBound + Double(i) * length, end: range.lowerBound + Double(i + 1) * length - 0.001)
+            step.title = key.0
+            step.subtitle = key.1
+            step.tip = key.2
+            step.marks = key.3
+            return step
+        }
+        if header == ReelPlan().header { header = ReelText("MY FOREHAND · 5 KEYS", "我的正手 · 5个要点") }
+    }
+}
+
+enum ReelAngles: String, Codable, CaseIterable, Identifiable {
+    case one, sideBySide, stacked, inset, three, four
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .one: "One"
+        case .sideBySide: "Side by side"
+        case .stacked: "Stacked"
+        case .inset: "Inset"
+        case .three: "Three"
+        case .four: "Four"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .one: "rectangle.portrait"
+        case .sideBySide: "rectangle.split.2x1"
+        case .stacked: "rectangle.split.1x2"
+        case .inset: "pip"
+        case .three: "rectangle.3.group"
+        case .four: "rectangle.split.2x2"
+        }
+    }
+}
+
+/// A stage camera, kept in a file.
+struct ReelCamera: Codable, Hashable {
+    var yaw: Double, pitch: Double, distance: Double, panX: Double, panY: Double
+
+    init(_ camera: StageCamera) {
+        yaw = camera.yaw
+        pitch = camera.pitch
+        distance = camera.distance
+        panX = camera.panX
+        panY = camera.panY
+    }
+
+    var camera: StageCamera {
+        var c = StageCamera(yaw: yaw, pitch: pitch, distance: distance)
+        c.panX = panX
+        c.panY = panY
+        return c
+    }
+}
+
+struct ReelStep: Codable, Hashable, Identifiable {
+    var id = UUID()
+    /// The stretch of the clip it shows (the clip's own seconds).
+    var start: Double
+    var end: Double
+    var title = ReelText("STEP", "要点")
+    var subtitle: ReelText = ""
+    /// A short tip in a pill, with a tick ("HAND UP"); empty: none.
+    var tip: ReelText = ""
+    var marks: [ReelMark] = []
+    /// The movement stops for this long (seconds) at its key moment, so the marks and the tip can be read.
+    var pause = 1.0
+    /// The key moment it stops at (the clip's seconds); nil, the step's end.
+    var pauseAt: Double?
+    /// How fast it plays: 1, as filmed; 0.5, half as fast.
+    var speed = 1.0
+    /// How the view moves through it: still, round the body, in, out, up.
+    var move = ReelMove.none
+    /// Comes in from dark (off: straight on from what was before, as one video).
+    var fade = false
+
+    init(start: Double, end: Double) {
+        self.start = start
+        self.end = end
+    }
+
+    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        start = try c.decode(Double.self, forKey: .start)
+        end = try c.decode(Double.self, forKey: .end)
+        title = try c.decodeIfPresent(ReelText.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(ReelText.self, forKey: .subtitle) ?? ""
+        tip = try c.decodeIfPresent(ReelText.self, forKey: .tip) ?? ""
+        marks = try c.decodeIfPresent([ReelMark].self, forKey: .marks) ?? []
+        pause = try c.decodeIfPresent(Double.self, forKey: .pause) ?? 1
+        pauseAt = try c.decodeIfPresent(Double.self, forKey: .pauseAt)
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 1
+        move = try c.decodeIfPresent(ReelMove.self, forKey: .move) ?? .none
+        fade = try c.decodeIfPresent(Bool.self, forKey: .fade) ?? false
+    }
+
+    /// Where it stops, kept inside it.
+    var stop: Double { min(end, max(start, pauseAt ?? end)) }
+}
+
+/// How the reel's view moves through a step, slowly, from where it was set to look from.
+enum ReelMove: String, Codable, CaseIterable, Identifiable {
+    case none, orbitLeft, orbitRight, pushIn, pullOut, rise
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .none: "Still"
+        case .orbitLeft: "Round to the left"
+        case .orbitRight: "Round to the right"
+        case .pushIn: "Push in"
+        case .pullOut: "Pull out"
+        case .rise: "Rise"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .none: "camera"
+        case .orbitLeft: "arrow.counterclockwise"
+        case .orbitRight: "arrow.clockwise"
+        case .pushIn: "plus.magnifyingglass"
+        case .pullOut: "minus.magnifyingglass"
+        case .rise: "arrow.up.to.line"
+        }
+    }
+
+    /// The view `share` of the way through the move (eased in and out), from `camera`.
+    func apply(to camera: StageCamera, at share: Double) -> StageCamera {
+        let t = Ease.inOut(share)
+        var c = camera
+        switch self {
+        case .none: break
+        case .orbitLeft: c.yaw -= 0.6 * t
+        case .orbitRight: c.yaw += 0.6 * t
+        case .pushIn: c.distance *= 1 - 0.32 * t
+        case .pullOut: c.distance *= 1 + 0.35 * t
+        case .rise: c.pitch = min(1.4, c.pitch + 0.45 * t)
+        }
+        return c
+    }
+
+    /// Where the view was set to look from, given where it looks `share` of the way through.
+    func undo(_ camera: StageCamera, at share: Double) -> StageCamera {
+        let t = Ease.inOut(share)
+        var c = camera
+        switch self {
+        case .none: break
+        case .orbitLeft: c.yaw += 0.6 * t
+        case .orbitRight: c.yaw -= 0.6 * t
+        case .pushIn: c.distance /= 1 - 0.32 * t
+        case .pullOut: c.distance /= 1 + 0.35 * t
+        case .rise: c.pitch -= 0.45 * t
+        }
+        return c
+    }
+}
+
+/// The whole movement, played before the steps or after them.
+struct ReelBookend: Codable, Hashable {
+    var on = true
+    /// Its title, at the top as a step's is ("ALCARAZ'S FOREHAND SECRET"); at the end, empty says the
+    /// opening's title again.
+    var title: ReelText = ""
+    /// The line under the title ("Watch it first").
+    var subtitle: ReelText = ""
+    var speed = 1.0
+    /// A moment of dark between it and the steps: the opening's at its end, the ending's at its start
+    /// (off: straight on, as one video).
+    var fade = true
+
+    init(title: ReelText, subtitle: ReelText = "", on: Bool = true) {
+        self.title = title
+        self.subtitle = subtitle
+        self.on = on
+    }
+
+    private enum Keys: String, CodingKey { case on, title, subtitle, speed, fade }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? true
+        title = try c.decodeIfPresent(ReelText.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(ReelText.self, forKey: .subtitle) ?? ""
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 1
+        fade = try c.decodeIfPresent(Bool.self, forKey: .fade) ?? true
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(on, forKey: .on)
+        try c.encode(title, forKey: .title)
+        try c.encode(subtitle, forKey: .subtitle)
+        try c.encode(speed, forKey: .speed)
+        try c.encode(fade, forKey: .fade)
+    }
+}
+
+// MARK: The reel's own time
+
+/// The reel laid out in time: the opening, each step (playing up to its key moment, stopping there,
+/// playing on), and the ending. Says, for any moment of the reel, which part it's in and which moment
+/// of the clip shows.
+struct ReelTimeline {
+    enum Part: Hashable {
+        case intro, step(Int), outro
+    }
+
+    struct Piece {
+        var part: Part
+        var start: Double
+        var length: Double
+        var from: Double
+        var to: Double
+    }
+
+    struct Moment {
+        var part: Part
+        /// The clip's seconds shown.
+        var clip: Double
+        /// Seconds since the part began, in the reel.
+        var local: Double
+        /// How far into the dip between parts (0: none, 1: dark).
+        var dip: Double
+        /// How long the part is, in the reel.
+        var length: Double = 0
+        /// How far through the part (0 to 1).
+        var share: Double { length > 0 ? min(1, max(0, local / length)) : 0 }
+    }
+
+    private(set) var pieces: [Piece] = []
+    private(set) var parts: [(part: Part, start: Double, length: Double)] = []
+    /// The parts that come in from dark (the rest follow straight on, as one video).
+    private(set) var fadesIn: Set<Part> = []
+    var duration: Double { parts.last.map { $0.start + $0.length } ?? 0 }
+
+    /// The seconds the dark dip between parts takes each side.
+    static let dip = 0.14
+
+    init(_ plan: ReelPlan, range: ClosedRange<Double>) {
+        var t = 0.0
+        func add(_ part: Part, _ from: Double, _ to: Double, speed: Double) {
+            let length = to == from ? 0 : (to - from) / max(0.05, speed)
+            guard length > 0.001 else { return }
+            pieces.append(Piece(part: part, start: t, length: length, from: from, to: to))
+            t += length
+        }
+        func hold(_ part: Part, at: Double, for seconds: Double) {
+            guard seconds > 0.001 else { return }
+            pieces.append(Piece(part: part, start: t, length: seconds, from: at, to: at))
+            t += seconds
+        }
+        func open(_ part: Part, _ body: () -> Void) {
+            let start = t
+            body()
+            if t > start { parts.append((part, start, t - start)) }
+        }
+        if plan.intro.on { open(.intro) { add(.intro, range.lowerBound, range.upperBound, speed: plan.intro.speed) } }
+        for (i, step) in plan.steps.enumerated() {
+            open(.step(i)) {
+                add(.step(i), step.start, step.stop, speed: step.speed)
+                hold(.step(i), at: step.stop, for: step.pause)
+                add(.step(i), step.stop, step.end, speed: step.speed)
+            }
+        }
+        if plan.outro.on { open(.outro) { add(.outro, range.lowerBound, range.upperBound, speed: plan.outro.speed) } }
+        for (i, step) in plan.steps.enumerated() where step.fade { fadesIn.insert(.step(i)) }
+        // (The opening goes to dark at its end: what follows comes in from it.)
+        if plan.intro.on, plan.intro.fade, parts.count > 1, parts[0].part == .intro { fadesIn.insert(parts[1].part) }
+        if plan.outro.fade { fadesIn.insert(.outro) }
+    }
+
+    func start(of part: Part) -> Double? { parts.first { $0.part == part }?.start }
+
+    func at(_ time: Double) -> Moment? {
+        guard let last = pieces.last else { return nil }
+        let t = min(max(0, time), duration)
+        let piece = pieces.last { $0.start <= t } ?? last
+        let share = piece.length > 0 ? min(1, (t - piece.start) / piece.length) : 0
+        let clip = piece.from + (piece.to - piece.from) * share
+        let part = parts.first { $0.part == piece.part } ?? (piece.part, piece.start, piece.length)
+        let local = t - part.start
+        // Dark for a moment before a part that comes in from dark (not before the first).
+        var dip = 0.0
+        if part.start > 0.001, fadesIn.contains(part.part) { dip = max(dip, 1 - local / Self.dip) }
+        if let at = parts.firstIndex(where: { $0.part == part.part }), at + 1 < parts.count, fadesIn.contains(parts[at + 1].part) {
+            dip = max(dip, 1 - (part.start + part.length - t) / Self.dip)
+        }
+        return Moment(part: piece.part, clip: clip, local: local, dip: max(0, dip), length: part.length)
+    }
+}
+
+/// Plays a reel in its own time, frame by frame, round and round.
+@MainActor @Observable
+final class ReelPlayer {
+    var time = 0.0
+    private(set) var playing = false
+    private var task: Task<Void, Never>?
+    /// The reel's song, heard while it plays.
+    var music: ReelMusic? {
+        didSet { if music != oldValue { hear(total: lastTotal) } }
+    }
+    private let sound = ReelSound()
+    private var lastTotal = 0.0
+
+    private func hear(total: Double) {
+        lastTotal = total
+        sound.follow(music, time: time, total: total, playing: playing)
+    }
+
+    func play(length: @escaping @MainActor () -> Double) {
+        guard !playing else { return }
+        playing = true
+        if time >= length() - 0.01 { time = 0 }
+        hear(total: length())
+        task = Task { [weak self] in
+            var last = ContinuousClock.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(15))
+                guard let self, self.playing else { return }
+                let now = ContinuousClock.now
+                let step = now - last
+                last = now
+                let total = length()
+                guard total > 0 else { continue }
+                self.time += Double(step.components.seconds) + Double(step.components.attoseconds) / 1e18
+                if self.time >= total { self.time = 0 }
+                self.hear(total: total)
+            }
+        }
+    }
+
+    func pause() {
+        playing = false
+        task?.cancel()
+        task = nil
+        hear(total: lastTotal)
+    }
+
+    /// Quiet for good (the reel closed).
+    func stop() {
+        pause()
+        sound.stop()
+    }
+
+    func toggle(length: @escaping @MainActor () -> Double) { playing ? pause() : play(length: length) }
+
+    func seek(_ t: Double) { time = max(0, t) }
+}
+
+/// A mark over the body, following a joint.
+struct ReelMark: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var kind: Kind
+    /// The joint it's at (its whole name, `RightHand`, or `racket`).
+    var joint: String
+    /// A second joint: where an arrow or a line goes to, or which way a halo faces.
+    var to: String?
+    /// Words beside it (a guide line's "HEAD", a tag's).
+    var label: ReelText = ""
+    var motion = Motion.draw
+    /// How big: a ring's or a halo's radius, a swing's reach (metres); a trail's length (seconds).
+    var size = 0.14
+    /// Seconds after its step starts that it comes in.
+    var delay = 0.15
+    var dashed = false
+
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        case ring, halo, burst, arrow, swing, guide, plumb, trail, angle, tag
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .ring: "Ring"
+            case .halo: "Halo (3D)"
+            case .burst: "Impact"
+            case .arrow: "Arrow"
+            case .swing: "Swing arrow (3D)"
+            case .guide: "Guide line"
+            case .plumb: "Line to the floor"
+            case .trail: "Trail"
+            case .angle: "Angle"
+            case .tag: "Tag"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .ring: "circle"
+            case .halo: "circle.dashed"
+            case .burst: "sun.max"
+            case .arrow: "arrow.up.right"
+            case .swing: "arrow.trianglehead.counterclockwise"
+            case .guide: "minus"
+            case .plumb: "arrow.down.to.line"
+            case .trail: "scribble"
+            case .angle: "angle"
+            case .tag: "tag"
+            }
+        }
+        var help: String {
+            switch self {
+            case .ring: "A ring round a joint that follows it, with a pulse going out."
+            case .halo: "A ring in space round a joint, tilted as the view turns: round the racket or the hand, like an orbit."
+            case .burst: "A burst of rays at a joint: for contact."
+            case .arrow: "An arrow that curves from one joint to another (or out from one)."
+            case .swing: "A curved arrow round a joint, in space: the way the arm or the body turns."
+            case .guide: "A dashed line across the picture at a joint's height, with words: \"HEAD\", \"BALL HEIGHT\"."
+            case .plumb: "A dashed line straight down from a joint to the floor: in line with the front foot."
+            case .trail: "A glowing trail behind a joint: where it has just been."
+            case .angle: "The joint's true angle in space, with an arc and its degrees."
+            case .tag: "A pill with a tick and words, pointing at a joint."
+            }
+        }
+        /// The joint a new mark of this kind starts at, for a right-hander.
+        var startJoint: String {
+            switch self {
+            case .ring, .burst, .arrow, .trail, .tag: "RightHand"
+            case .halo: StageEditing.racket
+            case .swing: "Spine2"
+            case .guide: "HeadTop_End"
+            case .plumb: "RightHand"
+            case .angle: "RightForeArm"
+            }
+        }
+        var startSize: Double {
+            switch self {
+            case .ring: 0.12
+            case .halo: 0.34
+            case .burst: 0.12
+            case .swing: 0.42
+            case .trail: 0.45
+            default: 0.14
+            }
+        }
+    }
+
+    enum Motion: String, Codable, CaseIterable, Identifiable {
+        case draw, pop, pulse, fade
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .draw: "Draws on"
+            case .pop: "Pops in"
+            case .pulse: "Pulses"
+            case .fade: "Fades in"
+            }
+        }
+    }
+
+    init(kind: Kind, joint: String? = nil) {
+        self.kind = kind
+        self.joint = joint ?? kind.startJoint
+        size = kind.startSize
+        switch kind {
+        case .guide: label = ReelText("HEAD", "头部")
+        case .tag: label = ReelText("HAND UP", "手抬起")
+        case .burst: motion = .pop
+        default: break
+        }
+        dashed = kind == .plumb || kind == .guide
+    }
+}
+
+/// The joints a mark can be put at, by name.
+enum ReelJoints {
+    static let all: [(joint: String, name: String)] = [
+        ("HeadTop_End", "Top of the head"), ("Head", "Head"), ("Neck", "Neck"), ("Spine2", "Chest"), ("Hips", "Hips"),
+        ("RightArm", "Right shoulder"), ("RightForeArm", "Right elbow"), ("RightHand", "Right hand"),
+        ("LeftArm", "Left shoulder"), ("LeftForeArm", "Left elbow"), ("LeftHand", "Left hand"),
+        ("RightUpLeg", "Right hip"), ("RightLeg", "Right knee"), ("RightFoot", "Right ankle"), ("RightToe_End", "Right toes"),
+        ("LeftUpLeg", "Left hip"), ("LeftLeg", "Left knee"), ("LeftFoot", "Left ankle"), ("LeftToe_End", "Left toes"),
+        (StageEditing.racket, "Racket head"),
+    ]
+
+    static func name(_ joint: String) -> String { all.first { $0.joint == joint }?.name ?? joint }
+
+    /// The joints either side of one, for its angle (the elbow: the shoulder and the hand).
+    static func neighbours(_ joint: String) -> (String, String)? {
+        let side = joint.hasPrefix("Left") ? "Left" : "Right"
+        switch joint.replacingOccurrences(of: side, with: "") {
+        case "ForeArm": return (side + "Arm", side + "Hand")
+        case "Arm": return ("Spine2", side + "ForeArm")
+        case "Leg": return (side + "UpLeg", side + "Foot")
+        case "UpLeg": return ("Spine", side + "Leg")
+        case "Foot": return (side + "Leg", side + "Toe_End")
+        case "Hand": return (side + "ForeArm", StageEditing.racket)
+        default: return nil
+        }
+    }
+}
+
+// MARK: Easing
+
+enum Ease {
+    static func clamp(_ x: Double) -> Double { min(1, max(0, x)) }
+    static func out(_ x: Double) -> Double { let p = 1 - clamp(x); return 1 - p * p * p }
+    static func inOut(_ x: Double) -> Double { let p = clamp(x); return p * p * (3 - 2 * p) }
+    /// Over and back, as a spring settles.
+    static func back(_ x: Double) -> Double {
+        let p = clamp(x) - 1, s = 1.9
+        return 1 + p * p * ((s + 1) * p + s)
+    }
+}
+
+// MARK: The marks over the stage
+
+/// The marks of the step shown, drawn over one view of the stage.
+struct ReelMarks: View {
+    let projection: StageProjection
+    let step: ReelStep?
+    /// Seconds into the step.
+    let time: Double
+    let figure: String
+    /// Where a joint was over the moments before: for trails (its poses, with how far it had travelled).
+    let history: (Double) -> [(pose: Pose3D, shift: Vec3)]
+    /// How big things are drawn: the canvas's width over 360.
+    let scale: CGFloat
+    /// The hand that holds the racket (`RightHand`): racket marks go to it where there's no racket.
+    var hand = "RightHand"
+    var language = ReelLanguage.en
+    var color = Theme.accent
+    /// Where words and tags may go (its own points): clear of the apps' buttons. Nil: anywhere in it.
+    var safe: CGRect?
+
+    private var room: CGRect { safe ?? CGRect(origin: .zero, size: projection.size).insetBy(dx: 6, dy: 6) }
+
+    var body: some View {
+        ZStack {
+            if let step {
+                ForEach(step.marks) { mark in
+                    let p = (time - mark.delay) / 0.55
+                    if p > 0 { draw(mark, progress: p) }
+                }
+            }
+        }
+    }
+
+    /// A mark `progress` in (0 to 1 while it comes in; more after).
+    @ViewBuilder private func draw(_ mark: ReelMark, progress p: Double) -> some View {
+        let shown: Double = mark.motion == .draw ? Ease.out(p) : 1
+        let fade: Double = mark.motion == .fade ? Ease.out(p) : (mark.motion == .draw ? min(1, p * 4) : min(1, p * 3))
+        let grow: Double = mark.motion == .pop ? Ease.back(p) : 1
+        let pulse: Double = mark.motion == .pulse ? 1 + 0.08 * sin((time - mark.delay) * 2 * .pi * 1.3) : 1
+        let line = 1.9 * scale
+        Group {
+            switch mark.kind {
+            case .ring: ring(mark, shown: shown, grow: grow * pulse, line: line)
+            case .halo: halo(mark, shown: shown, line: line)
+            case .burst: burst(mark, grow: grow * pulse, line: line)
+            case .arrow: arrow(mark, shown: shown, line: line)
+            case .swing: swing(mark, shown: shown, line: line)
+            case .guide: guide(mark, shown: shown, line: line)
+            case .plumb: plumb(mark, shown: shown, line: line)
+            case .trail: trail(mark, line: line)
+            case .angle: angle(mark, shown: shown, line: line)
+            case .tag: tag(mark, grow: grow, line: line)
+            }
+        }
+        .opacity(fade)
+    }
+
+    /// A joint's place; the racket's, where there's none, is the hand that holds it.
+    private func world(_ joint: String) -> SIMD3<Float>? {
+        projection.world(joint, of: figure) ?? (joint == StageEditing.racket ? projection.world(hand, of: figure) : nil)
+    }
+    private func point(_ joint: String) -> CGPoint? { world(joint).flatMap { projection.screen($0) } }
+
+    private func stroke(_ dashed: Bool, _ width: CGFloat) -> StrokeStyle {
+        StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round,
+                    dash: dashed ? [width * 2.6, width * 2.2] : [], dashPhase: dashed ? -CGFloat(time) * width * 9 : 0)
+    }
+
+    /// A glowing line: the colour, a bright core, and a soft light round it.
+    private func glowing<S: Shape>(_ shape: S, style: StrokeStyle) -> some View {
+        ZStack {
+            shape.stroke(color, style: style)
+                .shadow(color: color.opacity(0.9), radius: 2.5 * scale)
+                .shadow(color: color.opacity(0.35), radius: 7 * scale)
+            shape.stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: style.lineWidth * 0.32, lineCap: .round, lineJoin: .round,
+                                                                       dash: style.dash, dashPhase: style.dashPhase))
+        }
+    }
+
+    // A ring round the joint, sized in metres, with a pulse going out from it.
+    @ViewBuilder private func ring(_ mark: ReelMark, shown: Double, grow: Double, line: CGFloat) -> some View {
+        if let at = point(mark.joint), let w = world(mark.joint) {
+            let r = CGFloat(mark.size) * projection.pointsPerMetre(at: w) * grow
+            let wave = (time - mark.delay).truncatingRemainder(dividingBy: 1.4) / 1.4
+            ZStack {
+                glowing(Circle().trim(from: 0, to: shown).rotation(.degrees(-90)), style: stroke(mark.dashed, line))
+                    .frame(width: 2 * r, height: 2 * r)
+                Circle().stroke(color.opacity(0.7 * (1 - wave)), lineWidth: line * 0.6)
+                    .frame(width: 2 * r * (1 + 0.6 * wave), height: 2 * r * (1 + 0.6 * wave))
+                    .opacity(shown >= 1 ? 1 : 0)
+            }
+            .position(at)
+        }
+    }
+
+    // A ring in space round the joint (or the racket's head), across the line to `to` (else lying flat).
+    @ViewBuilder private func halo(_ mark: ReelMark, shown: Double, line: CGFloat) -> some View {
+        if let centre = world(mark.joint) {
+            let normal: SIMD3<Float> = {
+                if let to = mark.to, let other = world(to), simd_length(other - centre) > 0.01 { return simd_normalize(other - centre) }
+                if mark.joint == StageEditing.racket, projection.world(mark.joint, of: figure) != nil, let held = world(hand) { return simd_normalize(centre - held) }
+                return [0.25, 1, 0.1]
+            }()
+            let points = projection.ring(at: centre, radius: Float(mark.size), normal: normal, points: 96)
+            glowing(Polyline(points: points).trim(from: 0, to: shown), style: stroke(mark.dashed, line))
+        }
+    }
+
+    // A burst of rays round a circle, turning slowly.
+    @ViewBuilder private func burst(_ mark: ReelMark, grow: Double, line: CGFloat) -> some View {
+        if let at = point(mark.joint), let w = world(mark.joint) {
+            let r = CGFloat(mark.size) * projection.pointsPerMetre(at: w) * 0.6 * grow
+            let turn = Angle.degrees((time - mark.delay) * 18)
+            ZStack {
+                glowing(Circle(), style: stroke(false, line)).frame(width: 2 * r, height: 2 * r)
+                glowing(Rays(count: 10, inner: 1.35, outer: 2.0), style: stroke(false, line))
+                    .frame(width: 2 * r, height: 2 * r)
+                    .rotationEffect(turn)
+                Circle().fill(Color.white.opacity(0.9)).frame(width: r * 0.45, height: r * 0.45)
+                    .shadow(color: color, radius: 8 * scale)
+            }
+            .position(at)
+        }
+    }
+
+    // An arrow curving from the joint to `to`, or out from the joint up and to the right.
+    @ViewBuilder private func arrow(_ mark: ReelMark, shown: Double, line: CGFloat) -> some View {
+        if let a = point(mark.joint) {
+            let b = mark.to.flatMap(point) ?? CGPoint(x: a.x + 90 * scale, y: a.y - 60 * scale)
+            let curve = Self.curve(from: a, to: b, bend: 0.28)
+            arrowed(Array(curve), shown: shown, dashed: mark.dashed, line: line)
+        }
+    }
+
+    // A curved arrow round a joint, in space: most of a turn, lying flat round it.
+    @ViewBuilder private func swing(_ mark: ReelMark, shown: Double, line: CGFloat) -> some View {
+        if let centre = world(mark.joint) {
+            // (Round the body, tipped towards the view so it reads as a curve, not a line seen edge-on.)
+            let normal = simd_normalize(SIMD3<Float>(0, 1, 0) - projection.forward * 0.9)
+            let ring = projection.ring(at: centre, radius: Float(mark.size), normal: normal, points: 72)
+            arrowed(Array(ring.prefix(Int(Double(ring.count) * 0.72))), shown: shown, dashed: mark.dashed, line: line)
+        }
+    }
+
+    // A line across the picture at the joint's height, with its words at the right.
+    @ViewBuilder private func guide(_ mark: ReelMark, shown: Double, line: CGFloat) -> some View {
+        if let at = point(mark.joint) {
+            let right = room.maxX
+            let label = mark.label[language]
+            let room = label.isEmpty ? 0 : label.reduce(CGFloat(14)) { $0 + ($1.unicodeScalars.first!.value > 0x2E80 ? 13 : 8.5) } * scale
+            let from = CGPoint(x: projection.size.width * 0.06, y: at.y)
+            let to = CGPoint(x: from.x + (right - room - 8 * scale - from.x) * shown, y: at.y)
+            ZStack {
+                glowing(Polyline(points: [from, to]), style: stroke(mark.dashed, line * 0.8))
+                if !label.isEmpty {
+                    Text(label.uppercased())
+                        .font(.system(size: 11 * scale, weight: .heavy).width(.expanded))
+                        .tracking(1.2 * scale)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.7), radius: 3)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .frame(width: room, alignment: .leading)
+                        .position(x: right - room / 2, y: at.y)
+                        .opacity(Ease.out((shown - 0.8) / 0.2))
+                }
+            }
+        }
+    }
+
+    // A line straight down from the joint to the floor, with a tick at each end.
+    @ViewBuilder private func plumb(_ mark: ReelMark, shown: Double, line: CGFloat) -> some View {
+        if let top = point(mark.joint), var under = world(mark.joint), let floor = { under.y = 0; return projection.screen(under) }() {
+            let end = CGPoint(x: top.x + (floor.x - top.x) * shown, y: top.y + (floor.y - top.y) * shown)
+            let tick = 9 * scale
+            ZStack {
+                glowing(Polyline(points: [top, end]), style: stroke(mark.dashed, line * 0.8))
+                glowing(Polyline(points: [CGPoint(x: top.x - tick, y: top.y), CGPoint(x: top.x + tick, y: top.y)]), style: stroke(false, line * 0.8))
+                if shown >= 1 {
+                    glowing(Ellipse(), style: stroke(false, line * 0.7))
+                        .frame(width: 34 * scale, height: 10 * scale)
+                        .position(floor)
+                }
+            }
+        }
+    }
+
+    // Where the joint has just been: a trail, thin and faint at its tail.
+    @ViewBuilder private func trail(_ mark: ReelMark, line: CGFloat) -> some View {
+        let joint = mark.joint == StageEditing.racket && projection.world(mark.joint, of: figure) == nil ? hand : mark.joint
+        let points = projection.path(joint, of: figure, through: history(mark.size))
+        if points.count > 2 {
+            let n = points.count
+            ZStack {
+                ForEach(1..<n, id: \.self) { i in
+                    let k = Double(i) / Double(n - 1)
+                    Polyline(points: [points[i - 1], points[i]])
+                        .stroke(color.opacity(0.1 + 0.8 * k), style: StrokeStyle(lineWidth: line * (0.3 + 1.0 * k), lineCap: .round))
+                }
+            }
+            .shadow(color: color.opacity(0.8), radius: 3 * scale)
+            .shadow(color: color.opacity(0.3), radius: 8 * scale)
+        }
+    }
+
+    // The joint's angle in space: an arc between its two neighbours on the picture, and its degrees.
+    @ViewBuilder private func angle(_ mark: ReelMark, shown: Double, line: CGFloat) -> some View {
+        if let (n1, n2) = ReelJoints.neighbours(mark.joint), let v = world(mark.joint), let a = world(n1), let b = world(n2),
+           let at = point(mark.joint), let pa = point(n1), let pb = point(n2) {
+            let degrees = Double(acos(min(1, max(-1, simd_dot(simd_normalize(a - v), simd_normalize(b - v)))))) * 180 / .pi
+            let r = 30 * scale
+            let start = atan2(pa.y - at.y, pa.x - at.x), end = atan2(pb.y - at.y, pb.x - at.x)
+            let sweep = Self.turn(end - start)
+            let arc = (0...32).map { k -> CGPoint in
+                let t = start + sweep * CGFloat(k) / 32 * CGFloat(shown)
+                return CGPoint(x: at.x + cos(t) * r, y: at.y + sin(t) * r)
+            }
+            let middle = start + sweep / 2
+            ZStack {
+                glowing(Polyline(points: [pa, at, pb]), style: stroke(true, line * 0.6)).opacity(0.7)
+                glowing(Polyline(points: arc), style: stroke(false, line))
+                Text("\(Int((degrees * shown).rounded()))°")
+                    .font(.system(size: 15 * scale, weight: .heavy).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7 * scale).padding(.vertical, 3 * scale)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .overlay(Capsule().stroke(color, lineWidth: 1.5 * scale))
+                    .fixedSize()
+                    .position(x: at.x + cos(middle) * r * 2.1, y: at.y + sin(middle) * r * 2.1)
+            }
+        }
+    }
+
+    // A pill with a tick and words, beside the joint, with a short line to it.
+    @ViewBuilder private func tag(_ mark: ReelMark, grow: Double, line: CGFloat) -> some View {
+        if let at = point(mark.joint) {
+            let right = at.x < room.midX + room.width * 0.1
+            // Kept inside the safe part of the view (made smaller where it's narrow).
+            let wide = ReelPill.width(mark.label[language], scale: scale)
+            let fits = min(1, room.width / max(1, wide))
+            let half = wide * fits / 2
+            let wanted = at.x + (right ? 1 : -1) * 104 * scale
+            let pill = CGPoint(x: min(max(wanted, room.minX + half), room.maxX - half),
+                               y: min(max(at.y - 38 * scale, room.minY + 14 * scale), room.maxY - 14 * scale))
+            ZStack {
+                glowing(Polyline(points: [at, CGPoint(x: pill.x + (right ? -1 : 1) * min(52 * scale, half), y: pill.y)]), style: stroke(false, line * 0.6))
+                Circle().fill(color).frame(width: 9 * scale, height: 9 * scale).position(at)
+                    .shadow(color: color, radius: 6 * scale)
+                ReelPill(text: mark.label[language], scale: scale, color: color)
+                    .scaleEffect(grow * fits)
+                    .position(pill)
+            }
+        }
+    }
+
+    /// A line with an arrowhead at its end, drawn on as far as `shown`.
+    @ViewBuilder private func arrowed(_ points: [CGPoint], shown: Double, dashed: Bool, line: CGFloat) -> some View {
+        let drawn = Polyline.prefix(points, Double(shown))
+        if drawn.count > 1 {
+            let tip = drawn[drawn.count - 1]
+            let back = drawn[max(0, drawn.count - 4)]
+            ZStack {
+                glowing(Polyline(points: drawn), style: stroke(dashed, line))
+                glowing(ArrowHead(tip: tip, from: back, size: 13 * scale), style: stroke(false, line))
+            }
+        }
+    }
+
+    /// An angle brought within half a turn either way.
+    static func turn(_ a: CGFloat) -> CGFloat { a > .pi ? a - 2 * .pi : a < -.pi ? a + 2 * .pi : a }
+
+    /// A curve from one point to another, bowed to one side by `bend` of the way between them.
+    static func curve(from a: CGPoint, to b: CGPoint, bend: CGFloat) -> [CGPoint] {
+        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        let dx = b.x - a.x, dy = b.y - a.y
+        let control = CGPoint(x: mid.x + dy * bend, y: mid.y - dx * bend)
+        return (0...40).map { k in
+            let t = CGFloat(k) / 40, u = 1 - t
+            return CGPoint(x: u * u * a.x + 2 * u * t * control.x + t * t * b.x, y: u * u * a.y + 2 * u * t * control.y + t * t * b.y)
+        }
+    }
+}
+
+/// Lines through points.
+struct Polyline: Shape {
+    var points: [CGPoint]
+
+    func path(in rect: CGRect) -> Path {
+        Path { p in
+            guard let first = points.first else { return }
+            p.move(to: first)
+            for point in points.dropFirst() { p.addLine(to: point) }
+        }
+    }
+
+    /// The first `fraction` of the way along the points.
+    static func prefix(_ points: [CGPoint], _ fraction: Double) -> [CGPoint] {
+        guard points.count > 1, fraction < 1 else { return points }
+        let lengths = zip(points, points.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }
+        var left = lengths.reduce(0, +) * CGFloat(max(0, fraction))
+        var out = [points[0]]
+        for (i, length) in lengths.enumerated() {
+            if left >= length {
+                out.append(points[i + 1])
+                left -= length
+            } else {
+                let t = length > 0 ? left / length : 0
+                out.append(CGPoint(x: points[i].x + (points[i + 1].x - points[i].x) * t, y: points[i].y + (points[i + 1].y - points[i].y) * t))
+                break
+            }
+        }
+        return out
+    }
+}
+
+/// An open arrowhead at `tip`, pointing away from `from`.
+struct ArrowHead: Shape {
+    var tip: CGPoint
+    var from: CGPoint
+    var size: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let a = atan2(tip.y - from.y, tip.x - from.x)
+        return Path { p in
+            p.move(to: CGPoint(x: tip.x - cos(a - 0.5) * size, y: tip.y - sin(a - 0.5) * size))
+            p.addLine(to: tip)
+            p.addLine(to: CGPoint(x: tip.x - cos(a + 0.5) * size, y: tip.y - sin(a + 0.5) * size))
+        }
+    }
+}
+
+/// Rays out from a circle: from `inner` to `outer` times its radius.
+struct Rays: Shape {
+    var count: Int
+    var inner: CGFloat
+    var outer: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let c = CGPoint(x: rect.midX, y: rect.midY), r = min(rect.width, rect.height) / 2
+        return Path { p in
+            for k in 0..<count {
+                let a = CGFloat(k) / CGFloat(count) * 2 * .pi
+                p.move(to: CGPoint(x: c.x + cos(a) * r * inner, y: c.y + sin(a) * r * inner))
+                p.addLine(to: CGPoint(x: c.x + cos(a) * r * outer, y: c.y + sin(a) * r * outer))
+            }
+        }
+    }
+}
+
+/// A pill with a tick and words in it.
+struct ReelPill: View {
+    let text: String
+    let scale: CGFloat
+    var color = Theme.accent
+    var size: CGFloat = 14
+    var font = ReelFont.condensed
+
+    /// About how wide it is (Chinese letters wider than English ones).
+    static func width(_ text: String, scale: CGFloat) -> CGFloat {
+        let letters = text.uppercased().reduce(CGFloat(0)) { sum, c in
+            sum + (c.unicodeScalars.first.map { $0.value >= 0x2E80 } == true ? 14.6 : 8.6)
+        }
+        return (letters + 14 + 6 + 22) * scale
+    }
+
+    var body: some View {
+        HStack(spacing: 6 * scale) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: size * scale, weight: .bold))
+            Text(text.uppercased())
+                .font(font.font(size * scale, weight: .heavy))
+                .tracking(0.6 * scale)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 11 * scale).padding(.vertical, 6 * scale)
+        .background(
+            Capsule().fill(LinearGradient(colors: [color, color.opacity(0.78)], startPoint: .top, endPoint: .bottom)))
+        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1 * scale))
+        .shadow(color: color.opacity(0.7), radius: 10 * scale)
+        .fixedSize()
+    }
+}
+
+// MARK: Titles
+
+/// The words over the reel: the header and the progress along the top; in a step its number and its
+/// title (lettered in 3D, swinging in), the line under it and its tip; the opening's and the ending's
+/// title and line in the same place, and the closing line.
+struct ReelTitles: View {
+    let plan: ReelPlan
+    let part: ReelTimeline.Part
+    /// Seconds into the part shown.
+    let time: Double
+    let scale: CGFloat
+    var color = Theme.accent
+
+    private var look: ReelWords { plan.look }
+    private func tint(_ role: ReelTextRole) -> Color? { look[role].color.map(ReelPanel.color) }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            // Darker behind the words, so they read over anything.
+            LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: (look.bottom + 40) * scale)
+                .frame(maxWidth: .infinity)
+            topLine
+                .frame(width: max(40, ReelFrame.size.width - look.top.x - 20) * scale, alignment: .leading)
+                .offset(x: look.top.x * scale, y: look.top.y * scale)
+            VStack(alignment: .leading, spacing: 0) {
+                switch part {
+                case .step(let index) where plan.steps.indices.contains(index):
+                    let step = plan.steps[index]
+                    // (With no ending played after the steps, the closing line comes on the last one.)
+                    words(badge: index + 1, title: step.title, subtitle: step.subtitle, tip: step.tip,
+                          ending: !plan.outro.on && index == plan.steps.count - 1)
+                case .intro:
+                    words(badge: nil, title: plan.intro.title, subtitle: plan.intro.subtitle, tip: "", ending: false)
+                case .outro:
+                    words(badge: nil, title: plan.endingTitle, subtitle: plan.outro.subtitle, tip: "", ending: true)
+                default:
+                    EmptyView()
+                }
+            }
+            .frame(width: max(60, ReelFrame.size.width - look.words.x - 14) * scale, alignment: .leading)
+            .offset(x: look.words.x * scale, y: look.words.y * scale)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The small line along the top, with the dots.
+    private var topLine: some View {
+        let style = look[.header]
+        let chinese = plan.language == .zh
+        return HStack(alignment: .center) {
+            // (Chinese at its own width: stretched and spaced, its letters drift apart.)
+            Text(plan.header[plan.language].uppercased())
+                .font(style.font.font(CGFloat(style.size + (chinese ? 1 : 0)) * scale, weight: .bold, wide: !chinese))
+                .tracking((chinese || style.font != .condensed ? 0.4 : 1.4) * scale)
+                .minimumScaleFactor(0.6)
+                .foregroundStyle(tint(.header) ?? .white.opacity(0.85))
+                .lineLimit(1)
+            Spacer(minLength: 8 * scale)
+            if plan.showsProgress, plan.steps.count > 1 { progress }
+        }
+    }
+
+    /// A part's words: its number (a step's), its title lettered in 3D, the line under it, its tip, and the
+    /// closing line where it comes.
+    @ViewBuilder private func words(badge: Int?, title: ReelText, subtitle: ReelText, tip: ReelText, ending showsEnding: Bool) -> some View {
+        let enter = Ease.out(time / 0.5)
+        let big = look[.title]
+        let size = CGFloat(big.size) * scale
+        HStack(alignment: .center, spacing: size * 0.24) {
+            if let badge {
+            Text("\(badge)")
+                .font(.system(size: size * 0.45, weight: .black).monospacedDigit())
+                .foregroundStyle(.white)
+                .frame(width: size * 0.78, height: size * 0.78)
+                .background(Circle().fill(LinearGradient(colors: [color, color.opacity(0.7)], startPoint: .top, endPoint: .bottom)))
+                .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1 * scale))
+                .shadow(color: color.opacity(0.8 * big.glow), radius: 8 * scale)
+                .scaleEffect(Ease.back(time / 0.45))
+            }
+            Title3D(text: title[plan.language], size: size, depth: big.depth ? size * 0.15 : 0, color: color,
+                    face: tint(.title) ?? .white, font: big.font, glow: big.glow)
+                .rotation3DEffect(.degrees(-75 * (1 - enter)), axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.6)
+                .opacity(enter)
+        }
+        if !subtitle[plan.language].isEmpty {
+            let style = look[.subtitle]
+            Text(subtitle[plan.language])
+                .font(style.font.font(CGFloat(style.size) * scale, weight: .semibold))
+                .foregroundStyle(tint(.subtitle) ?? .white.opacity(0.92))
+                .shadow(color: .black.opacity(0.6), radius: 4 * scale)
+                .padding(.top, 5 * scale)
+                .offset(y: 10 * scale * (1 - Ease.out((time - 0.15) / 0.45)))
+                .opacity(Ease.out((time - 0.15) / 0.45))
+        }
+        if !tip[plan.language].isEmpty {
+            let style = look[.tip]
+            ReelPill(text: tip[plan.language], scale: scale, color: tint(.tip) ?? color, size: CGFloat(style.size), font: style.font)
+                .padding(.top, 9 * scale)
+                .scaleEffect(Ease.back((time - 0.35) / 0.4), anchor: .leading)
+                .opacity(time > 0.35 ? 1 : 0)
+        }
+        if showsEnding, !plan.ending[plan.language].isEmpty {
+            ending
+                .padding(.top, 9 * scale)
+                .opacity(Ease.out((time - 0.8) / 0.4))
+                .offset(x: -14 * scale * (1 - Ease.out((time - 0.8) / 0.4)))
+        }
+    }
+
+    private var ending: some View {
+        let style = look[.ending]
+        return Text(plan.ending[plan.language].uppercased())
+            .font(style.font.font(CGFloat(style.size) * scale, weight: .heavy))
+            .tracking(0.5 * scale)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 9 * scale).padding(.vertical, 5 * scale)
+            .background(tint(.ending) ?? color, in: RoundedRectangle(cornerRadius: 4 * scale, style: .continuous))
+    }
+
+    /// A segment for each step: the one shown long and lit, the ones before lit; all lit at the end.
+    private var progress: some View {
+        let shown: Int = {
+            switch part {
+            case .intro: -1
+            case .step(let i): i
+            case .outro: plan.steps.count
+            }
+        }()
+        return HStack(spacing: 4 * scale) {
+            ForEach(plan.steps.indices, id: \.self) { i in
+                Capsule()
+                    .fill(i == shown ? color : Color.white.opacity(shown > i ? 0.75 : 0.3))
+                    .frame(width: (i == shown ? 16 : 5) * scale, height: 5 * scale)
+            }
+        }
+    }
+}
+
+/// Words lettered in 3D: a face (white) over sides stepping back in the accent's shades, a sheen across,
+/// and a glow. With no depth, flat.
+struct Title3D: View {
+    let text: String
+    let size: CGFloat
+    let depth: CGFloat
+    var color = Theme.accent
+    var face = Color.white
+    var font = ReelFont.condensed
+    var glow = 1.0
+
+    var body: some View {
+        let words = Text(text.uppercased()).font(font.font(size, weight: .black, narrow: true))
+        ZStack(alignment: .topLeading) {
+            // The sides: copies stepping down and right, darker as they go back.
+            if depth > 0 {
+                ForEach((1...12).reversed(), id: \.self) { i in
+                    let k = CGFloat(i) / 12
+                    words
+                        .foregroundStyle(color.mix(with: .black, by: 0.15 + 0.6 * k))
+                        .offset(x: depth * k * 0.5, y: depth * k)
+                }
+            }
+            // The face, with light falling from above.
+            words
+                .foregroundStyle(LinearGradient(colors: [face, face.mix(with: .black, by: 0.14)], startPoint: .top, endPoint: .bottom))
+            // A sheen across it: the same words laid over, so it falls on each line where it is.
+            words
+                .foregroundStyle(LinearGradient(colors: [.clear, .white.opacity(0.9), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .blendMode(.plusLighter)
+                .opacity(0.35)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .shadow(color: color.opacity(0.35 * glow), radius: size * 0.16)
+        .shadow(color: .black.opacity(0.6), radius: size * 0.05, y: size * 0.1)
+    }
+}

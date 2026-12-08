@@ -119,7 +119,7 @@ public struct ComparisonView: View {
                             if let reel, reel.running { ReelBar(reel: reel).padding(.horizontal, 12) }
                             // The timeline stays while drawing, to step to another frame; it steps
                             // aside while a snapshot is framed, so the box can reach the bottom.
-                            if snapBox == nil {
+                            if snapBox == nil && !(comparison.in3D && comparison.inReel) {
                                 Transport(comparison: comparison, part: .timeline)
                             }
                         }
@@ -170,6 +170,8 @@ public struct ComparisonView: View {
                             .transition(.move(edge: .top).combined(with: .opacity))
                         }
                     }
+                    // (A reel has its own play bar and its own undo: the comparison's bar steps aside.)
+                    if !(comparison.in3D && comparison.inReel) {
                     Transport(comparison: comparison, part: .bar, extras: phone ? AnyView(dockExtras) : nil,
                               sidebarShown: showsSidebar,
                               onSidebar: { withAnimation(.easeOut(duration: 0.2)) { showsSidebar.toggle() } },
@@ -180,6 +182,7 @@ public struct ComparisonView: View {
                                   rememberSnapBox()
                                   withAnimation(.easeOut(duration: 0.15)) { snapBox = nil }
                               })
+                    }
                 }
                 // The clips take what the sidebar leaves, however little: the sidebar is never squeezed
                 // or pushed off the window.
@@ -271,6 +274,15 @@ public struct ComparisonView: View {
         // Tab never reaches a keyboard shortcut on the Mac: the window takes it to move between controls.
         // Catch it first, unless someone is typing.
         .onAppear {
+            #if DEBUG
+            // Debug only: `Mimesis -Reel <angles,skin,floor,seconds>` opens the 3D on a reel (see `StagePane`).
+            if UserDefaults.standard.string(forKey: "Reel") != nil {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2))
+                    comparison.in3D = true
+                }
+            }
+            #endif
             guard tabMonitor == nil else { return }
             tabMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown]) { event in
                 let text = event.window?.firstResponder as? NSText
@@ -1150,7 +1162,7 @@ public struct ComparisonView: View {
     /// Everything a saved comparison keeps, so a change to any of it is remembered.
     private var snapshot: String {
         let clips = comparison.clips.map { clip in
-            "\(clip.url?.path ?? "-")|\(clip.trimStart)|\(clip.trimEnd ?? -1)|\(clip.syncs)|\(clip.speed ?? -1)|\(clip.engine.mirroredHorizontally)|\(clip.drawings.hashValue)|\(clip.notes.map { "\($0.time)\($0.text)" })|\(clip.cutout?.state == .ready)|\(clip.cutout?.boxed == true)|\(clip.cutout?.pickedAt.map { "\($0.time),\($0.point.x)" } ?? "-")|\(clip.layers.hashValue)|\(clip.hold.hashValue)|\(clip.racketLook.hashValue)|\(clip.bodySmooth)"
+            "\(clip.url?.path ?? "-")|\(clip.trimStart)|\(clip.trimEnd ?? -1)|\(clip.syncs)|\(clip.speed ?? -1)|\(clip.engine.mirroredHorizontally)|\(clip.drawings.hashValue)|\(clip.notes.map { "\($0.time)\($0.text)" })|\(clip.cutout?.state == .ready)|\(clip.cutout?.boxed == true)|\(clip.cutout?.pickedAt.map { "\($0.time),\($0.point.x)" } ?? "-")|\(clip.layers.hashValue)|\(clip.hold.hashValue)|\(clip.racketLook.hashValue)|\(clip.bodySmooth)|\(clip.reel?.hashValue ?? 0)"
         }
         return clips.joined(separator: ";") + "|\(comparison.layout)|\(comparison.linked)|\(comparison.linkedSpeed)"
             + "|\(comparison.takes.map { $0.map(\.url.lastPathComponent) })\(comparison.takeIndex)"
@@ -1168,8 +1180,24 @@ public struct ComparisonView: View {
                 await clip.open(url)
                 // Another video: its share of every segment starts afresh.
                 comparison.clipReplaced(index)
+                leave3DWithoutMovement()
             }
             if let time { await clip.engine.seekToTime(time) }
+        }
+    }
+
+    /// A video just opened with no body in 3D for it yet (none kept, none beside it, none in the
+    /// project), nor for the other clip: back to the videos, not an empty 3D waiting to be made.
+    private func leave3DWithoutMovement() {
+        guard comparison.in3D else { return }
+        func has3D(_ clip: Clip) -> Bool {
+            guard let url = clip.url else { return false }
+            if clip.motion != nil { return true }
+            let beside = url.deletingLastPathComponent().appendingPathComponent(StoredMotion.fileName(for: url.lastPathComponent))
+            return FileManager.default.fileExists(atPath: beside.path) || MotionTrack.hasKept(url: url)
+        }
+        if !comparison.clips.contains(where: has3D) {
+            withAnimation(.easeOut(duration: 0.2)) { comparison.in3D = false }
         }
     }
 

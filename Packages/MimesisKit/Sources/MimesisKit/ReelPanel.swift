@@ -1,0 +1,794 @@
+import MotionCore
+import MotionKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The reel's panel, down the side of the 3D: how it looks, its words, its steps and their marks.
+struct ReelPanel: View {
+    let clip: Clip
+    /// The clip's time shown now.
+    let now: Double
+    /// The hand that holds the racket (marks start on its side).
+    let hand: BodySide
+    /// Goes to a part of the reel (and stops there).
+    let goTo: (ReelTimeline.Part) -> Void
+    let close: () -> Void
+    /// Makes the reel a video, in these languages (nil: not on this device).
+    let export: (([ReelLanguage]) -> Void)?
+    /// Whether a video's being made now.
+    let exporting: Bool
+    @Binding var chosenStep: UUID?
+    @Binding var chosenMark: UUID?
+    @State private var pickingSong = false
+    @State private var songProblem: String?
+    @State private var styledRole = ReelTextRole.title
+
+    private var plan: Binding<ReelPlan> {
+        Binding(get: { clip.reel ?? ReelPlan() }, set: { clip.reel = $0 })
+    }
+    private var range: ClosedRange<Double> { clip.trimStart...max(clip.trimStart + 0.1, clip.end) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Label("Reel", systemImage: "film.stack")
+                        .font(.system(size: 15, weight: .bold))
+                    Spacer()
+                    if let export {
+                        Menu {
+                            Button("In English") { export([.en]) }
+                                .help("A video of the reel with its English words only.")
+                            Button("In Chinese (中文)") { export([.zh]) }
+                                .help("A video of the reel with its Chinese words only.")
+                            Divider()
+                            Button("Both, into a folder") { export([.en, .zh]) }
+                                .help("Two videos, one in each language, side by side in a folder you choose.")
+                        } label: {
+                            Label("Export", systemImage: "square.and.arrow.up")
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .foregroundStyle(Theme.onAccent)
+                                .background(Theme.accent, in: Capsule())
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .disabled(exporting || plan.wrappedValue.steps.isEmpty && !plan.wrappedValue.intro.on)
+                        .help("Make the reel an upright video (1080 × 1920, 30 frames a second, MP4), as it plays here: in English, in Chinese, or both.")
+                    }
+                    Button("Done", action: close)
+                        .buttonStyle(ChipStyle(active: false))
+                        .help("Leave the reel and go back to the 3D as it was. The reel is kept with the clip.")
+                }
+                languageSwitch
+                look
+                words
+                textStyle
+                bookends
+                music
+                steps
+                if let index = plan.wrappedValue.steps.firstIndex(where: { $0.id == chosenStep }) {
+                    stepEditor(index)
+                }
+            }
+            .padding(14)
+        }
+        .scrollIndicators(.hidden)
+        .foregroundStyle(.white)
+        .background(Theme.canvas)
+    }
+
+    // MARK: Language
+
+    private var languageSwitch: some View {
+        let missing = plan.wrappedValue.texts.filter(\.untranslated).count
+        return card("Language") {
+            Picker("Language", selection: plan.language) {
+                ForEach(ReelLanguage.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .help("Which version the reel shows: in English or in Chinese, each with its own words only. Every piece of words has both.")
+            if missing > 0 {
+                Label("\(missing) piece\(missing == 1 ? "" : "s") of words in one language only", systemImage: "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .help("Marked with the same sign beside them: fill in the other language, or the other version shows nothing there.")
+            }
+        }
+    }
+
+    // MARK: Look
+
+    private var look: some View {
+        card("Look") {
+            Text("Mannequin").font(.caption).foregroundStyle(Theme.secondary)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                ForEach(StageSkin.allCases) { skin in
+                    tile(skin.title, on: plan.wrappedValue.skin == skin, swatch: Self.swatch(skin)) { plan.wrappedValue.skin = skin }
+                        .help(Self.help(skin))
+                }
+            }
+            HStack(spacing: 8) {
+                Text("Colour").font(.caption).foregroundStyle(Theme.secondary)
+                Spacer()
+                ColorPicker("", selection: bodyColor, supportsOpacity: false)
+                    .labelsHidden()
+                    .help("The mannequin's colour: the grid's lines, the clay, the glow, the metal's tint.")
+                Button { plan.wrappedValue.bodyColor = nil } label: { Image(systemName: "arrow.counterclockwise") }
+                    .buttonStyle(.plain)
+                    .disabled(plan.wrappedValue.bodyColor == nil)
+                    .help("Back to the look's own colour.")
+            }
+            HStack(spacing: 6) {
+                ForEach(Self.swatches, id: \.self) { hex in
+                    Button { plan.wrappedValue.bodyColor = hex } label: {
+                        Circle().fill(Self.color(hex))
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().stroke(plan.wrappedValue.bodyColor == hex ? Color.white : Color.white.opacity(0.2),
+                                                     lineWidth: plan.wrappedValue.bodyColor == hex ? 2 : 1))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Make the mannequin this colour.")
+                }
+            }
+            Text("Floor").font(.caption).foregroundStyle(Theme.secondary).padding(.top, 4)
+            HStack(spacing: 6) {
+                ForEach(StageFloor.allCases) { floor in
+                    Button(floor.title) { plan.wrappedValue.floor = floor }
+                        .buttonStyle(ChipStyle(active: plan.wrappedValue.floor == floor))
+                        .help(Self.help(floor))
+                }
+            }
+            if plan.wrappedValue.floor == .court || plan.wrappedValue.floor == .studio {
+                HStack {
+                    Text(plan.wrappedValue.floor == .court ? "Court faces" : "Light faces").font(.caption).foregroundStyle(Theme.secondary)
+                    Slider(value: plan.courtTurn, in: -180...180, step: 5)
+                        .controlSize(.small)
+                        .help("Turn the court round the player. In the middle the court lies in front of the player, who faces the net.")
+                    Text("\(Int(plan.wrappedValue.courtTurn))°").font(.caption.monospacedDigit()).frame(width: 38, alignment: .trailing)
+                    Button { plan.wrappedValue.courtTurn = 0 } label: { Image(systemName: "arrow.counterclockwise") }
+                        .buttonStyle(.plain)
+                        .disabled(plan.wrappedValue.courtTurn == 0)
+                        .help("Back to the court in front of the player, facing the net.")
+                }
+            }
+            Text("Views").font(.caption).foregroundStyle(Theme.secondary).padding(.top, 4)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], alignment: .leading, spacing: 6) {
+                ForEach(ReelAngles.allCases) { angles in
+                    Button { withAnimation(.snappy) { plan.wrappedValue.angles = angles } } label: {
+                        Label(angles.title, systemImage: angles.symbol).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(ChipStyle(active: plan.wrappedValue.angles == angles))
+                    .help(Self.help(angles))
+                }
+            }
+            // Where each of the other views looks from, with a click.
+            ForEach(Array(Set(ReelFrame.slots(plan.wrappedValue).map(\.camera))).filter { $0 > 0 }.sorted(), id: \.self) { view in
+                HStack(spacing: 4) {
+                    Text(Self.viewName(view)).font(.caption).foregroundStyle(Theme.secondary)
+                    Spacer()
+                    ForEach(Self.presets, id: \.name) { preset in
+                        Button(preset.name) {
+                            withAnimation(.easeOut(duration: 0.25)) {
+                                let distance = plan.wrappedValue.camera(view).distance
+                                plan.wrappedValue.setCamera(view, ReelCamera(StageCamera(yaw: preset.camera.yaw, pitch: preset.camera.pitch, distance: distance)))
+                            }
+                        }
+                        .buttonStyle(ChipStyle(active: false))
+                        .controlSize(.small)
+                        .help("Look at the body from \(preset.said) in the \(Self.viewName(view).lowercased()) (or drag that view to turn it).")
+                    }
+                }
+            }
+            if plan.wrappedValue.angles == .inset {
+                HStack {
+                    Text("Drag the small view's bar to move it, its corner to size it.").font(.caption).foregroundStyle(Theme.secondary)
+                    Spacer()
+                    Button { withAnimation(.snappy) { plan.wrappedValue.inset = .corner } } label: { Image(systemName: "arrow.counterclockwise") }
+                        .buttonStyle(.plain)
+                        .disabled(plan.wrappedValue.inset == .corner)
+                        .help("Put the small view back at the bottom right, as big as it started.")
+                }
+            }
+        }
+    }
+
+    /// Colours to choose with one click: white, silver, Mimesis's crimson, gold, tennis-ball yellow, sky, mint, black.
+    static let swatches = ["#FFFFFF", "#B8BEC8", "#EC3A55", "#F5B700", "#D8F53A", "#3AA0FF", "#3AE0A8", "#1A1A1E"]
+
+    /// The mannequin's colour as chosen, or the look's own (or the clip's).
+    private var bodyColor: Binding<Color> {
+        Binding(get: {
+            if let hex = plan.wrappedValue.bodyColor { return Self.color(hex) }
+            return plan.wrappedValue.skin.ownColor ?? Theme.accent
+        }, set: { plan.wrappedValue.bodyColor = Self.hex($0) })
+    }
+
+    static func color(_ hex: String) -> Color {
+        let c = RacketLook.rgb(hex) ?? SIMD3(1, 1, 1)
+        return Color(.sRGB, red: Double(c.x), green: Double(c.y), blue: Double(c.z))
+    }
+
+    static func hex(_ color: Color) -> String? {
+        #if os(macOS)
+        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        return RacketLook.hex(SIMD3(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent)))
+        #else
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        return RacketLook.hex(SIMD3(Float(r), Float(g), Float(b)))
+        #endif
+    }
+
+    static let presets: [(name: String, said: String, camera: StageCamera)] = [
+        ("Front", "the front", .front), ("Side", "the side", .side), ("Back", "behind", .behind), ("Top", "above", .top),
+    ]
+
+    private func tile(_ name: String, on: Bool, swatch: AnyShapeStyle, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Circle().fill(swatch)
+                    .frame(width: 26, height: 26)
+                    .overlay(Circle().stroke(Color.white.opacity(0.25)))
+                    .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+                Text(name).font(.system(size: 11, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(on ? Theme.accent.opacity(0.22) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(on ? Theme.accent : .clear, lineWidth: 1.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    static func swatch(_ skin: StageSkin) -> AnyShapeStyle {
+        switch skin {
+        case .grid: AnyShapeStyle(AngularGradient(colors: [Color(white: 0.12), Theme.accent, Color(white: 0.12)], center: .center))
+        case .ink: AnyShapeStyle(AngularGradient(colors: [.black, .white, .black, .white, .black], center: .center))
+        case .clay: AnyShapeStyle(RadialGradient(colors: [.white, Color(white: 0.72)], center: .topLeading, startRadius: 2, endRadius: 30))
+        case .xray: AnyShapeStyle(RadialGradient(colors: [Theme.accent.opacity(0.9), Theme.accent.opacity(0.15)], center: .center, startRadius: 2, endRadius: 14))
+        case .chrome: AnyShapeStyle(LinearGradient(colors: [.white, Color(white: 0.35), .white, Color(white: 0.5)], startPoint: .top, endPoint: .bottom))
+        case .solid: AnyShapeStyle(Theme.accent)
+        }
+    }
+
+    static func help(_ skin: StageSkin) -> String {
+        switch skin {
+        case .grid: "The 3D's own look: dark, with a grid in the clip's colour."
+        case .ink: "A motion-capture suit: black with a white grid, so every twist of the body shows."
+        case .clay: "A smooth white studio mannequin."
+        case .xray: "See-through and glowing: the joints' lines show through the body."
+        case .chrome: "Polished metal, catching the studio's lights."
+        case .solid: "Plain, in the clip's colour."
+        }
+    }
+
+    static func help(_ floor: StageFloor) -> String {
+        switch floor {
+        case .grid: "The 3D's own floor: a blue grid, a metre to four squares."
+        case .court: "A blue hard court with its lines, the player behind the baseline."
+        case .studio: "A dark studio with a pool of light under the player."
+        case .none: "No floor: the player in the dark."
+        }
+    }
+
+    static func viewName(_ view: Int) -> String {
+        switch view {
+        case 1: String(localized: "Second view")
+        case 2: String(localized: "Third view")
+        default: String(localized: "Fourth view")
+        }
+    }
+
+    static func help(_ angles: ReelAngles) -> String {
+        switch angles {
+        case .one: "One view of the movement."
+        case .sideBySide: "The same movement from two angles, side by side: drag each to turn it."
+        case .stacked: "The same movement from two angles, one above the other: drag each to turn it."
+        case .inset: "A small second view over the first, from another angle: at the bottom right to start, moved and sized by hand."
+        case .three: "Three angles at once: a big view on top, two smaller ones under it."
+        case .four: "Four angles at once, two by two."
+        }
+    }
+
+    // MARK: Words
+
+    // MARK: Text style
+
+    private var textStyle: some View {
+        let look = Binding(get: { plan.wrappedValue.look }, set: { plan.wrappedValue.look = $0 })
+        let role = styledRole
+        let style = Binding(get: { look.wrappedValue[role] }, set: { look.wrappedValue[role] = $0 })
+        return card("Text style") {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
+                      alignment: .leading, spacing: 6) {
+                ForEach(ReelTextRole.allCases) { kind in
+                    Button { styledRole = kind } label: { Text(kind.name).lineLimit(1).frame(maxWidth: .infinity) }
+                        .buttonStyle(ChipStyle(active: styledRole == kind))
+                        .help("Set how the \(kind.name.lowercased()) looks: its size, colour and typeface.")
+                }
+            }
+            slider("Size", value: style.size, in: role.sizes, said: "\(Int(style.wrappedValue.size.rounded())) pt",
+                   help: "How big the \(role.name.lowercased()) is, in points on the reel (360 across).")
+            HStack(spacing: 6) {
+                Text("Colour").font(.caption).foregroundStyle(Theme.secondary).frame(width: 92, alignment: .leading)
+                ForEach(Self.swatches.prefix(6), id: \.self) { hex in
+                    Button { style.wrappedValue.color = hex } label: {
+                        Circle().fill(Self.color(hex))
+                            .frame(width: 16, height: 16)
+                            .overlay(Circle().stroke(style.wrappedValue.color == hex ? Color.white : Color.white.opacity(0.2),
+                                                     lineWidth: style.wrappedValue.color == hex ? 2 : 1))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Make the \(role.name.lowercased()) this colour.")
+                }
+                ColorPicker("Colour", selection: Binding(get: { style.wrappedValue.color.map(Self.color) ?? .white },
+                                                         set: { style.wrappedValue.color = Self.hex($0) }), supportsOpacity: false)
+                    .labelsHidden()
+                    .help("Any colour for the \(role.name.lowercased()).")
+                Button { style.wrappedValue.color = nil } label: { Image(systemName: "arrow.counterclockwise") }
+                    .buttonStyle(.plain)
+                    .disabled(style.wrappedValue.color == nil)
+                    .help(role == .tip || role == .ending ? "Back to the reel's own colour for the pill." : "Back to white.")
+            }
+            HStack {
+                Text("Typeface").font(.caption).foregroundStyle(Theme.secondary).frame(width: 92, alignment: .leading)
+                Picker("Typeface", selection: style.font) {
+                    ForEach(ReelFont.allCases) { Text($0.name).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                .help("The typeface of the \(role.name.lowercased()).")
+                Spacer()
+            }
+            if role == .title {
+                Toggle("Lettered in 3D", isOn: style.depth)
+                    .font(.callout)
+                    .help("The title with depth behind its letters. Off: flat, as in most reels.")
+                slider("Glow", value: style.glow, in: 0...1, said: "\(Int((style.wrappedValue.glow * 100).rounded()))%",
+                       help: "How much the title and its number glow in the reel's colour.")
+            }
+            Divider().overlay(Theme.line)
+            position("Top line", at: Binding(get: { look.wrappedValue.top }, set: { look.wrappedValue.top = $0 }), start: ReelWords.topStart,
+                     help: "Where the top line (and its dots) starts, in points from the reel's top left. Or drag it on the reel.")
+            position("Title", at: Binding(get: { look.wrappedValue.words }, set: { look.wrappedValue.words = $0 }), start: ReelWords.wordsStart,
+                     help: "Where the title, the line under it and the tip start, in points from the reel's top left. Or drag them on the reel.")
+            Button { look.wrappedValue = ReelWords() } label: { Label("Back to how they started", systemImage: "arrow.counterclockwise") }
+                .buttonStyle(ChipStyle(active: false))
+                .disabled(look.wrappedValue == ReelWords())
+                .help("Every kind of words back to its own size, colour and typeface, and back in its place.")
+        }
+    }
+
+    /// Where a block of words starts: X and Y in points, a point at a time, and back to where it started.
+    private func position(_ title: String, at point: Binding<ReelPoint>, start: ReelPoint, help: String) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.caption).foregroundStyle(Theme.secondary).frame(width: 60, alignment: .leading)
+            ForEach(["X", "Y"], id: \.self) { axis in
+                let value = Binding(get: { axis == "X" ? point.wrappedValue.x : point.wrappedValue.y },
+                                    set: { v in
+                                        if axis == "X" { point.wrappedValue.x = min(330, max(0, v)) } else { point.wrappedValue.y = min(600, max(0, v)) }
+                                    })
+                Text(axis).font(.caption2.weight(.bold)).foregroundStyle(Theme.secondary)
+                TextField(axis, value: value, format: .number.precision(.fractionLength(0)))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 44)
+                    .help(help)
+                Stepper(axis, value: value, step: 1).labelsHidden()
+                    .help(axis == "X" ? "A point left or right." : "A point up or down.")
+            }
+            Spacer(minLength: 0)
+            Button { point.wrappedValue = start } label: { Image(systemName: "arrow.counterclockwise") }
+                .buttonStyle(.plain)
+                .disabled(point.wrappedValue == start)
+                .help("Back to where it started.")
+        }
+    }
+
+    private var words: some View {
+        card("Words") {
+            field("Along the top", text: plan.header, help: "The small line along the top, on every step: who and what (\"ALCARAZ FOREHAND · 5 KEYS\").")
+            Toggle("Progress dots", isOn: plan.showsProgress)
+                .font(.callout)
+                .help("Show a dot for each step along the top, the one shown lit.")
+        }
+    }
+
+    // MARK: The opening and the ending
+
+    private var bookends: some View {
+        card("Opening and ending") {
+            Toggle("Play it all first, with a title", isOn: plan.intro.on)
+                .font(.callout)
+                .help("The reel opens with the whole movement, clean: no marks, only a big title.")
+            if plan.wrappedValue.intro.on {
+                field("Title", text: plan.intro.title, help: "The opening's title, at the top as a step's is (\"ALCARAZ'S FOREHAND SECRET\").")
+                field("Under it", text: plan.intro.subtitle, help: "The line under the opening's title (\"Watch it first\"). Empty: none.")
+                speed(plan.intro.speed, help: "How fast the opening plays.")
+                Toggle("Fade to dark at its end", isOn: plan.intro.fade)
+                    .font(.callout)
+                    .help("A moment of dark between the opening and the first step. Off: the steps follow straight on, as one video.")
+                Button { goTo(.intro) } label: { Label("Go to the opening", systemImage: "arrow.right.circle") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .help("Look at the opening.")
+            }
+            Divider().overlay(Theme.line)
+            Toggle("Play it all again at the end", isOn: plan.outro.on)
+                .font(.callout)
+                .help("After the steps, the whole movement once more, with the title and the closing line.")
+            if plan.wrappedValue.outro.on {
+                field("Title at the end", text: plan.outro.title,
+                      help: plan.wrappedValue.intro.on ? "The ending's title, at the top. Empty: the opening's title again."
+                                                       : "The ending's title, at the top. Empty: none.")
+                field("Under it", text: plan.outro.subtitle, help: "The line under the ending's title (\"All together\"). Empty: none.")
+                Toggle("Fade in from dark", isOn: plan.outro.fade)
+                    .font(.callout)
+                    .help("A moment of dark before the ending. Off: it follows straight on from the last step, as one video.")
+                speed(plan.outro.speed, help: "How fast the ending plays.")
+            }
+            field("Closing line", text: plan.ending,
+                  help: "A last line (\"SAVE THIS FOR YOUR NEXT HIT\"): over the ending, or on the last step when there's no ending. Empty: none.")
+            if plan.wrappedValue.outro.on {
+                Button { goTo(.outro) } label: { Label("Go to the ending", systemImage: "arrow.right.circle") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .help("Look at the ending.")
+            }
+        }
+    }
+
+    // MARK: Music
+
+    private var music: some View {
+        card("Music") {
+            if let song = plan.wrappedValue.music {
+                let music = Binding(get: { plan.wrappedValue.music ?? song }, set: { plan.wrappedValue.music = $0 })
+                HStack(spacing: 8) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Theme.onAccent)
+                        .frame(width: 28, height: 28)
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(song.name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                        Text(Self.clock(song.length)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    }
+                    Spacer()
+                    Button { pickingSong = true } label: { Image(systemName: "arrow.triangle.2.circlepath") }
+                        .buttonStyle(ChipStyle(active: false))
+                        .help("Pick another song.")
+                    Button { plan.wrappedValue.music = nil } label: { Image(systemName: "trash") }
+                        .buttonStyle(ChipStyle(active: false))
+                        .help("No music: the reel is silent.")
+                }
+                if song.length > 1 {
+                    slider("Starts at", value: music.start, in: 0...max(0.1, song.length - 1), said: Self.clock(song.start),
+                           help: "Where in the song the reel starts: on the beat you want under the opening.")
+                }
+                slider("Volume", value: music.volume, in: 0...1, said: "\(Int((song.volume * 100).rounded()))%",
+                       help: "How loud the song is.")
+                Toggle("Fade out at the end", isOn: music.fadeOut)
+                    .font(.callout)
+                    .help("The song fades away over the reel's last moments instead of stopping.")
+            } else {
+                Text("A song under the reel, heard as it plays here and kept in the video.")
+                    .font(.caption).foregroundStyle(Theme.secondary)
+                Button { pickingSong = true } label: { Label("Choose a song…", systemImage: "music.note") }
+                    .buttonStyle(ChipStyle(active: true))
+                    .help("Pick a song (MP3, M4A, WAV, AIFF…). Mimesis keeps a copy for the reel.")
+            }
+            if let songProblem {
+                Text(songProblem).font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .fileImporter(isPresented: $pickingSong, allowedContentTypes: [.audio]) { result in
+            songProblem = nil
+            guard case .success(let url) = result else { return }
+            Task { @MainActor in
+                do {
+                    let added = try await ReelSongs.add(url)
+                    plan.wrappedValue.music = added
+                } catch {
+                    songProblem = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// Minutes and seconds (1:05).
+    static func clock(_ s: Double) -> String {
+        let whole = Int(max(0, s).rounded(.down))
+        return String(format: "%d:%02d", whole / 60, whole % 60)
+    }
+
+    /// As filmed, half as fast, or a quarter.
+    private func speed(_ value: Binding<Double>, help: String) -> some View {
+        HStack {
+            Text("Speed").font(.caption).foregroundStyle(Theme.secondary)
+            Spacer()
+            Picker("Speed", selection: value) {
+                Text("1×").tag(1.0)
+                Text("½×").tag(0.5)
+                Text("¼×").tag(0.25)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help(help)
+        }
+    }
+
+    // MARK: Steps
+
+    private var steps: some View {
+        card("Steps") {
+            if plan.wrappedValue.steps.isEmpty {
+                Text("Each step is a stretch of the movement with its own title and marks. Start with five, or add one where the clip is.")
+                    .font(.caption).foregroundStyle(Theme.secondary)
+                Button { startFiveKeys() } label: { Label("Start with 5 keys", systemImage: "sparkles") }
+                    .buttonStyle(ChipStyle(active: true))
+                    .help("Five steps spread over the clip (Unit turn, Load, Drop & lag, Contact, Finish), each with marks to start from: change any of them.")
+            }
+            ForEach(Array(plan.wrappedValue.steps.enumerated()), id: \.element.id) { index, step in
+                let on = step.id == chosenStep
+                let playing = step.start <= now && now <= step.end
+                Button {
+                    chosenStep = step.id
+                    chosenMark = nil
+                    goTo(.step(index))
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("\(index + 1)")
+                            .font(.system(size: 11, weight: .black))
+                            .frame(width: 20, height: 20)
+                            .background(on || playing ? Theme.accent : Color.white.opacity(0.12), in: Circle())
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(step.title[plan.wrappedValue.language].isEmpty ? "Step \(index + 1)" : step.title[plan.wrappedValue.language]).font(.system(size: 12, weight: .bold)).lineLimit(1)
+                            Text("\(Self.seconds(step.start)) – \(Self.seconds(step.end)) · \(step.marks.count) mark\(step.marks.count == 1 ? "" : "s")")
+                                .font(.system(size: 10).monospacedDigit()).foregroundStyle(Theme.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(6)
+                    .background(on ? Color.white.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Choose this step to change it, and go to where it starts.")
+            }
+            Button { addStep() } label: { Label("Add a step here", systemImage: "plus") }
+                .buttonStyle(ChipStyle(active: false))
+                .help("A new step from the moment shown, a second and a half long.")
+        }
+    }
+
+    private func addStep() {
+        let start = min(max(range.lowerBound, now), range.upperBound - 0.1)
+        var step = ReelStep(start: start, end: min(range.upperBound, start + 1.5))
+        step.title = ReelText("KEY \(plan.wrappedValue.steps.count + 1)", "要点 \(plan.wrappedValue.steps.count + 1)")
+        plan.wrappedValue.steps.append(step)
+        plan.wrappedValue.sort()
+        chosenStep = step.id
+        chosenMark = nil
+    }
+
+    /// Five steps over the clip, with marks to start from.
+    private func startFiveKeys() {
+        plan.wrappedValue.startFiveKeys(over: range, hand: hand)
+        chosenStep = plan.wrappedValue.steps.first?.id
+        goTo(.step(0))
+    }
+
+    // MARK: A step
+
+    @ViewBuilder private func stepEditor(_ index: Int) -> some View {
+        let step = Binding(get: { plan.wrappedValue.steps[min(index, plan.wrappedValue.steps.count - 1)] },
+                           set: { if plan.wrappedValue.steps.indices.contains(index) { plan.wrappedValue.steps[index] = $0 } })
+        card("Step \(index + 1)") {
+            field("Title", text: step.title, help: "The step's name, big, lettered in 3D (\"UNIT TURN\").")
+            field("Under it", text: step.subtitle, help: "A line under the title: what to do (\"Left hand stays on the throat\").")
+            field("Tip", text: step.tip, help: "A short tip in a pill with a tick (\"HAND UP\"). Empty: none.")
+            HStack(spacing: 6) {
+                Text("From \(Self.seconds(step.wrappedValue.start)) to \(Self.seconds(step.wrappedValue.end))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                Spacer()
+                Button("Start here") {
+                    step.wrappedValue.start = min(now, step.wrappedValue.end - 0.05)
+                    plan.wrappedValue.sort()
+                }
+                .buttonStyle(ChipStyle(active: false))
+                .help("The step starts at the moment shown.")
+                Button("End here") { step.wrappedValue.end = max(now, step.wrappedValue.start + 0.05) }
+                    .buttonStyle(ChipStyle(active: false))
+                    .help("The step ends at the moment shown.")
+            }
+            slider("Stops for", value: step.pause, in: 0...3, said: String(format: "%.1f s", step.wrappedValue.pause),
+                   help: "How long the movement stops at the step's key moment, so the marks and the tip can be read. 0: it doesn't stop.")
+            HStack(spacing: 6) {
+                Text(step.wrappedValue.pauseAt == nil ? "Stops at its end" : "Stops at \(Self.seconds(step.wrappedValue.stop))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                Spacer()
+                Button("Stop here") {
+                    step.wrappedValue.pauseAt = min(step.wrappedValue.end, max(step.wrappedValue.start, now))
+                }
+                .buttonStyle(ChipStyle(active: false))
+                .disabled(now < step.wrappedValue.start || now > step.wrappedValue.end)
+                .help("The step stops at the moment shown (its key moment: contact, the racket's drop), then plays on to its end.")
+                if step.wrappedValue.pauseAt != nil {
+                    Button { step.wrappedValue.pauseAt = nil } label: { Image(systemName: "arrow.counterclockwise") }
+                        .buttonStyle(.plain)
+                        .help("Stop at the step's end again.")
+                }
+            }
+            speed(step.speed, help: "How fast the step plays: slow motion for the moment that matters.")
+            Toggle("Fade in from dark", isOn: step.fade)
+                .font(.callout)
+                .help("A moment of dark before this step. Off: it follows straight on from what came before, as one video.")
+            HStack {
+                Text("View").font(.caption).foregroundStyle(Theme.secondary)
+                Spacer()
+                Picker("View", selection: step.move) {
+                    ForEach(ReelMove.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help("How the view moves through the step, slowly: still, round the body, in closer, out, or up. It starts from where the view is set.")
+            }
+            HStack {
+                Menu {
+                    ForEach(ReelMark.Kind.allCases) { kind in
+                        Button { addMark(kind, to: step) } label: { Label(kind.title, systemImage: kind.symbol) }
+                            .help(kind.help)
+                    }
+                } label: { Label("Add a mark", systemImage: "plus.circle") }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Put a mark on the body for this step: a ring, a halo, an arrow, a line, an impact, a trail, an angle or a tag. It follows the joint it's on.")
+                Spacer()
+                Button(role: .destructive) {
+                    plan.wrappedValue.steps.remove(at: index)
+                    chosenStep = nil
+                } label: { Image(systemName: "trash") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .help("Delete this step and its marks.")
+            }
+            ForEach(step.wrappedValue.marks) { mark in
+                if let at = step.wrappedValue.marks.firstIndex(where: { $0.id == mark.id }) {
+                    markRow(Binding(get: { step.wrappedValue.marks.indices.contains(at) ? step.wrappedValue.marks[at] : mark },
+                                    set: { if step.wrappedValue.marks.indices.contains(at) { step.wrappedValue.marks[at] = $0 } }),
+                            length: step.wrappedValue.end - step.wrappedValue.start,
+                            delete: { step.wrappedValue.marks.removeAll { $0.id == mark.id } })
+                }
+            }
+        }
+    }
+
+    private func addMark(_ kind: ReelMark.Kind, to step: Binding<ReelStep>) {
+        let side = hand == .left ? "Left" : "Right"
+        var joint = kind.startJoint
+        if joint.hasPrefix("Right") { joint = side + joint.dropFirst(5) }
+        let mark = ReelMark(kind: kind, joint: joint)
+        step.wrappedValue.marks.append(mark)
+        chosenMark = mark.id
+    }
+
+    private func markRow(_ mark: Binding<ReelMark>, length: Double, delete: @escaping () -> Void) -> some View {
+        let m = mark.wrappedValue
+        let open = chosenMark == m.id
+        return VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(.snappy) { chosenMark = open ? nil : m.id } } label: {
+                HStack {
+                    Image(systemName: m.kind.symbol).foregroundStyle(Theme.accent).frame(width: 18)
+                    Text(m.kind.title).font(.system(size: 12, weight: .semibold))
+                    Text(ReelJoints.name(m.joint)).font(.system(size: 11)).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Spacer()
+                    Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(open ? "Fold this mark away." : "Change this mark: where it is, how it comes in, how big.")
+            if open {
+                Picker("At", selection: mark.joint) {
+                    ForEach(ReelJoints.all, id: \.joint) { Text($0.name).tag($0.joint) }
+                }
+                .help("The joint the mark is at: it follows it as the body moves.")
+                if [.arrow, .halo].contains(m.kind) {
+                    Picker(m.kind == .arrow ? "To" : "Facing", selection: mark.to) {
+                        Text(m.kind == .arrow ? "Out from it" : "Its own way").tag(String?.none)
+                        ForEach(ReelJoints.all, id: \.joint) { Text($0.name).tag(String?.some($0.joint)) }
+                    }
+                    .help(m.kind == .arrow ? "Where the arrow goes: to another joint, or out from this one." : "The halo stands across the line to this joint (round the racket: across its handle).")
+                }
+                if [.guide, .tag].contains(m.kind) {
+                    field("Words", text: mark.label, help: "The words beside the mark.")
+                }
+                Picker("Comes in", selection: mark.motion) {
+                    ForEach(ReelMark.Motion.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .help("How the mark comes in: drawn on, popping in with a bounce, pulsing, or fading in.")
+                if [.ring, .halo, .burst, .swing, .trail].contains(m.kind) {
+                    slider(m.kind == .trail ? "Length" : "Size", value: mark.size, in: m.kind == .trail ? 0.1...1.2 : 0.04...0.8,
+                           said: m.kind == .trail ? String(format: "%.1f s", m.size) : "\(Int(m.size * 100)) cm",
+                           help: m.kind == .trail ? "How far back the trail reaches, in seconds." : "How big the mark is, in the body's own scale: it stays the same size on the body as the view comes closer.")
+                }
+                slider("Comes in after", value: mark.delay, in: 0...max(0.1, length), said: String(format: "%.2f s", m.delay),
+                       help: "How long after the step starts the mark comes in.")
+                HStack {
+                    if [.ring, .halo, .arrow, .swing, .guide, .plumb].contains(m.kind) {
+                        Toggle("Dashed", isOn: mark.dashed)
+                            .help("A dashed line, its dashes running along it.")
+                    }
+                    Spacer()
+                    Button(role: .destructive, action: delete) { Image(systemName: "trash") }
+                        .buttonStyle(ChipStyle(active: false))
+                        .help("Delete this mark.")
+                }
+            }
+        }
+        .font(.callout)
+        .padding(8)
+        .background(Color.white.opacity(open ? 0.08 : 0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    // MARK: Pieces
+
+    private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Theme.secondary)
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).stroke(Theme.line))
+    }
+
+    /// Words in both languages: the one the reel shows first, the other under it.
+    private func field(_ title: String, text: Binding<ReelText>, help: String) -> some View {
+        let shown = plan.wrappedValue.language
+        let missing = text.wrappedValue.untranslated
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(title).font(.caption).foregroundStyle(Theme.secondary)
+                if missing {
+                    Image(systemName: "exclamationmark.circle.fill").font(.caption2).foregroundStyle(.orange)
+                        .help("Said in one language only: the other version of the reel shows nothing here.")
+                }
+            }
+            ForEach([shown] + ReelLanguage.allCases.filter { $0 != shown }) { language in
+                HStack(spacing: 6) {
+                    Text(language == .en ? "EN" : "中")
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(language == shown ? Theme.onAccent : Theme.secondary)
+                        .frame(width: 22, height: 18)
+                        .background(language == shown ? Theme.accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                    TextField(language == .en ? title : "中文", text: text[language])
+                        .textFieldStyle(.roundedBorder)
+                        .opacity(language == shown ? 1 : 0.75)
+                        .help(help + (language == .en ? " (In English.)" : " (In Chinese.)"))
+                }
+            }
+        }
+    }
+
+    private func slider(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, said: String, help: String) -> some View {
+        HStack {
+            Text(title).font(.caption).foregroundStyle(Theme.secondary).frame(width: 92, alignment: .leading)
+            Slider(value: value, in: range).controlSize(.small).help(help)
+            Text(said).font(.caption.monospacedDigit()).frame(width: 46, alignment: .trailing)
+        }
+    }
+
+    static func seconds(_ s: Double) -> String { String(format: "%.2f s", s) }
+}

@@ -10,10 +10,12 @@
 	<true/>
 	<key>com.apple.security.device.camera</key>
 	<true/>
-	<!-- Debug only: test clips opened at launch with -Left / -Right. -->
+	<!-- Debug only: test clips opened at launch with -Left / -Right; the engine's ready models, copied
+	     at launch into Application Support (DevModels). -->
 	<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
 	<array>
 		<string>/private/tmp/</string>
+		<string>/Volumes/APPS/work/apple-motion/Models/app/</string>
 	</array>
 </dict>
 </plist>

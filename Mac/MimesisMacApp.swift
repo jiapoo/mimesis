@@ -8,6 +8,8 @@ struct MimesisMacApp: App {
     init() {
         // Each button's explanation shows after 0.4 s of hovering, not the Mac's usual 1.5 s or so.
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 400])
+        // Debug only: the 3D's models copied into Application Support (kept there, never cleared).
+        DevModels.install()
     }
 
     var body: some Scene {

@@ -5,7 +5,7 @@ import Observation
 
 /// Undo and redo for every edit to the comparison: its segments (their In/Out, sync points, speeds,
 /// drawings and overlay placement), adding, renaming and removing them, and what's set by hand in 3D
-/// (joints, fingers, the racket and how it looks) (⌘Z, ⇧⌘Z).
+/// (joints, fingers, the racket and how it looks), and each clip's reel (⌘Z, ⇧⌘Z).
 ///
 /// Rather than each edit saying what it changed, the comparison's edits are looked at a moment after
 /// they stop changing (`record`), and the state before is kept. So a sync point dragged across fifty
@@ -28,6 +28,8 @@ final class EditHistory {
         var layer: Int
         var look: RacketLook
         var smooth: Int
+        /// The clip's reel (`ReelPlan`); where its views look from isn't an edit, and is left as it is.
+        var reel: ReelPlan?
 
         @MainActor init(_ clip: Clip) {
             hold = clip.hold
@@ -35,9 +37,13 @@ final class EditHistory {
             layer = clip.layer
             look = clip.racketLook
             smooth = clip.bodySmooth
+            reel = clip.reel
         }
 
-        func same(as other: Adjusted) -> Bool { hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth }
+        func same(as other: Adjusted) -> Bool {
+            hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
+                && reel?.withoutCameras == other.reel?.withoutCameras
+        }
 
         @MainActor func apply(to clip: Clip) {
             clip.hold = hold
@@ -45,6 +51,12 @@ final class EditHistory {
             clip.layer = layer
             clip.racketLook = look
             clip.bodySmooth = smooth
+            // (The reel's views stay where they're looking now.)
+            if let plan = reel, let shown = clip.reel {
+                clip.reel = plan.looking(as: shown)
+            } else {
+                clip.reel = reel
+            }
         }
     }
 

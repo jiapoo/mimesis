@@ -36,6 +36,8 @@ public final class Clip {
     var racketLook = RacketLook()
     /// How much more the body's movement is smoothed by hand, on top of how it's steadied (0: not).
     var bodySmooth = 0
+    /// The reel made from this clip's 3D (`ReelPlan`): nil until one's begun. Kept in a file of its own (`StoredReel`).
+    var reel: ReelPlan?
 
     /// The racket found in the video (`RacketFinder`), moment by moment: kept apart from what's set by
     /// hand (in a file of its own), shown under it, and only while `showsFoundRacket`.
@@ -260,6 +262,8 @@ public final class Comparison {
     /// The bodies in 3D in place of the videos (on trial), as the layout shows them: A | B a stage
     /// each, A or B alone, the overlay one standing in the other.
     public var in3D = false
+    /// A reel being made in the 3D (`ReelPlan`): it has its own timeline, so the comparison's steps aside.
+    var inReel = false
 
     /// How A and B are laid out when both show (the videos, and the bodies in 3D apart): side by side,
     /// one above the other, or (nil, until chosen) by the window's shape.
