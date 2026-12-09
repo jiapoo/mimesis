@@ -1568,7 +1568,7 @@ struct StagePane: View {
         let way = simd_normalize(along)
         let spin = 2 * atan2(simd_dot(q.imag, way), q.real)
         let to = q.act(way)
-        let swung = simd_dot(to, way) < 0.9998
+        let swung = simd_dot(to, way) < 0.9999995
         fixKey(clip, along: swung ? Self.unturned(to, by: fixYaw(clip)) : nil, twist: remainder(fixTwistHere(clip) + spin, 2 * .pi))
     }
 
@@ -2229,10 +2229,12 @@ struct StagePane: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 fixAngle("Up", value: up, range: -90...90, help: "How far above level the head points (below: less than 0°). Type a value or use the arrows: 1° a step. Sets the key here, if there's one; else puts what was detected right.") {
+                    // (Swung up or down about the level line across it: Round and Strings stay as they are.)
                     aim($0, round)
                 }
                 fixAngle("Round", value: round, range: -180...180, help: "Which way round the body it points, seen from above: 0° towards the Front view. Type a value or use the arrows. Sets the key here.") {
-                    aim(up, $0)
+                    // (Turned about the upright: Up and Strings stay as they are.)
+                    turn(SIMD3(0, 1, 0), Float(remainder($0 - round, 360) * .pi / 180))
                 }
                 fixAngle("Strings", value: strings.degrees, range: -180...180, help: "The strings turned about the handle: 0° facing level (the face upright, as at a flat hit), more to face up (open), less to face down (closed). Sets the key here.") {
                     turn(strings.axis, Float(($0 - strings.degrees) * .pi / 180))
