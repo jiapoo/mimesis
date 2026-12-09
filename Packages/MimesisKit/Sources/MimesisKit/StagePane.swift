@@ -82,6 +82,10 @@ struct StagePane: View {
     @State private var fixSolve: RacketSolve?
     @State private var fixPicture: (time: Double, image: CGImage)?
     @State private var fixWorking = false
+    /// Drawing the racket's head in 3D (Fix mode): a drag on the stage draws, Option-drag turns the view.
+    @State private var fixDrawing = false
+    /// Where the racket's head and the hand holding it are, every frame, as last worked out.
+    @State private var fixTrail: [(time: Double, head: SIMD3<Float>, grip: SIMD3<Float>)] = []
     #endif
     /// For A and B: the camera moved while it was filmed (so it isn't made 3D); being checked.
     @State private var cameraMoving = [false, false]
@@ -2009,18 +2013,125 @@ struct StagePane: View {
         guard let character = BodyCharacter.mannequin, let motion = clip.motion?.motion, !clip.racketSeen.isEmpty,
               let side = grips[index] ?? clip.racketHand ?? seenHand(clip.racketSeen) else { return }
         let seen = clip.racketSeen, marks = clip.racketMarks, hold = clip.hold, layers = clip.layers
+        let times = fixTimes(clip)
         fixWorking = true
         Task { @MainActor in
-            let solve = await Task.detached(priority: .userInitiated) {
-                character.racketSolve(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) }, marks: marks)
+            let (solve, trail) = await Task.detached(priority: .userInitiated) {
+                let solve = character.racketSolve(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) }, marks: marks)
+                let trail: [(time: Double, head: SIMD3<Float>, grip: SIMD3<Float>)] = times.compactMap { t in
+                    guard let pose = motion.pose(at: t),
+                          let at = character.racketHead(pose, side: side, hold: hold, placed: RacketPlacement.at(t, keys: solve.keys),
+                                                        edits: layers.edits(at: t)) else { return nil }
+                    return (t, at.head, at.grip)
+                }
+                return (solve, trail)
             }.value
             // (Marked again meanwhile, or left: the newer one's coming, or none's wanted.)
             guard fixing == index, clip.racketMarks == marks else { return }
             clip.foundRacket = solve.keys
             clip.showsFoundRacket = true
             fixSolve = solve
+            fixTrail = trail
             fixWorking = false
         }
+    }
+
+    /// Every frame of the clip: the moments seen, and a frame apart where nothing was.
+    private func fixTimes(_ clip: Clip) -> [Double] {
+        let seen = clip.racketSeen.map(\.time).sorted()
+        guard let first = seen.first, let last = seen.last else { return [] }
+        let frame = 2 * halfFrame(clip)
+        var times: [Double] = [], k = 0
+        var t = first
+        while t <= last + frame / 2 {
+            while k + 1 < seen.count, seen[k + 1] <= t + frame / 2 { k += 1 }
+            let near = seen[k]
+            times.append(abs(near - t) < frame / 2 ? near : t)
+            t = (times.last ?? t) + frame
+        }
+        return times
+    }
+
+    /// How far either side of the moment shown the trail goes (and a stroke can reach).
+    private static let trailReach = 0.4
+
+    /// Drawing on the stage, while Draw is on in Fix mode.
+    private var fixEditing: StageEditing? {
+        guard fixDrawing, let index = fixing, comparison.clips.indices.contains(index) else { return nil }
+        let clip = comparison.clips[index]
+        return StageEditing(figure: index == 0 ? "A" : "B", pickable: [], pick: { _ in }, drag: { _, _, _ in },
+                            showsDots: false, showsOriginal: false,
+                            draw: { points, ray, ended in
+                                if ended { fixStroke(clip, points: points, ray: ray) }
+                            }, strokeColor: Theme.accent)
+    }
+
+    /// The racket's head a little either side of the moment shown: a line through each frame's head, the
+    /// frame shown bigger, the frames marked by hand in the accent colour.
+    private var fixTrailOverlay: ((StageProjection) -> AnyView)? {
+        guard let index = fixing, comparison.clips.indices.contains(index), !fixTrail.isEmpty else { return nil }
+        let clip = comparison.clips[index], t = now(clip), half = halfFrame(clip)
+        let figure = index == 0 ? "A" : "B"
+        let near = fixTrail.filter { abs($0.time - t) <= Self.trailReach }
+        let marked = clip.racketMarks.map(\.time)
+        return { projection in
+            let points: [(time: Double, at: CGPoint)] = near.compactMap { frame in
+                projection.world(own: frame.head, of: figure).flatMap(projection.screen).map { (frame.time, $0) }
+            }
+            return AnyView(ZStack {
+                Path { p in p.addLines(points.map(\.at)) }
+                    .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                ForEach(points.indices, id: \.self) { k in
+                    let here = abs(points[k].time - t) < half
+                    let byHand = marked.contains { abs($0 - points[k].time) < half }
+                    Circle()
+                        .fill(here ? Color.white : byHand ? Theme.accent : Color.yellow.opacity(0.8))
+                        .frame(width: here ? 9 : 5, height: here ? 9 : 5)
+                        .position(points[k].at)
+                }
+            })
+        }
+    }
+
+    /// A stroke drawn on the stage along the racket's head: it starts at the frame whose head is nearest
+    /// its start and ends at the one nearest its end; each frame between takes the point as far along the
+    /// stroke as it is between them, and the racket's head there is put where that point meets the ball it
+    /// can reach (the side facing the view). Each becomes a way drawn (`RacketMark.Kind.aim`).
+    private func fixStroke(_ clip: Clip, points: [CGPoint], ray: (CGPoint) -> StageRay?) {
+        guard let character = BodyCharacter.mannequin, let motion = clip.motion?.motion, let first = points.first, let last = points.last,
+              let side = grips[fixing ?? 0] ?? clip.racketHand ?? seenHand(clip.racketSeen) else { return }
+        let t = now(clip), half = halfFrame(clip)
+        let near = fixTrail.filter { abs($0.time - t) <= Self.trailReach }
+        func nearest(_ point: CGPoint) -> Double? {
+            guard let r = ray(point) else { return nil }
+            return near.min { simd_distance(r.nearest(to: $0.head), $0.head) < simd_distance(r.nearest(to: $1.head), $1.head) }?.time
+        }
+        guard var from = nearest(first), var to = nearest(last) else { return }
+        var stroke = points
+        if to < from { swap(&from, &to); stroke.reverse() }
+        // Along the stroke: how far each point is from its start.
+        var lengths: [CGFloat] = [0]
+        for k in stroke.indices.dropFirst() { lengths.append(lengths[k - 1] + hypot(stroke[k].x - stroke[k - 1].x, stroke[k].y - stroke[k - 1].y)) }
+        let total = max(1e-6, lengths.last ?? 0)
+        func point(at share: Double) -> CGPoint {
+            let want = CGFloat(share) * total
+            guard let k = lengths.firstIndex(where: { $0 >= want }), k > 0 else { return stroke[0] }
+            let s = (want - lengths[k - 1]) / max(1e-6, lengths[k] - lengths[k - 1])
+            return CGPoint(x: stroke[k - 1].x + (stroke[k].x - stroke[k - 1].x) * s, y: stroke[k - 1].y + (stroke[k].y - stroke[k - 1].y) * s)
+        }
+        let frames = near.map(\.time).filter { $0 >= from - half && $0 <= to + half }
+        var marks: [RacketMark] = []
+        for time in frames {
+            let share = to - from < half ? 1 : (time - from) / (to - from)
+            guard let r = ray(point(at: share)), let pose = motion.pose(at: time),
+                  let way = character.racketAim(pose, side: side, hold: clip.hold, at: r, edits: clip.layers.edits(at: time)) else { continue }
+            marks.append(RacketMark(time: time, kind: .aim(x: way.x, y: way.y, z: way.z)))
+        }
+        guard !marks.isEmpty else { return }
+        clip.racketMarks.removeAll { mark in marks.contains { abs($0.time - mark.time) < half } }
+        clip.racketMarks.append(contentsOf: marks)
+        clip.racketMarks.sort { $0.time < $1.time }
+        resolveRacket()
     }
 
     /// The hand the racket was seen in: the wrist its head stays nearer, frame by frame.
@@ -2099,7 +2210,7 @@ struct StagePane: View {
                 if fixWorking { ProgressView().controlSize(.mini) }
                 Spacer()
                 Text("\(clip.racketMarks.count) marked · \(unsureCount) unsure").font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
-                Button { fixing = nil; fixSolve = nil } label: { Image(systemName: "xmark") }
+                Button { fixing = nil; fixSolve = nil; fixDrawing = false; fixTrail = [] } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain)
                     .help("Leave Fix mode (the marks are kept with the clip).")
             }
@@ -2142,6 +2253,10 @@ struct StagePane: View {
                     .keyboardShortcut("0", modifiers: [])
                     .disabled(mark == nil)
                     .help("Take this frame's mark away (0).")
+                Button { fixDrawing.toggle() } label: { Label("Draw", systemImage: "scribble") }
+                    .buttonStyle(ChipStyle(active: fixDrawing))
+                    .keyboardShortcut("d", modifiers: [])
+                    .help("Draw the racket's head on the stage (D): turn the view to where the swing shows best, then drag along where the head goes, from one dot of the trail to another. Each frame between is set from your stroke, depth too (the head stays a racket's length from the hand). Option-drag turns the view while drawing.")
                 Spacer()
                 Button { fixJump(clip, forward: false) } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(ChipStyle(active: false))
@@ -2181,6 +2296,7 @@ struct StagePane: View {
         case .choice?: words.append("marked by you")
         case .wrong?: words.append("marked wrong")
         case .head?: words.append("head marked")
+        case .aim?: words.append("drawn by you")
         case nil: break
         }
         return words.joined(separator: " · ")
@@ -2826,8 +2942,8 @@ struct StagePane: View {
     /// A stage with these clips' bodies on it.
     private func stage(_ items: [(index: Int, clip: Clip)]) -> some View {
         HStack(spacing: 1) {
-            MotionStage(figures: figures(items), camera: $camera, editing: editing, slides: slides, floor: look.floor,
-                        floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot)
+            MotionStage(figures: figures(items), camera: $camera, editing: fixEditing ?? editing, slides: slides, floor: look.floor,
+                        floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot, overlay: fixTrailOverlay)
                 .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                 // While a clip is set by hand: its player cut out over the stage, to set against.
                 .overlay {
@@ -4247,6 +4363,8 @@ struct StagePane: View {
                     if fixing != nil {
                         fixing = nil
                         fixSolve = nil
+                        fixDrawing = false
+                        fixTrail = []
                     } else if let last = fixable.last {
                         fixing = last.index
                         resolveRacket()
