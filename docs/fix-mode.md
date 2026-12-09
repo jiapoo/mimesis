@@ -168,6 +168,12 @@ camera taken as still, the body's travel across the court included), and the rac
 same fit. Where the accent racket isn't on the real racket, put that frame right; the drawing follows
 as you turn the rings.
 
+With **Head** ticked too, the path's points are dots on the video. Drag one onto the real racket's head
+in the picture: the timeline goes to its frame, and the path is drawn again live as you drag (on the
+stage and on the video). On a key, the key turns to point there; elsewhere, letting go marks the head
+there in the picture and the racket is worked out again to it (depth from the racket's length, the
+side it leans kept as it was). Dragging a point on the stage draws the path live too.
+
 ### Drawing (D)
 
 Turn the view to where the swing shows best (Option-drag, the cube, or Front/Side/Top), then drag

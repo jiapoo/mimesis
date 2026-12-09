@@ -92,6 +92,11 @@ struct StagePane: View {
     @State private var fixTrailRun = 0
     /// A key being dragged on the stage: its frame, where it was when the drag started.
     @State private var fixKeyDrag: (time: Double, placed: RacketPlacement)?
+    /// A point of the path being dragged on the floating video: its frame, and where the pointer is.
+    @State private var fixVideoDrag: (time: Double, at: CGPoint)?
+    /// The path worked out live while a point's dragged (one at a time: a step meanwhile waits for it).
+    @State private var fixLiveBusy = false
+    @State private var fixLivePending: (time: Double, placed: RacketPlacement)?
     /// The Fix panel's sections opened (all start folded, as the reel panel's).
     /// (Kept between runs: the sections' titles.)
     @AppStorage("fixOpenedSections") private var fixOpenedSaved = ""
@@ -2364,7 +2369,7 @@ struct StagePane: View {
 
     /// A key's dot dragged on the stage: the racket aimed so its head goes under the pointer (shown at
     /// once at the frame shown), the key set when let go.
-    private func fixDragKey(_ clip: Clip, at t: Double, to ray: StageRay?, ended: Bool, from path: [RacketKey]? = nil) {
+    private func fixDragKey(_ clip: Clip, at t: Double, to ray: StageRay?, ended: Bool, from path: [RacketKey]? = nil, makesKey: Bool = true) {
         guard let index = fixing, let character = BodyCharacter.mannequin, let side = grips[index] else { return }
         if fixKeyDrag?.time != t {
             // (The key there; else, dragging a point of a path, the racket as that path has it.)
@@ -2381,7 +2386,54 @@ struct StagePane: View {
         let r = StageRay(origin: ray.origin - fixOffset(clip, at: t), direction: ray.direction)
         guard let aimed = character.aimRacket(pose, side: side, hold: clip.hold, placed: start, at: r, edits: clip.edits(at: t)) else { return }
         fixPreview = (t, aimed)
-        if ended { fixSetKey(clip, aimed, at: t) }
+        // (The path drawn again as it goes, the racket there as dragged.)
+        fixLive(clip, at: t, placed: aimed)
+        if ended {
+            if makesKey { fixSetKey(clip, aimed, at: t) } else { fixPreview = nil }
+        }
+    }
+
+    /// The path near the frame shown worked out again with the racket at `t` as dragged (a key there for
+    /// now), away from the main thread, one at a time: drawn live while a point's dragged.
+    private func fixLive(_ clip: Clip, at t: Double, placed: RacketPlacement) {
+        guard let index = fixing, let character = BodyCharacter.mannequin, let side = grips[index], let motion = clip.motion?.motion else { return }
+        guard !fixLiveBusy else { fixLivePending = (t, placed); return }
+        fixLiveBusy = true
+        fixLivePending = nil
+        let half = halfFrame(clip), range = fixRange(clip)
+        var keys = clip.racketKeys.filter { abs($0.time - t) >= half }
+        keys.append(RacketKey(time: t, turn: placed.turn, size: placed.size, lift: placed.lift))
+        keys.sort { $0.time < $1.time }
+        let shown = RacketKey.combined(detected: clip.detectedRacket, keys: keys, smoothFrom: clip.racketSmoothFrom)
+        let hold = clip.hold, layers = clip.layers
+        let times = fixTimes(clip).filter { range.contains($0) }, yaw = fixYaw(clip), steady = Self.racketSteadying
+        let run = fixTrailRun
+        Task { @MainActor in
+            let fresh = await Task.detached(priority: .userInitiated) { () -> [(time: Double, head: SIMD3<Float>, grip: SIMD3<Float>)] in
+                times.compactMap { u in
+                    guard let pose = motion.pose(at: u)?.turned(by: yaw) else { return nil }
+                    let around = (1...steady).flatMap { [-Double($0), Double($0)] }.compactMap { motion.pose(at: u + $0 / 30)?.turned(by: yaw) }
+                    guard let at = character.racketHead(pose, side: side, hold: hold, placed: RacketPlacement.at(u, keys: shown),
+                                                        edits: layers.edits(at: u), clear: true, around: around) else { return nil }
+                    return (u, at.head, at.grip)
+                }
+            }.value
+            fixLiveBusy = false
+            // (Only if the path wasn't worked out again for good meanwhile.)
+            if run == fixTrailRun, fixing == index, let first = fresh.first?.time, let last = fresh.last?.time {
+                fixTrail = (fixTrail.filter { $0.time < first - half || $0.time > last + half } + fresh).sorted { $0.time < $1.time }
+            }
+            if let next = fixLivePending { fixLive(clip, at: next.time, placed: next.placed) }
+        }
+    }
+
+    /// The racket's head shown at a point of the picture, at a frame (a mark there; the frame's other
+    /// marks but a twist or smoothing taken away): the racket worked out again to it.
+    private func fixMarkHead(_ clip: Clip, at t: Double, x: Float, y: Float) {
+        let half = halfFrame(clip)
+        clip.racketMarks.removeAll { abs($0.time - t) < half && !$0.kind.isBeside }
+        clip.racketMarks.append(RacketMark(time: t, kind: .head(x: x, y: y)))
+        clip.racketMarks.sort { $0.time < $1.time }
     }
 
     /// The racket at the frame shown in three angles, each to type or step a degree at a time: how far
@@ -2625,26 +2677,100 @@ struct StagePane: View {
                     let by = shifted(f.time) - here
                     return f.head + SIMD3(Float(by.x), Float(by.y), Float(by.z))
                 }
-                Canvas { context, box in
-                    // Picture pixels (y up from the top edge: below it, negative) to the view (the picture fitted in it).
+                let times = fixTrail.filter { range.contains($0.time) }.map(\.time)
+                let half = halfFrame(clip)
+                GeometryReader { geo in
+                    let box = geo.size
                     let scale = min(box.width / size.width, box.height / size.height)
                     let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
-                    // (The finder's points are mirrored with the clip already, as the picture shows.)
-                    func view(_ q: SIMD2<Double>) -> CGPoint { CGPoint(x: ox + q.x * scale, y: oy - q.y * scale) }
-                    func at(_ p: SIMD3<Float>) -> CGPoint { view(fit(SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z)) + here)) }
-                    func joint(_ j: BodyJoint) -> CGPoint? { pose.joints[j].map { view(fit(SIMD3($0.x, $0.y, $0.z) + here)) } }
-                    var bones = Path()
-                    for (a, b) in Self.fixBones { if let p = joint(a), let q = joint(b) { bones.move(to: p); bones.addLine(to: q) } }
-                    context.stroke(bones, with: .color(.white.opacity(0.7)), lineWidth: 1.2)
-                    if path.count > 1 {
-                        var line = Path()
-                        line.addLines(path.map(at))
-                        context.stroke(line, with: .color(.yellow.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
+                    let view = { (q: SIMD2<Double>) -> CGPoint in CGPoint(x: ox + q.x * scale, y: oy - q.y * scale) }
+                    let picture = { (p: CGPoint) -> SIMD2<Double> in SIMD2(Double((p.x - ox) / scale), Double(-(p.y - oy) / scale)) }
+                    ZStack {
+                Canvas { context, box in
+                        // Picture pixels (y up from the top edge: below it, negative) to the view (the picture fitted in it).
+                        let scale = min(box.width / size.width, box.height / size.height)
+                        let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
+                        // (The finder's points are mirrored with the clip already, as the picture shows.)
+                        func view(_ q: SIMD2<Double>) -> CGPoint { CGPoint(x: ox + q.x * scale, y: oy - q.y * scale) }
+                        func at(_ p: SIMD3<Float>) -> CGPoint { view(fit(SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z)) + here)) }
+                        func joint(_ j: BodyJoint) -> CGPoint? { pose.joints[j].map { view(fit(SIMD3($0.x, $0.y, $0.z) + here)) } }
+                        var bones = Path()
+                        for (a, b) in Self.fixBones { if let p = joint(a), let q = joint(b) { bones.move(to: p); bones.addLine(to: q) } }
+                        context.stroke(bones, with: .color(.white.opacity(0.7)), lineWidth: 1.2)
+                        if path.count > 1 {
+                            var line = Path()
+                            line.addLines(path.map(at))
+                            context.stroke(line, with: .color(.yellow.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
+                        }
+                    }
+                            .allowsHitTesting(false)
+                        // Each point of the path, to drag onto the racket's head in the picture.
+                        if showing(.head) {
+                            ForEach(path.indices, id: \.self) { k in
+                                let time = times[k]
+                                let atDot = view(fit(SIMD3<Double>(Double(path[k].x), Double(path[k].y), Double(path[k].z)) + here))
+                                let dragging = fixVideoDrag?.time == time
+                                let isHere = abs(time - t) < half
+                                let keyed = fixKeyAt(clip, time) != nil
+                                Circle()
+                                    .fill(dragging ? Theme.accent : isHere ? Color.white : Color.yellow.opacity(0.9))
+                                    .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 0.5))
+                                    .frame(width: dragging || isHere ? 9 : 5, height: dragging || isHere ? 9 : 5)
+                                    .frame(width: 14, height: 14)
+                                    .contentShape(Circle())
+                                    .position(dragging ? fixVideoDrag!.at : atDot)
+                                    .gesture(DragGesture(minimumDistance: 2).onChanged { drag in
+                                        fixVideoDrag = (time, drag.location)
+                                        let ray = fixVideoRay(clip, fit: fit, at: picture(drag.location), time: time)
+                                        fixDragKey(clip, at: time, to: ray, ended: false, from: clip.foundRacket, makesKey: keyed)
+                                    }.onEnded { drag in
+                                        let q = picture(drag.location)
+                                        fixDragKey(clip, at: time, to: fixVideoRay(clip, fit: fit, at: q, time: time), ended: true, from: clip.foundRacket, makesKey: keyed)
+                                        // (Not a key: the head shown here in the picture, the racket worked out again to it.)
+                                        if !keyed { fixMarkHead(clip, at: time, x: Float(q.x), y: Float(q.y)) }
+                                        fixVideoDrag = nil
+                                    })
+                                    .onTapGesture { fixSeek(clip, to: time) }
+                                    .help(String(format: keyed ? "Key at %.3f s: drag it onto the racket's head in the picture (the key turns to it). Click to go to its frame."
+                                                               : "%.3f s: drag it onto the racket's head in the picture; the racket's worked out again to it. Click to go to its frame.", time))
+                            }
+                        }
+                        if let drag = fixVideoDrag {
+                            Circle().stroke(Theme.accent, lineWidth: 1).frame(width: 18, height: 18).position(drag.at).allowsHitTesting(false)
+                        }
                     }
                 }
-                .allowsHitTesting(false)
             }
         }
+    }
+
+    /// The line in the stage's space under a point of the picture at a frame (the camera taken as far
+    /// off: along the way the fit flattens), for the racket's head to be aimed at.
+    private func fixVideoRay(_ clip: Clip, fit: (SIMD3<Double>) -> SIMD2<Double>, at q: SIMD2<Double>, time: Double) -> StageRay? {
+        // (The fit's two rows, read off it: x and y as straight maps of a point.)
+        let o = fit(.zero), ex = fit(SIMD3(1, 0, 0)) - o, ey = fit(SIMD3(0, 1, 0)) - o, ez = fit(SIMD3(0, 0, 1)) - o
+        let rx = SIMD3(ex.x, ey.x, ez.x), ry = SIMD3(ex.y, ey.y, ez.y)
+        let way = simd_cross(rx, ry)
+        guard simd_length(way) > 1e-9 else { return nil }
+        // The point of the line nearest the origin: in the plane of the two rows.
+        let b = q - o
+        let g = simd_double2x2(rows: [SIMD2(simd_dot(rx, rx), simd_dot(rx, ry)), SIMD2(simd_dot(ry, rx), simd_dot(ry, ry))])
+        guard abs(g.determinant) > 1e-12 else { return nil }
+        let c = g.inverse * b
+        let p = rx * c.x + ry * c.y
+        // (The fit's space has the body where it travelled; the stage's has it where the drag takes it back from.)
+        let v = travel(clip, at: time)
+        let own = p - SIMD3(v.x, v.y, v.z)
+        let by = fixOffset(clip, at: time)
+        var d = simd_normalize(way)
+        // (One camera can't tell near from far: the line's run from the side that keeps the head on the
+        // side of the hand it's on now, so a drag doesn't flip it through to the other.)
+        if let now = fixTrail.min(by: { abs($0.time - time) < abs($1.time - time) }) {
+            let lean = SIMD3<Double>(Double(now.head.x - now.grip.x), Double(now.head.y - now.grip.y), Double(now.head.z - now.grip.z))
+            if simd_dot(lean, d) > 0 { d = -d }
+        }
+        let origin = SIMD3<Float>(Float(own.x), Float(own.y), Float(own.z)) + by - SIMD3<Float>(Float(d.x), Float(d.y), Float(d.z)) * 10
+        return StageRay(origin: origin, direction: SIMD3(Float(d.x), Float(d.y), Float(d.z)))
     }
 
     private static let fixBones: [(BodyJoint, BodyJoint)] = [
@@ -4519,7 +4645,7 @@ struct StagePane: View {
             .gesture(move)
             .help("Drag the video by this bar (or by the picture) to put it anywhere over the 3D.")
             ZStack {
-                video(item)
+                video(item, fixOver: false)
                     .frame(width: w, height: h)
                     .scaleEffect(zoom)
                     .offset(videoPans[i])
@@ -4546,6 +4672,15 @@ struct StagePane: View {
                             zoomed(start * pinch.magnification)
                         }
                         .onEnded { _ in videoZoomFrom[i] = nil })
+                #if DEBUG
+                // Fix mode's 3D over the picture, its path's points to drag (above what moves the video).
+                fixVideoOverlay(item)
+                    .frame(width: w, height: h)
+                    .scaleEffect(zoom)
+                    .offset(videoPans[i])
+                    .frame(width: w, height: h)
+                    .clipped()
+                #endif
             }
             .frame(width: w, height: h)
             // The corner to make it bigger or smaller.
@@ -4672,11 +4807,11 @@ struct StagePane: View {
         return CGSize(width: min(x, max(-x, pan.width)), height: min(y, max(-y, pan.height)))
     }
 
-    private func video(_ item: (index: Int, clip: Clip)) -> some View {
+    private func video(_ item: (index: Int, clip: Clip), fixOver: Bool = true) -> some View {
         VideoPlayerRepresentable(player: item.clip.engine.player)
             .id(ObjectIdentifier(item.clip))
             #if DEBUG
-            .overlay { fixVideoOverlay(item) }
+            .overlay { if fixOver { fixVideoOverlay(item) } }
             #endif
             .overlay(alignment: .topLeading) { letter(item.index).padding(8) }
             .background(Color.black)
