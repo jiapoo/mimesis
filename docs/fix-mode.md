@@ -168,12 +168,25 @@ camera taken as still, the body's travel across the court included), and the rac
 same fit. Where the accent racket isn't on the real racket, put that frame right; the drawing follows
 as you turn the rings.
 
-With **Head** ticked too, the path's points are dots on the video. The frame shown's (white) drags,
-as the picture is of that moment alone; click another to go to its frame. Drag it onto the real racket's head
-in the picture: the picture stays still while you drag, and the path is drawn again live as you drag (on the
-stage and on the video). On a key, the key turns to point there; elsewhere, letting go marks the head
-there in the picture and the racket is worked out again to it (depth from the racket's length, the
-side it leans kept as it was). Dragging a point on the stage draws the path live too.
+### Heads on video (step 1 of putting the racket right in 2D)
+
+**Detected › Heads on video** puts the racket's head right in the picture itself, frame by frame. The
+videos float, the 3D is hidden on the video, and each frame's head shows as the AI found it in the
+picture (not the 3D pushed back onto it): the frame shown's big and lit, with a line from the wrist
+Vision found; the frames round it fainter, through a dashed line (yours in the accent colour).
+
+- Click or drag anywhere on the picture: this frame's head goes there (where none was found, that adds
+  one). With **next frame** on (⏭ in the bar), it then goes on to the next frame, so a swing is click,
+  click, click. , and . (or ‹ ›) step a frame.
+- A head further from the wrist than a racket reaches turns red, before anything's worked out.
+- The eye hides this frame's head (the path goes by it); ↶ restores it to what was detected.
+- Nothing is worked out while you go. **Apply** (⌘↩) works the racket out once to all of them (one step
+  to undo); then a ring by each spot shows where the 3D head landed, a line between. **×** discards what
+  isn't applied.
+
+Step 2, the face (the strings' way at each frame, from the two the picture allows), comes next.
+
+Dragging a point on the stage draws the path live.
 
 ### Drawing (D)
 

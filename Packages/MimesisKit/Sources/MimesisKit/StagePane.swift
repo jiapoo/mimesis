@@ -92,8 +92,15 @@ struct StagePane: View {
     @State private var fixTrailRun = 0
     /// A key being dragged on the stage: its frame, where it was when the drag started.
     @State private var fixKeyDrag: (time: Double, placed: RacketPlacement)?
-    /// A point of the path being dragged on the floating video: its frame, and where the pointer is.
-    @State private var fixVideoDrag: (time: Double, at: CGPoint)?
+    /// Heads on video: the racket's head put right in the picture itself, frame by frame (the 3D off),
+    /// nothing worked out until Apply.
+    @State private var fixHeadEditing = false
+    /// What's been put right there and not applied yet, by frame.
+    @State private var fixHeadDrafts: [Double: HeadDraft] = [:]
+    /// After a spot's put, on to the next frame.
+    @AppStorage("fixHeadNext") private var fixHeadNext = true
+    /// Applied: where the 3D head landed shown by each spot (till the next change).
+    @State private var fixHeadApplied = false
     /// The path worked out live while a point's dragged (one at a time: a step meanwhile waits for it).
     @State private var fixLiveBusy = false
     @State private var fixLivePending: (time: Double, placed: RacketPlacement)?
@@ -1282,6 +1289,10 @@ struct StagePane: View {
     /// moment shown, a second either side, or the whole clip, with the body faint at a few frames along it.
     enum FixPath: String, CaseIterable { case near = "Near", swing = "Swing", whole = "Whole" }
 
+    /// A frame's head put right in the picture, not applied yet: here (picture pixels, as the finder's),
+    /// hidden (left out), or back to what was detected.
+    enum HeadDraft: Equatable { case at(SIMD2<Float>), hidden, detected }
+
     /// What can be shown over the stage while fixing.
     enum FixShow: String, CaseIterable { case head = "Head", path = "Path", detected = "Detected", rackets = "Rackets", bodies = "Bodies", choices = "Choices", rings = "Rings", video = "On video" }
 
@@ -1937,6 +1948,9 @@ struct StagePane: View {
         fixSolve = nil
         fixDrawing = false
         fixTrail = []
+        fixHeadEditing = false
+        fixHeadDrafts = [:]
+        fixHeadApplied = false
     }
 
     /// To the next frame (or the last) the solver's unsure of.
@@ -2428,15 +2442,6 @@ struct StagePane: View {
         }
     }
 
-    /// The racket's head shown at a point of the picture, at a frame (a mark there; the frame's other
-    /// marks but a twist or smoothing taken away): the racket worked out again to it.
-    private func fixMarkHead(_ clip: Clip, at t: Double, x: Float, y: Float) {
-        let half = halfFrame(clip)
-        clip.racketMarks.removeAll { abs($0.time - t) < half && !$0.kind.isBeside }
-        clip.racketMarks.append(RacketMark(time: t, kind: .head(x: x, y: y)))
-        clip.racketMarks.sort { $0.time < $1.time }
-    }
-
     /// The racket at the frame shown in three angles, each to type or step a degree at a time: how far
     /// above level its head points (Up), which way round the body seen from above (Round: 0° towards the
     /// Front view), and its strings turned about the handle (Strings). Each sets the key there (made if
@@ -2659,7 +2664,7 @@ struct StagePane: View {
     /// its path drawn with the same fit, and the head the finder saw, to see what to put right.
     @ViewBuilder private func fixVideoOverlay(_ item: (index: Int, clip: Clip)) -> some View {
         let clip = item.clip
-        if fixing == item.index, showing(.video), grips[item.index] != nil,
+        if fixing == item.index, fixHeadEditing || showing(.video), grips[item.index] != nil,
            let size = clip.engine.player?.currentItem?.presentationSize, size.width > 0, size.height > 0 {
             let t = now(clip)
             // (The body as Vision saw it over ±0.75 s, each where it had travelled: the camera taken as still.)
@@ -2671,113 +2676,245 @@ struct StagePane: View {
                 return (p, shifted(m.time), body, exp(-d * d / 2))
             }
             let here = shifted(t)
-            if let pose = pose(clip, at: t), let fit = Self.fitPicture(samples) {
+            let fit = Self.fitPicture(samples)
+            if fixHeadEditing {
+                fixHeadLayer(clip, size: size, fit: fit, shifted: shifted)
+            } else if let pose = pose(clip, at: t), let fit {
                 // (No racket on the video, nor its choices: only the body and the path of its head.)
                 let range = fixRange(clip)
                 let path = fixTrail.filter { range.contains($0.time) }.map { f -> SIMD3<Float> in
                     let by = shifted(f.time) - here
                     return f.head + SIMD3(Float(by.x), Float(by.y), Float(by.z))
                 }
-                let times = fixTrail.filter { range.contains($0.time) }.map(\.time)
-                let half = halfFrame(clip)
-                GeometryReader { geo in
-                    let box = geo.size
+                Canvas { context, box in
+                    // Picture pixels (y up from the top edge: below it, negative) to the view (the picture fitted in it).
                     let scale = min(box.width / size.width, box.height / size.height)
                     let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
-                    let view = { (q: SIMD2<Double>) -> CGPoint in CGPoint(x: ox + q.x * scale, y: oy - q.y * scale) }
-                    let picture = { (p: CGPoint) -> SIMD2<Double> in SIMD2(Double((p.x - ox) / scale), Double(-(p.y - oy) / scale)) }
-                    ZStack {
-                Canvas { context, box in
-                        // Picture pixels (y up from the top edge: below it, negative) to the view (the picture fitted in it).
-                        let scale = min(box.width / size.width, box.height / size.height)
-                        let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
-                        // (The finder's points are mirrored with the clip already, as the picture shows.)
-                        func view(_ q: SIMD2<Double>) -> CGPoint { CGPoint(x: ox + q.x * scale, y: oy - q.y * scale) }
-                        func at(_ p: SIMD3<Float>) -> CGPoint { view(fit(SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z)) + here)) }
-                        func joint(_ j: BodyJoint) -> CGPoint? { pose.joints[j].map { view(fit(SIMD3($0.x, $0.y, $0.z) + here)) } }
-                        var bones = Path()
-                        for (a, b) in Self.fixBones { if let p = joint(a), let q = joint(b) { bones.move(to: p); bones.addLine(to: q) } }
-                        context.stroke(bones, with: .color(.white.opacity(0.7)), lineWidth: 1.2)
-                        if path.count > 1 {
-                            var line = Path()
-                            line.addLines(path.map(at))
-                            context.stroke(line, with: .color(.yellow.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
-                        }
-                    }
-                            .allowsHitTesting(false)
-                        // Each point of the path, to drag onto the racket's head in the picture.
-                        if showing(.head) {
-                            ForEach(path.indices, id: \.self) { k in
-                                let time = times[k]
-                                let atDot = view(fit(SIMD3<Double>(Double(path[k].x), Double(path[k].y), Double(path[k].z)) + here))
-                                let dragging = fixVideoDrag?.time == time
-                                let isHere = abs(time - t) < half
-                                let keyed = fixKeyAt(clip, time) != nil
-                                // (The frame shown's, the one to drag: bigger, ringed in the accent colour and lit.)
-                                Circle()
-                                    .fill(dragging ? Theme.accent : isHere ? Color.white : Color.yellow.opacity(0.9))
-                                    .overlay(Circle().stroke(isHere || dragging ? Theme.accent : Color.black.opacity(0.6), lineWidth: isHere || dragging ? 2.5 : 0.5))
-                                    .frame(width: dragging || isHere ? 12 : 5, height: dragging || isHere ? 12 : 5)
-                                    .background(Circle().fill(Theme.accent.opacity(isHere ? 0.35 : 0)).frame(width: 24, height: 24))
-                                    .shadow(color: isHere ? Theme.accent.opacity(0.9) : .clear, radius: 4)
-                                    .frame(width: isHere ? 26 : 14, height: isHere ? 26 : 14)
-                                    .zIndex(isHere ? 1 : 0)
-                                    .contentShape(Circle())
-                                    .position(dragging ? fixVideoDrag!.at : atDot)
-                                    // (Only the frame shown drags: the picture is of that moment alone.)
-                                    .gesture(DragGesture(minimumDistance: 2).onChanged { drag in
-                                        fixVideoDrag = (time, drag.location)
-                                        let ray = fixVideoRay(clip, fit: fit, at: picture(drag.location), time: time)
-                                        fixDragKey(clip, at: time, to: ray, ended: false, from: clip.foundRacket, makesKey: keyed, seeks: false)
-                                    }.onEnded { drag in
-                                        let q = picture(drag.location)
-                                        fixDragKey(clip, at: time, to: fixVideoRay(clip, fit: fit, at: q, time: time), ended: true, from: clip.foundRacket, makesKey: keyed, seeks: false)
-                                        // (Not a key: the head shown here in the picture, the racket worked out again to it.)
-                                        if !keyed { fixMarkHead(clip, at: time, x: Float(q.x), y: Float(q.y)) }
-                                        fixVideoDrag = nil
-                                    }, including: isHere ? .all : .subviews)
-                                    .onTapGesture { fixSeek(clip, to: time) }
-                                    .help(!isHere ? String(format: "%.3f s: click to go to this frame, where its point can be dragged onto the racket in the picture.", time)
-                                          : keyed ? "Key at this frame: drag it onto the racket's head in the picture (the key turns to it)."
-                                          : "This frame's point: drag it onto the racket's head in the picture; the racket's worked out again to it.")
-                            }
-                        }
-                        if let drag = fixVideoDrag {
-                            Circle().stroke(Theme.accent, lineWidth: 1).frame(width: 18, height: 18).position(drag.at).allowsHitTesting(false)
-                        }
+                    // (The finder's points are mirrored with the clip already, as the picture shows.)
+                    func view(_ q: SIMD2<Double>) -> CGPoint { CGPoint(x: ox + q.x * scale, y: oy - q.y * scale) }
+                    func at(_ p: SIMD3<Float>) -> CGPoint { view(fit(SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z)) + here)) }
+                    func joint(_ j: BodyJoint) -> CGPoint? { pose.joints[j].map { view(fit(SIMD3($0.x, $0.y, $0.z) + here)) } }
+                    var bones = Path()
+                    for (a, b) in Self.fixBones { if let p = joint(a), let q = joint(b) { bones.move(to: p); bones.addLine(to: q) } }
+                    context.stroke(bones, with: .color(.white.opacity(0.7)), lineWidth: 1.2)
+                    if path.count > 1 {
+                        var line = Path()
+                        line.addLines(path.map(at))
+                        context.stroke(line, with: .color(.yellow.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
                     }
                 }
+                .allowsHitTesting(false)
             }
         }
     }
 
-    /// The line in the stage's space under a point of the picture at a frame (the camera taken as far
-    /// off: along the way the fit flattens), for the racket's head to be aimed at.
-    private func fixVideoRay(_ clip: Clip, fit: (SIMD3<Double>) -> SIMD2<Double>, at q: SIMD2<Double>, time: Double) -> StageRay? {
-        // (The fit's two rows, read off it: x and y as straight maps of a point.)
-        let o = fit(.zero), ex = fit(SIMD3(1, 0, 0)) - o, ey = fit(SIMD3(0, 1, 0)) - o, ez = fit(SIMD3(0, 0, 1)) - o
-        let rx = SIMD3(ex.x, ey.x, ez.x), ry = SIMD3(ex.y, ey.y, ez.y)
-        let way = simd_cross(rx, ry)
-        guard simd_length(way) > 1e-9 else { return nil }
-        // The point of the line nearest the origin: in the plane of the two rows.
-        let b = q - o
-        let g = simd_double2x2(rows: [SIMD2(simd_dot(rx, rx), simd_dot(rx, ry)), SIMD2(simd_dot(ry, rx), simd_dot(ry, ry))])
-        guard abs(g.determinant) > 1e-12 else { return nil }
-        let c = g.inverse * b
-        let p = rx * c.x + ry * c.y
-        // (The fit's space has the body where it travelled; the stage's has it where the drag takes it back from.)
-        let v = travel(clip, at: time)
-        let own = p - SIMD3(v.x, v.y, v.z)
-        let by = fixOffset(clip, at: time)
-        var d = simd_normalize(way)
-        // (One camera can't tell near from far: the line's run from the side that keeps the head on the
-        // side of the hand it's on now, so a drag doesn't flip it through to the other.)
-        if let now = fixTrail.min(by: { abs($0.time - time) < abs($1.time - time) }) {
-            let lean = SIMD3<Double>(Double(now.head.x - now.grip.x), Double(now.head.y - now.grip.y), Double(now.head.z - now.grip.z))
-            if simd_dot(lean, d) > 0 { d = -d }
+    /// The racket's head at each frame along the path shown, in the picture (pixels, as the finder's):
+    /// as put right and not applied yet, else as marked by hand, else as detected; nil where it's left
+    /// out. With the hand's wrist as Vision saw it there, and whether it's been put right.
+    private func fixHeadSpots(_ clip: Clip) -> [(time: Double, at: SIMD2<Float>?, edited: Bool, pending: Bool, wrist: SIMD2<Float>?)] {
+        let half = halfFrame(clip), range = fixRange(clip)
+        let side = fixing.flatMap { grips[$0] } ?? clip.racketHand
+        let wristName = (side == .left ? BodyJoint.leftWrist : .rightWrist).rawValue
+        var times = clip.racketSeen.map(\.time).filter { range.contains($0) }
+        for t in clip.racketMarks.map(\.time) + Array(fixHeadDrafts.keys) where range.contains(t) && !times.contains(where: { abs($0 - t) < half }) {
+            times.append(t)
         }
-        let origin = SIMD3<Float>(Float(own.x), Float(own.y), Float(own.z)) + by - SIMD3<Float>(Float(d.x), Float(d.y), Float(d.z)) * 10
-        return StageRay(origin: origin, direction: SIMD3(Float(d.x), Float(d.y), Float(d.z)))
+        return times.sorted().map { t in
+            let seen = clip.racketSeen.filter { abs($0.time - t) < half }.min { abs($0.time - t) < abs($1.time - t) }
+            let wrist = clip.racketSeen.filter { $0.body?[wristName] != nil && abs($0.time - t) <= 0.1 }
+                .min { abs($0.time - t) < abs($1.time - t) }?.body?[wristName]
+            let mark = clip.racketMarks.first { abs($0.time - t) < half && !$0.kind.isBeside }?.kind
+            var at: SIMD2<Float>? = seen?.filled == true ? nil : seen?.head
+            var edited = false
+            if case let .head(x, y)? = mark { at = SIMD2(x, y); edited = true }
+            if Self.isOut(mark) { at = nil; edited = true }
+            if let draft = fixHeadDraft(clip, at: t) {
+                switch draft {
+                case let .at(p): at = p; edited = true
+                case .hidden: at = nil; edited = true
+                case .detected: at = seen?.head; edited = false
+                }
+                return (t, at, edited, true, wrist)
+            }
+            return (t, at, edited, false, wrist)
+        }
+    }
+
+    /// What's been put right at a frame and not applied yet.
+    private func fixHeadDraft(_ clip: Clip, at t: Double) -> HeadDraft? {
+        let half = halfFrame(clip)
+        return fixHeadDrafts.first { abs($0.key - t) < half }?.value
+    }
+
+    /// Put right at a frame (not applied yet).
+    private func fixSetHeadDraft(_ clip: Clip, at t: Double, _ draft: HeadDraft) {
+        let half = halfFrame(clip)
+        for key in fixHeadDrafts.keys where abs(key - t) < half { fixHeadDrafts[key] = nil }
+        fixHeadDrafts[t] = draft
+        fixHeadApplied = false
+    }
+
+    /// To the next frame along the path shown (or the one before).
+    private func fixHeadStep(_ clip: Clip, forward: Bool) {
+        let t = fixTime(clip), half = halfFrame(clip)
+        let times = fixTimes(clip)
+        guard let to = forward ? times.first(where: { $0 > t + half }) : times.last(where: { $0 < t - half }) else { return }
+        fixSeek(clip, to: to)
+    }
+
+    /// The heads put right in the picture taken as marks (each one step to undo, all at once), and the
+    /// racket worked out again to them.
+    private func fixApplyHeads(_ clip: Clip) {
+        guard !fixHeadDrafts.isEmpty else { return }
+        let half = halfFrame(clip)
+        var marks = clip.racketMarks
+        for (t, draft) in fixHeadDrafts {
+            marks.removeAll { abs($0.time - t) < half && !$0.kind.isBeside }
+            switch draft {
+            case let .at(p): marks.append(RacketMark(time: t, kind: .head(x: p.x, y: p.y)))
+            case .hidden: marks.append(RacketMark(time: t, kind: .wrong))
+            case .detected: break
+            }
+        }
+        marks.sort { $0.time < $1.time }
+        clip.racketMarks = marks
+        fixHeadDrafts = [:]
+        fixHeadApplied = true
+    }
+
+    /// Heads on video: each frame's racket head in the picture along the path shown (the frame shown's
+    /// big, the others faint, through a line), the 3D off. Drag anywhere on the picture, or click, to put
+    /// the frame shown's head there; on to the next frame after, if chosen. Nothing worked out till Apply.
+    @ViewBuilder private func fixHeadLayer(_ clip: Clip, size: CGSize, fit: ((SIMD3<Double>) -> SIMD2<Double>)?,
+                                           shifted: @escaping (Double) -> SIMD3<Double>) -> some View {
+        let t = fixTime(clip), half = halfFrame(clip)
+        let spots = fixHeadSpots(clip)
+        let current = spots.first { abs($0.time - t) < half }
+        // (How many pixels a metre is near the body, from the fit: a racket's reach from the wrist, its lean
+        // allowed, beyond which a head can't be.)
+        let perMetre: Double? = fit.map { f in
+            let o = f(.zero), ex = f(SIMD3(1, 0, 0)) - o, ey = f(SIMD3(0, 1, 0)) - o, ez = f(SIMD3(0, 0, 1)) - o
+            return (simd_length(SIMD3(ex.x, ey.x, ez.x)) + simd_length(SIMD3(ex.y, ey.y, ez.y))) / 2
+        }
+        let reach = perMetre.map { $0 * 0.72 }
+        let tooFar = { (spot: (time: Double, at: SIMD2<Float>?, edited: Bool, pending: Bool, wrist: SIMD2<Float>?)) -> Bool in
+            guard let reach, let at = spot.at, let wrist = spot.wrist else { return false }
+            return Double(simd_distance(at, wrist)) > reach
+        }
+        // Where the 3D head landed at each frame, once applied.
+        let landed: [(time: Double, at: SIMD2<Double>)] = !fixHeadApplied || fit == nil ? [] : fixTrail.compactMap { f in
+            guard spots.contains(where: { abs($0.time - f.time) < half }) else { return nil }
+            let p = SIMD3<Double>(Double(f.head.x), Double(f.head.y), Double(f.head.z)) + shifted(f.time)
+            return (f.time, fit!(p))
+        }
+        GeometryReader { geo in
+            let box = geo.size
+            let scale = min(box.width / size.width, box.height / size.height)
+            let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
+            let view = { (q: SIMD2<Double>) -> CGPoint in CGPoint(x: ox + q.x * scale, y: oy - q.y * scale) }
+            let viewF = { (q: SIMD2<Float>) -> CGPoint in view(SIMD2(Double(q.x), Double(q.y))) }
+            let picture = { (p: CGPoint) -> SIMD2<Float> in SIMD2(Float((p.x - ox) / scale), Float(-(p.y - oy) / scale)) }
+            ZStack {
+                Canvas { context, _ in
+                    // The swing through the spots, faint.
+                    let shown = spots.compactMap { $0.at.map(viewF) }
+                    if shown.count > 1 {
+                        var line = Path(); line.addLines(shown)
+                        context.stroke(line, with: .color(.yellow.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                    }
+                    // Where the 3D landed by each spot (after Apply): a ring, a line to the spot.
+                    for l in landed {
+                        let p = view(l.at)
+                        context.stroke(Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)), with: .color(Theme.accent), lineWidth: 1.2)
+                        if let spot = spots.first(where: { abs($0.time - l.time) < half })?.at {
+                            var gap = Path(); gap.move(to: p); gap.addLine(to: viewF(spot))
+                            context.stroke(gap, with: .color(Theme.accent.opacity(0.7)), lineWidth: 0.8)
+                        }
+                    }
+                    // The other frames' spots: fainter the further from the frame shown.
+                    for spot in spots where abs(spot.time - t) >= half {
+                        let fade = max(0.25, 1 - abs(spot.time - t) / 0.5)
+                        if let at = spot.at {
+                            let p = viewF(at), r: CGFloat = 3
+                            let color: Color = tooFar(spot) ? .red : spot.edited ? Theme.accent : .yellow
+                            context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)), with: .color(color.opacity(fade)))
+                        }
+                    }
+                    // The frame shown's: big, lit; its wrist too, and the line between.
+                    if let current, let at = current.at {
+                        let p = viewF(at)
+                        if let wrist = current.wrist {
+                            var arm = Path(); arm.move(to: viewF(wrist)); arm.addLine(to: p)
+                            context.stroke(arm, with: .color(.white.opacity(0.6)), lineWidth: 1)
+                            let w = viewF(wrist)
+                            context.fill(Path(ellipseIn: CGRect(x: w.x - 3, y: w.y - 3, width: 6, height: 6)), with: .color(.white))
+                        }
+                        let far = tooFar(current)
+                        context.fill(Path(ellipseIn: CGRect(x: p.x - 13, y: p.y - 13, width: 26, height: 26)), with: .color((far ? Color.red : Theme.accent).opacity(0.3)))
+                        context.fill(Path(ellipseIn: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)), with: .color(.white))
+                        context.stroke(Path(ellipseIn: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)), with: .color(far ? .red : Theme.accent), lineWidth: 2.5)
+                    }
+                }
+                .allowsHitTesting(false)
+                // Anywhere on the picture: the frame shown's head put there (dragged to fine-tune).
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                        fixSetHeadDraft(clip, at: t, .at(picture(drag.location)))
+                    }.onEnded { drag in
+                        fixSetHeadDraft(clip, at: t, .at(picture(drag.location)))
+                        if fixHeadNext { fixHeadStep(clip, forward: true) }
+                    })
+                    .help("Heads on video: click or drag on the picture to put this frame's racket head there (the middle of its strings)\(fixHeadNext ? "; then it goes on to the next frame" : ""). , and . step a frame. Nothing's worked out till Apply.")
+                // What to do with it.
+                VStack {
+                    if let current, current.at != nil, tooFar(current) {
+                        Text("Further from the wrist than a racket reaches")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.red.opacity(0.8), in: Capsule())
+                    }
+                    Spacer()
+                    fixHeadBar(clip, current: current.map { ($0.time, $0.at != nil, $0.edited) })
+                }
+                .padding(6)
+            }
+        }
+    }
+
+    /// The bar over the picture while putting heads right: the frame shown's spot hidden or back to what
+    /// was detected, on to the next frame after each, and Apply or Discard.
+    private func fixHeadBar(_ clip: Clip, current: (time: Double, shown: Bool, edited: Bool)?) -> some View {
+        let t = fixTime(clip), count = fixHeadDrafts.count
+        return HStack(spacing: 8) {
+            Button { fixHeadStep(clip, forward: false) } label: { Image(systemName: "chevron.left") }
+                .help("The frame before (,).")
+            Button { fixHeadStep(clip, forward: true) } label: { Image(systemName: "chevron.right") }
+                .help("The next frame (.).")
+            Button { fixSetHeadDraft(clip, at: t, current?.shown == false ? .detected : .hidden) } label: {
+                Image(systemName: current?.shown == false ? "eye.slash" : "eye")
+            }
+            .help(current?.shown == false ? "Show this frame's head again: what was detected here." : "Hide this frame's head: what was detected here isn't the racket; the path goes by it.")
+            Button { fixSetHeadDraft(clip, at: t, .detected) } label: { Image(systemName: "arrow.uturn.backward") }
+                .disabled(current?.edited != true)
+                .help("Restore this frame's head to what was detected.")
+            Button { fixHeadNext.toggle() } label: { Image(systemName: fixHeadNext ? "forward.frame.fill" : "forward.frame") }
+                .foregroundStyle(fixHeadNext ? Theme.accent : .white)
+                .help(fixHeadNext ? "On to the next frame after each spot: on. Click to stay on the frame." : "On to the next frame after each spot: off. Click to turn it on.")
+            Divider().frame(height: 14)
+            Button { fixHeadDrafts = [:] } label: { Image(systemName: "xmark") }
+                .disabled(count == 0)
+                .help("Discard the heads put right and not applied yet.")
+            Button { fixApplyHeads(clip) } label: { Text(count == 0 ? "Apply" : "Apply \(count)").font(.caption.weight(.bold)) }
+                .disabled(count == 0)
+                .keyboardShortcut(.return, modifiers: [.command])
+                .help("Work the racket out again to the heads put right (⌘↩). Rings then show where the 3D head landed by each spot.")
+        }
+        .buttonStyle(.plain)
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(Color.black.opacity(0.7), in: Capsule())
     }
 
     private static let fixBones: [(BodyJoint, BodyJoint)] = [
@@ -2956,6 +3093,19 @@ struct StagePane: View {
                         .help("Take this frame's mark away (0).")
                 }
             } else {
+            HStack(spacing: 6) {
+                Button {
+                    fixHeadEditing.toggle()
+                    if fixHeadEditing { fixHeadApplied = false; if !videoFloats { float() } }
+                } label: { Label(fixHeadEditing ? "Heads on video: on" : "Heads on video", systemImage: "scope") }
+                    .buttonStyle(ChipStyle(active: fixHeadEditing))
+                    .fixedSize()
+                    .help(fixHeadEditing ? "Stop putting the racket's head right on the video (what's not applied stays till you Apply or Discard)."
+                                         : "Put the racket's head right on the floating video, frame by frame: the 3D's hidden there, you click or drag where the head is, and nothing's worked out till Apply.")
+                if !fixHeadDrafts.isEmpty {
+                    Text("\(fixHeadDrafts.count) not applied").font(.caption2).foregroundStyle(.orange)
+                }
+            }
             fixPictureView(clip, mark: mark)
             Text(fixStatus(frame, mark: mark, at: t)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
             if set {
