@@ -2116,7 +2116,7 @@ struct StagePane: View {
     enum FixPath: String, CaseIterable { case near = "Near", swing = "Swing", whole = "Whole" }
 
     /// What can be shown over the stage while fixing.
-    enum FixShow: String, CaseIterable { case head = "Head", path = "Path", rackets = "Rackets", bodies = "Bodies", choices = "Choices", rings = "Rings" }
+    enum FixShow: String, CaseIterable { case head = "Head", path = "Path", rackets = "Rackets", bodies = "Bodies", choices = "Choices", rings = "Rings", video = "On video" }
 
     private func showing(_ what: FixShow) -> Bool { fixHandles && fixShows.contains(what) }
 
@@ -2248,7 +2248,7 @@ struct StagePane: View {
         let t = fixTime(clip), half = halfFrame(clip)
         var marks = clip.racketMarks
         if let along {
-            marks.removeAll { abs($0.time - t) < half && !$0.kind.isTwist }
+            marks.removeAll { abs($0.time - t) < half && !$0.kind.isBeside }
             marks.append(RacketMark(time: t, kind: .aim(x: along.x, y: along.y, z: along.z)))
         }
         marks.removeAll { abs($0.time - t) < half && $0.kind.isTwist }
@@ -2272,7 +2272,7 @@ struct StagePane: View {
             let by = fixOffset(clip, at: frame.time)
             return (frame.time, frame.head + by, frame.grip + by)
         }
-        let marked = clip.racketMarks.filter { !$0.kind.isTwist }.map(\.time)
+        let marked = clip.racketMarks.filter { !$0.kind.isBeside }.map(\.time)
         // The other choices at the frame shown: where each would put the hand and the head.
         var ghosts: [(number: Int, choice: RacketSolve.Choice, head: SIMD3<Float>, grip: SIMD3<Float>)] = []
         if !fixDrawing, shows.contains(.choices), let frame = fixFrame(clip), let character = BodyCharacter.mannequin, let side = grips[index] {
@@ -2327,7 +2327,7 @@ struct StagePane: View {
                         // (A bigger spot to click than to see.)
                         .frame(width: 11, height: 11)
                         .contentShape(Circle())
-                        .onTapGesture { if !fixDrawing { seek(clip, to: points[k].time) } }
+                        .onTapGesture { if !fixDrawing { fixSeek(clip, to: points[k].time) } }
                         .allowsHitTesting(!fixDrawing)
                         .position(points[k].at)
                         .help(String(format: "%.3f s: click to go to this frame", points[k].time))
@@ -2405,7 +2405,7 @@ struct StagePane: View {
             marks.append(RacketMark(time: time, kind: .aim(x: way.x, y: way.y, z: way.z)))
         }
         guard !marks.isEmpty else { return }
-        clip.racketMarks.removeAll { mark in !mark.kind.isTwist && marks.contains { abs($0.time - mark.time) < half } }
+        clip.racketMarks.removeAll { mark in !mark.kind.isBeside && marks.contains { abs($0.time - mark.time) < half } }
         clip.racketMarks.append(contentsOf: marks)
         clip.racketMarks.sort { $0.time < $1.time }
         // (Worked out again as the marks change: `fixState`, undo and redo too.)
@@ -2446,7 +2446,7 @@ struct StagePane: View {
     private func fixMark(_ kind: RacketMark.Kind?, clip: Clip) {
         let t = fixTime(clip), half = halfFrame(clip)
         // (Cleared: every mark there, the twist too; marked: what was marked there before, the twist kept.)
-        clip.racketMarks.removeAll { abs($0.time - t) < half && (kind == nil || !$0.kind.isTwist) }
+        clip.racketMarks.removeAll { abs($0.time - t) < half && (kind == nil || !$0.kind.isBeside) }
         if let kind { clip.racketMarks.append(RacketMark(time: t, kind: kind)) }
         clip.racketMarks.sort { $0.time < $1.time }
         // (Worked out again as the marks change: `fixState`, undo and redo too.)
@@ -2481,7 +2481,17 @@ struct StagePane: View {
         let t = now(clip), half = halfFrame(clip)
         let unsure = (fixSolve?.frames ?? []).filter(\.unsure).map(\.time)
         guard let to = forward ? unsure.first(where: { $0 > t + half }) : unsure.last(where: { $0 < t - half }) else { return }
-        seek(clip, to: to)
+        fixSeek(clip, to: to)
+    }
+
+    /// To a frame of the clip being fixed: the timeline goes there, the other clip with it when they're linked.
+    private func fixSeek(_ clip: Clip, to t: Double) {
+        guard comparison.linked else { seek(clip, to: t); return }
+        for each in comparison.clips { each.engine.pause() }
+        let u = comparison.linkedTime(of: clip, at: min(max(clip.trimStart, t), max(clip.trimStart, clip.end)))
+        // (Before or after the stretch both clips share: that clip alone goes there.)
+        guard comparison.range.contains(u) else { seek(clip, to: t); return }
+        Task { await comparison.seek(to: u) }
     }
 
     /// The frame shown, from the video itself as the finder looked at it.
@@ -2513,6 +2523,7 @@ struct StagePane: View {
         // (A frame's mark and its strings' spin together, one row.)
         var rows: [(time: Double, kinds: [RacketMark.Kind])] = []
         for mark in clip.racketMarks {
+            if case .smooth = mark.kind { continue }
             if let k = rows.firstIndex(where: { abs($0.time - mark.time) < half }) { rows[k].kinds.append(mark.kind) } else { rows.append((mark.time, [mark.kind])) }
         }
         rows.sort { $0.time < $1.time }
@@ -2523,7 +2534,12 @@ struct StagePane: View {
             case .head: return "head shown"
             case .aim: return "keyed"
             case .twist(let by): return "strings \(Int((by * 180 / .pi).rounded()))°"
+            case .smooth: return "smoothed"
             }
+        }
+        // Each stretch between two keys smoothed (from the key it starts at).
+        func smoothed(from a: Double) -> Bool {
+            clip.racketMarks.contains { if case .smooth = $0.kind { return abs($0.time - a) < half } else { return false } }
         }
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -2537,24 +2553,66 @@ struct StagePane: View {
                     .disabled(clip.foundRacket.isEmpty)
                     .help("Key the racket at the frame shown, as it is now (K): it stays so, and the frames round it are worked out to fit. Turn it with the rings to change it.")
             }
+            if rows.count > 1, rows.indices.dropLast().contains(where: { !smoothed(from: rows[$0].time) }) {
+                Button {
+                    var marks = clip.racketMarks
+                    for k in rows.indices.dropLast() where !smoothed(from: rows[k].time) {
+                        marks.append(RacketMark(time: rows[k].time, kind: .smooth(to: rows[k + 1].time)))
+                    }
+                    clip.racketMarks = marks.sorted { $0.time < $1.time }
+                } label: { Label("Compute all", systemImage: "wand.and.stars") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .fixedSize()
+                    .help("Smooth the racket between every two keys: its path, head and swing made fluid, the keys kept as they are.")
+            }
             ForEach(rows.indices, id: \.self) { k in
                 let row = rows[k], here = abs(row.time - t) < half
-                HStack(spacing: 6) {
-                    Button { seek(clip, to: row.time) } label: {
+                Button { fixSeek(clip, to: row.time) } label: {
+                    HStack(spacing: 6) {
                         Text(String(format: "%.3f s", row.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
+                        Text(row.kinds.map(words).joined(separator: " · ")).font(.caption).foregroundStyle(here ? .white : Theme.secondary)
+                        Spacer()
                     }
-                    .buttonStyle(.plain)
-                    .help("Go to this frame.")
-                    Text(row.kinds.map(words).joined(separator: " · ")).font(.caption).foregroundStyle(here ? .white : Theme.secondary)
-                    Spacer()
-                    Button { clip.racketMarks.removeAll { abs($0.time - row.time) < half } } label: { Image(systemName: "xmark.circle") }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .overlay(alignment: .trailing) {
+                    Button {
+                        clip.racketMarks.removeAll { m in
+                            if abs(m.time - row.time) < half { return true }
+                            if case let .smooth(to) = m.kind { return abs(to - row.time) < half }
+                            return false
+                        }
+                    } label: { Image(systemName: "xmark.circle") }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.secondary)
-                        .help("Take this key away.")
+                        .help("Take this key away (and the smoothing either side of it).")
                 }
                 .padding(.vertical, 2)
                 .padding(.horizontal, 6)
                 .background(here ? Theme.accent.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+                .help("Go to this frame: the timeline moves there.")
+                // Between this key and the next: compute the racket smooth between them (or undo it).
+                if k + 1 < rows.count {
+                    let next = rows[k + 1], done = smoothed(from: row.time)
+                    HStack(spacing: 4) {
+                        Rectangle().fill(done ? Theme.accent : Color.white.opacity(0.2)).frame(width: 2, height: 16).padding(.leading, 12)
+                        Button {
+                            if done {
+                                clip.racketMarks.removeAll { m in if case .smooth = m.kind { return abs(m.time - row.time) < half } else { return false } }
+                            } else {
+                                clip.racketMarks = (clip.racketMarks + [RacketMark(time: row.time, kind: .smooth(to: next.time))]).sorted { $0.time < $1.time }
+                            }
+                        } label: {
+                            Label(done ? "Smoothed" : "Compute", systemImage: done ? "checkmark" : "wand.and.stars")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(done ? Theme.accent : .white)
+                        .help(done ? "Smoothed between these two keys: click to undo it." : "Compute the racket smooth between these two keys: its path, head and swing made fluid (frames the solver's unsure of left out, the keys kept).")
+                        Text(String(format: "%.2f s", next.time - row.time)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    }
+                }
             }
         }
     }
@@ -2571,6 +2629,96 @@ struct StagePane: View {
             if case let .twist(by) = m.kind, abs(m.time - t) < half { return by } else { return nil }
         }.first ?? 0
         fixKey(clip, along: Self.unturned(pivot.along, by: fixYaw(clip)), twist: twist)
+    }
+
+    /// The 3D as it is now drawn over the clip's video (Fix mode): the body fitted to where Vision saw it
+    /// in the picture at this moment (a straight projection, the camera taken as far off), the racket and
+    /// its path drawn with the same fit, and the head the finder saw, to see what to put right.
+    @ViewBuilder private func fixVideoOverlay(_ item: (index: Int, clip: Clip)) -> some View {
+        let clip = item.clip
+        if fixing == item.index, showing(.video), let side = grips[item.index], let character = BodyCharacter.mannequin,
+           let size = clip.engine.player?.currentItem?.presentationSize, size.width > 0, size.height > 0 {
+            let t = now(clip)
+            // (The body as Vision saw it over ±0.75 s, each where it had travelled: the camera taken as still.)
+            let near = clip.racketSeen.filter { $0.body != nil && abs($0.time - t) <= 0.75 }
+            let shifted = { (at: Double) -> SIMD3<Double> in let v = travel(clip, at: at); return SIMD3(v.x, v.y, v.z) }
+            let samples: [(pose: Pose3D, shift: SIMD3<Double>, body: [String: SIMD2<Float>], weight: Double)] = near.compactMap { m in
+                guard let p = pose(clip, at: m.time), let body = m.body else { return nil }
+                let d = (m.time - t) / 0.3
+                return (p, shifted(m.time), body, exp(-d * d / 2))
+            }
+            let here = shifted(t)
+            let mirrored = clip.engine.mirroredHorizontally
+            if let pose = pose(clip, at: t), let fit = Self.fitPicture(samples) {
+                let placed = fixPreview.flatMap { abs($0.time - t) < 0.02 ? $0.placed : nil } ?? RacketPlacement.at(t, keys: clip.foundRacket)
+                let racket = placed.flatMap {
+                    character.racketHead(pose, side: side, hold: clip.hold, placed: $0, edits: clip.edits(at: t), clear: true, around: fixAround(clip, at: t))
+                }
+                let range = fixRange(clip)
+                let path = fixTrail.filter { range.contains($0.time) }.map { f -> SIMD3<Float> in
+                    let by = shifted(f.time) - here
+                    return f.head + SIMD3(Float(by.x), Float(by.y), Float(by.z))
+                }
+                let seenHead = clip.racketSeen.filter { $0.head != nil }.min { abs($0.time - t) < abs($1.time - t) }
+                    .flatMap { abs($0.time - t) <= 0.02 ? $0.head : nil }
+                Canvas { context, box in
+                    // Picture pixels (y up from the top edge: below it, negative) to the view (the picture fitted in it).
+                    let scale = min(box.width / size.width, box.height / size.height)
+                    let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
+                    // (A mirrored clip shows its picture flipped: drawn flipped too.)
+                    func view(_ q: SIMD2<Double>) -> CGPoint {
+                        let x = ox + q.x * scale
+                        return CGPoint(x: mirrored ? box.width - x : x, y: oy - q.y * scale)
+                    }
+                    func at(_ p: SIMD3<Float>) -> CGPoint { view(fit(SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z)) + here)) }
+                    func joint(_ j: BodyJoint) -> CGPoint? { pose.joints[j].map { view(fit(SIMD3($0.x, $0.y, $0.z) + here)) } }
+                    var bones = Path()
+                    for (a, b) in Self.fixBones { if let p = joint(a), let q = joint(b) { bones.move(to: p); bones.addLine(to: q) } }
+                    context.stroke(bones, with: .color(.white.opacity(0.7)), lineWidth: 1.2)
+                    if path.count > 1 {
+                        var line = Path()
+                        line.addLines(path.map(at))
+                        context.stroke(line, with: .color(.yellow.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
+                    }
+                    if let racket {
+                        let g = at(racket.grip), h = at(racket.head)
+                        context.stroke(Self.racketShape(grip: g, head: h), with: .color(Theme.accent), lineWidth: 2)
+                        context.fill(Path(ellipseIn: CGRect(x: h.x - 3, y: h.y - 3, width: 6, height: 6)), with: .color(.white))
+                    }
+                    if let seenHead {
+                        let p = view(SIMD2(Double(seenHead.x), Double(seenHead.y)))
+                        context.stroke(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(.cyan), lineWidth: 1.5)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private static let fixBones: [(BodyJoint, BodyJoint)] = [
+        (.leftShoulder, .rightShoulder), (.leftHip, .rightHip), (.leftShoulder, .leftHip), (.rightShoulder, .rightHip),
+        (.leftShoulder, .leftElbow), (.leftElbow, .leftWrist), (.rightShoulder, .rightElbow), (.rightElbow, .rightWrist),
+        (.leftHip, .leftKnee), (.leftKnee, .leftAnkle), (.rightHip, .rightKnee), (.rightKnee, .rightAnkle),
+        (.centerShoulder, .centerHead),
+    ]
+
+    /// The body's 3D joints to where Vision saw them in the picture: the straight projection (an affine
+    /// map from 3D to the picture) that puts them nearest, by least squares.
+    private static func fitPicture(_ samples: [(pose: Pose3D, shift: SIMD3<Double>, body: [String: SIMD2<Float>], weight: Double)]) -> ((SIMD3<Double>) -> SIMD2<Double>)? {
+        var a = simd_double4x4(), bx = SIMD4<Double>.zero, by = SIMD4<Double>.zero, count = 0
+        for sample in samples {
+            for (name, q) in sample.body {
+                guard let joint = BodyJoint(rawValue: name), let j = sample.pose.joints[joint] else { continue }
+                let p = SIMD3(j.x, j.y, j.z) + sample.shift
+                let row = SIMD4(p.x, p.y, p.z, 1), w = sample.weight
+                a += simd_double4x4(columns: (row * row.x * w, row * row.y * w, row * row.z * w, row * row.w * w))
+                bx += row * Double(q.x) * w; by += row * Double(q.y) * w
+                count += 1
+            }
+        }
+        guard count >= 6, abs(a.determinant) > 1e-12 else { return nil }
+        let inv = a.inverse, fx = inv * bx, fy = inv * by
+        return { p in SIMD2(simd_dot(fx, SIMD4(p, 1)), simd_dot(fy, SIMD4(p, 1))) }
     }
 
     private func loadFixPicture(_ clip: Clip, at t: Double) async {
@@ -2597,7 +2745,7 @@ struct StagePane: View {
         let t = now(clip)
         let frame = fixFrame(clip)
         let half = halfFrame(clip)
-        let mark = clip.racketMarks.first { abs($0.time - fixTime(clip)) < half && !$0.kind.isTwist }?.kind
+        let mark = clip.racketMarks.first { abs($0.time - fixTime(clip)) < half && !$0.kind.isBeside }?.kind
         let twisted: Float? = clip.racketMarks.compactMap { m -> Float? in
             if case let .twist(by) = m.kind, abs(m.time - fixTime(clip)) < half { return by } else { return nil }
         }.first
@@ -2641,9 +2789,10 @@ struct StagePane: View {
             fixSpanRow(clip)
             if fixHandles {
                 // Which of the editing shows over the stage.
-                HStack(spacing: 4) {
+                LazyVGrid(columns: [GridItem(.fixed(34), alignment: .leading)] + Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), alignment: .leading, spacing: 4) {
                     Text("Show").font(.caption).foregroundStyle(Theme.secondary)
-                    ForEach(FixShow.allCases, id: \.self) { what in
+                    ForEach(Array(FixShow.allCases.enumerated()), id: \.element) { n, what in
+                        if n == 4 { Color.clear.frame(width: 1, height: 1) }
                         Button {
                             if fixShows.contains(what) { fixShows.remove(what) } else { fixShows.insert(what) }
                         } label: {
@@ -2662,6 +2811,7 @@ struct StagePane: View {
                             case .bodies: return "The body faint along the swing (Swing and Whole)."
                             case .choices: return "The other ways the racket could lie at this frame, numbered to click."
                             case .rings: return "The rings round the hand, to key the racket."
+                            case .video: return "The 3D drawn over the video on the stage: the body (white), the racket (accent), its path (yellow), and the head the finder saw (cyan)."
                             }
                         }())
                     }
@@ -2786,7 +2936,7 @@ struct StagePane: View {
         case .wrong?: words.append("marked wrong")
         case .head?: words.append("head marked")
         case .aim?: words.append("drawn by you")
-        case .twist?: break
+        case .twist?, .smooth?: break
         case nil: break
         }
         return words.joined(separator: " · ")
@@ -4642,6 +4792,9 @@ struct StagePane: View {
     private func video(_ item: (index: Int, clip: Clip)) -> some View {
         VideoPlayerRepresentable(player: item.clip.engine.player)
             .id(ObjectIdentifier(item.clip))
+            #if DEBUG
+            .overlay { fixVideoOverlay(item) }
+            #endif
             .overlay(alignment: .topLeading) { letter(item.index).padding(8) }
             .background(Color.black)
     }

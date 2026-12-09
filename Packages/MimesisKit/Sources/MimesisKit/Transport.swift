@@ -331,7 +331,10 @@ struct Transport: View {
                                 .position(x: x(t), y: 9)
                                 .allowsHitTesting(false)
                         }
-                        ForEach(Array(fix.racketMarks.enumerated()).filter { inside(on($0.element.time)) }, id: \.offset) { _, mark in
+                        ForEach(Array(fix.racketMarks.enumerated()).filter { m in
+                            if case .smooth = m.element.kind { return false }
+                            return inside(on(m.element.time))
+                        }, id: \.offset) { _, mark in
                             markButton(at: mark.time, clip: fix) {
                                 switch mark.kind {
                                 case .twist: Image(systemName: "circle").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.cyan)
@@ -347,6 +350,7 @@ struct Transport: View {
                                 case .aim: return "The racket drawn here: tap to go there"
                                 case .head: return "The racket's head shown here: tap to go there"
                                 case .choice: return "The racket's way chosen here: tap to go there"
+                                case .smooth: return "The racket smoothed from here to the next key"
                                 }
                             }())
                         }

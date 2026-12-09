@@ -81,6 +81,25 @@ set (keyed, towards/away, wrong, strings N°). Click a time to go there; ✕ tak
 **Key this frame** (K) keys the racket as it is now at the frame shown, so it stays like that and the
 frames round it are worked out to fit it.
 
+Click a key's row to go there: the main timeline moves to it (both clips, when they're linked; a key
+before or after the stretch both clips share moves that clip alone).
+
+**Compute** (between two keys) smooths the racket between them: the frames the solver's unsure of are
+left out and filled in from the frames round them, and every other frame's racket in the hand is evened
+out with its neighbours' (over about 0.06 s), so the path, the head and the swing come out fluid. The
+keys stay exactly as you set them. Once done the button reads **✓ Smoothed** (click to undo it);
+**Compute all** smooths between every two keys. It's a mark like the others, so ⌘Z undoes it and it's
+kept with the clip.
+
+### On the video
+
+With **On video** ticked, the 3D is drawn over the clip's video on the stage (the floating one, not the
+picture in the panel): the body (white lines), the racket (accent), its path (yellow dashes) and the head
+the finder saw (a cyan circle). The 3D body is fitted to where Vision saw the body over ±0.75 s (the
+camera taken as still, the body's travel across the court included), and the racket is drawn with the
+same fit. Where the accent racket isn't on the real racket, put that frame right; the drawing follows
+as you turn the rings.
+
 ### Drawing (D)
 
 Turn the view to where the swing shows best (Option-drag, the cube, or Front/Side/Top), then drag
