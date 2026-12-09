@@ -55,7 +55,7 @@ mark at contact puts right the frames around it too. You only mark where it's st
 
 A strip along the timeline shows each frame: found, filled in, unsure, marked by you, wrong.
 
-## 3. Drawing the racket's path and movement in 3D (next)
+## 3. Drawing the racket's path and movement in 3D (built: the face ring still to come)
 
 For a swing that's mostly blur, clicking frame by frame is slow. Instead you draw it, in the 3D:
 
@@ -131,7 +131,7 @@ through the same camera, the body's rig, the racket as a solid in the hand.
 | 1 | Racket marks: choose, wrong, add a head; the solver with marks; unsure frames | now |
 | 2 | Fix panel: the frame big with what was seen, keys, the status strip | now |
 | 3 | Marks kept with the video | now |
-| 4 | Drawing the path and the face in 3D (on the reach sphere), with a 3D trail | next |
+| 4 | Drawing the path in 3D (on the reach sphere), with a 3D trail | done; the face ring next |
 | 5 | Export labels; test clips | next |
 | 6 | The ball | later |
 | 7 | Wrist, forearm, custom grips, fingers as labels | later |

@@ -295,7 +295,7 @@ struct StagePane: View {
                     .overlay(alignment: .top) { controls.padding(10) }
                     .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                     .overlay { status }
-                    .overlay(alignment: .topLeading) { fixPanel.padding(.leading, 12).padding(.top, 96) }
+                    .overlay(alignment: .topTrailing) { fixPanel.padding(.trailing, 76).padding(.top, 96) }
                 } else {
                     HStack(spacing: 1) {
                         // The videos themselves, small: what the 3D was made from.
@@ -332,7 +332,7 @@ struct StagePane: View {
                             .overlay(alignment: .top) { controls.padding(10) }
                             .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                             .overlay { status }
-                            .overlay(alignment: .topLeading) { fixPanel.padding(.leading, 12).padding(.top, 96) }
+                            .overlay(alignment: .topTrailing) { fixPanel.padding(.trailing, 76).padding(.top, 96) }
                     }
                 }
             }
@@ -2214,6 +2214,25 @@ struct StagePane: View {
                     .buttonStyle(.plain)
                     .help("Leave Fix mode (the marks are kept with the clip).")
             }
+            if fixDrawing {
+                Text("Turn the view to where the swing shows best (Option-drag, or the cube), then drag along the dots of the racket's head, from where it should start to where it should end. , and . step a frame.")
+                    .font(.caption).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(fixStatus(frame, mark: mark, at: t)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                HStack(spacing: 4) {
+                    Button { fixDrawing = false } label: { Label("Done drawing", systemImage: "checkmark") }
+                        .buttonStyle(ChipStyle(active: true))
+                        .fixedSize()
+                        .keyboardShortcut("d", modifiers: [])
+                        .help("Stop drawing (D): drags turn the view again, and the frame's picture and choices come back.")
+                    Button { fixMark(nil, clip: clip) } label: { Label("Clear", systemImage: "arrow.counterclockwise") }
+                        .buttonStyle(ChipStyle(active: false))
+                        .fixedSize()
+                        .disabled(mark == nil)
+                        .help("Take this frame's mark away (0).")
+                }
+                fixStrip(clip)
+            } else {
             fixPictureView(clip, mark: mark)
             Text(fixStatus(frame, mark: mark, at: t)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
             if set {
@@ -2245,31 +2264,35 @@ struct StagePane: View {
             HStack(spacing: 4) {
                 Button { fixMark(.wrong, clip: clip) } label: { Label("Wrong", systemImage: "xmark.circle") }
                     .buttonStyle(ChipStyle(active: mark == .wrong))
+                    .fixedSize()
                     .keyboardShortcut("w", modifiers: [])
                     .disabled(frame == nil && mark == nil)
                     .help("What was found at this frame isn't the racket: leave it out (W).")
                 Button { fixMark(nil, clip: clip) } label: { Label("Clear", systemImage: "arrow.counterclockwise") }
                     .buttonStyle(ChipStyle(active: false))
+                    .fixedSize()
                     .keyboardShortcut("0", modifiers: [])
                     .disabled(mark == nil)
                     .help("Take this frame's mark away (0).")
                 Button { fixDrawing.toggle() } label: { Label("Draw", systemImage: "scribble") }
                     .buttonStyle(ChipStyle(active: fixDrawing))
+                    .fixedSize()
                     .keyboardShortcut("d", modifiers: [])
                     .help("Draw the racket's head on the stage (D): turn the view to where the swing shows best, then drag along where the head goes, from one dot of the trail to another. Each frame between is set from your stroke, depth too (the head stays a racket's length from the hand). Option-drag turns the view while drawing.")
-                Spacer()
+                Spacer(minLength: 4)
                 Button { fixJump(clip, forward: false) } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(ChipStyle(active: false))
                     .keyboardShortcut("u", modifiers: [.shift])
                     .disabled(unsureCount == 0)
                     .help("To the last frame before this the solver's unsure of (⇧U).")
-                Button { fixJump(clip, forward: true) } label: { Label("Unsure", systemImage: "chevron.right") }
+                Button { fixJump(clip, forward: true) } label: { Image(systemName: "chevron.right") }
                     .buttonStyle(ChipStyle(active: false))
                     .keyboardShortcut("u", modifiers: [])
                     .disabled(unsureCount == 0)
                     .help("To the next frame the solver's unsure of: another choice was nearly as good (U).")
             }
             fixStrip(clip)
+            }
         }
         .padding(10)
         .frame(width: 356)
