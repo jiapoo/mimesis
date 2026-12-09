@@ -2012,6 +2012,8 @@ struct StagePane: View {
         let clip = comparison.clips[index]
         guard let character = BodyCharacter.mannequin, let motion = clip.motion?.motion, !clip.racketSeen.isEmpty,
               let side = grips[index] ?? clip.racketHand ?? seenHand(clip.racketSeen) else { return }
+        // (The racket shown on the stage too, in the hand it was seen in.)
+        if grips[index] == nil { grips[index] = side }
         let seen = clip.racketSeen, marks = clip.racketMarks, hold = clip.hold, layers = clip.layers
         let times = fixTimes(clip)
         fixWorking = true
