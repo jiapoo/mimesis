@@ -30,8 +30,11 @@ final class EditHistory {
         var smooth: Int
         /// The clip's reel (`ReelPlan`); where its views look from isn't an edit, and is left as it is.
         var reel: ReelPlan?
+        /// The racket put right by hand (Fix mode).
+        var marks: [RacketMark]
 
         @MainActor init(_ clip: Clip) {
+            marks = clip.racketMarks
             hold = clip.hold
             layers = clip.layers
             layer = clip.layer
@@ -42,10 +45,11 @@ final class EditHistory {
 
         func same(as other: Adjusted) -> Bool {
             hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
-                && reel?.withoutCameras == other.reel?.withoutCameras
+                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks
         }
 
         @MainActor func apply(to clip: Clip) {
+            if clip.racketMarks != marks { clip.racketMarks = marks }
             clip.hold = hold
             clip.layers = layers
             clip.layer = layer

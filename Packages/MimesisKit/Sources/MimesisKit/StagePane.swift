@@ -86,6 +86,7 @@ struct StagePane: View {
     @State private var fixDrawing = false
     /// The strings' turn while the ring's being dragged (radians), shown as it goes.
     @State private var fixTwistDrag: Float?
+    @State private var fixPath = FixPath.near
     /// Where the racket's head and the hand holding it are, every frame, as last worked out.
     @State private var fixTrail: [(time: Double, head: SIMD3<Float>, grip: SIMD3<Float>)] = []
     #endif
@@ -341,6 +342,14 @@ struct StagePane: View {
         // Fix mode's panel, docked at the side (as Blender's), the stage beside it uncovered.
         fixPanel
         }
+        #if DEBUG
+        // Fix mode: the racket worked out again whenever its marks or hand change (an undo or redo too).
+        .onChange(of: fixState) { _, _ in
+            guard let index = fixing, comparison.clips.indices.contains(index) else { return }
+            let clip = comparison.clips[index]
+            resolveRacket()
+        }
+        #endif
     }
 
     /// While a racket's being put right, the video column makes way: the panel shows its frame, bigger.
@@ -2031,26 +2040,31 @@ struct StagePane: View {
     private func resolveRacket() {
         guard let index = fixing, comparison.clips.indices.contains(index) else { return }
         let clip = comparison.clips[index]
-        guard let character = BodyCharacter.mannequin, let motion = clip.motion?.motion, !clip.racketSeen.isEmpty,
+        guard let character = BodyCharacter.mannequin, !clip.racketSeen.isEmpty,
               let side = grips[index] ?? clip.racketHand ?? seenHand(clip.racketSeen) else { return }
-        // (The racket shown on the stage too, in the hand it was seen in.)
+        // (The racket shown on the stage too, in the hand it was seen in; the body steadied for that hand
+        // first, as the stage shows it, so what's worked out doesn't change when it's steadied after.)
         if grips[index] == nil { grips[index] = side }
+        clip.motion?.steady(gripping: side, smoothing: clip.bodySmooth)
+        guard let motion = clip.motion?.motion else { return }
         let seen = clip.racketSeen, marks = clip.racketMarks, hold = clip.hold, layers = clip.layers
-        let times = fixTimes(clip)
+        let times = fixTimes(clip), yaw = fixYaw(clip), steady = Self.racketSteadying
         fixWorking = true
         Task { @MainActor in
             let (solve, trail) = await Task.detached(priority: .userInitiated) {
                 let solve = character.racketSolve(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) }, marks: marks)
+                // (Where the stage shows it: the body turned to face the front, the racket put out of the body.)
                 let trail: [(time: Double, head: SIMD3<Float>, grip: SIMD3<Float>)] = times.compactMap { t in
-                    guard let pose = motion.pose(at: t),
-                          let at = character.racketHead(pose, side: side, hold: hold, placed: RacketPlacement.at(t, keys: solve.keys),
-                                                        edits: layers.edits(at: t)) else { return nil }
+                    guard let pose = motion.pose(at: t)?.turned(by: yaw) else { return nil }
+                    let around = (1...steady).flatMap { [-Double($0), Double($0)] }.compactMap { motion.pose(at: t + $0 / 30)?.turned(by: yaw) }
+                    guard let at = character.racketHead(pose, side: side, hold: hold, placed: RacketPlacement.at(t, keys: solve.keys),
+                                                        edits: layers.edits(at: t), clear: true, around: around) else { return nil }
                     return (t, at.head, at.grip)
                 }
                 return (solve, trail)
             }.value
             // (Marked again meanwhile, or left: the newer one's coming, or none's wanted.)
-            guard fixing == index, clip.racketMarks == marks else { return }
+            guard fixing == index, clip.racketMarks == marks, grips[index] == side else { return }
             clip.foundRacket = solve.keys
             clip.showsFoundRacket = true
             fixSolve = solve
@@ -2059,6 +2073,69 @@ struct StagePane: View {
             clip.fixUnsure = solve.frames.filter(\.unsure).map(\.time)
             fixWorking = false
         }
+    }
+
+    /// How far the stage turns the clip's body about the upright (to face the front): Fix mode works
+    /// where the stage shows it, and turns what's set back for the movement as found.
+    private func fixYaw(_ clip: Clip) -> Double {
+        faceSame ? -(clip.motion?.motion?.poses.compactMap { $0 }.first?.facing ?? 0) : 0
+    }
+
+    /// A way on the stage turned back to the movement as found.
+    private static func unturned(_ v: SIMD3<Float>, by yaw: Double) -> SIMD3<Float> {
+        let w = Vec3(Double(v.x), Double(v.y), Double(v.z)).turned(by: -yaw)
+        return SIMD3(Float(w.x), Float(w.y), Float(w.z))
+    }
+
+    /// The poses either side the stage evens the racket's turn out over, at a time.
+    private func fixAround(_ clip: Clip, at t: Double) -> [Pose3D] {
+        (1...Self.racketSteadying).flatMap { [-Double($0), Double($0)] }.compactMap { pose(clip, at: t + $0 / 30) }
+    }
+
+    /// Where the body's moved across the floor at a time, from where it's shown now (the stage moves the
+    /// figure as it travels; the trail's points are where its own frame had it).
+    private func fixOffset(_ clip: Clip, at t: Double) -> SIMD3<Float> {
+        guard travels, reelClip == nil else { return .zero }
+        let a = travel(clip, at: t), b = travel(clip)
+        return SIMD3(Float(a.x - b.x), Float(a.y - b.y), Float(a.z - b.z))
+    }
+
+    /// How much of the swing the trail shows (and a stroke can reach): a little either side of the
+    /// moment shown, a second either side, or the whole clip, with the body faint at a few frames along it.
+    enum FixPath: String, CaseIterable { case near = "Near", swing = "Swing", whole = "Whole" }
+
+    private func fixRange(_ clip: Clip) -> ClosedRange<Double> {
+        let t = now(clip)
+        switch fixPath {
+        case .near: return (t - 0.4)...(t + 0.4)
+        case .swing: return (t - 1)...(t + 1)
+        case .whole: return clip.trimStart...max(clip.trimStart + 0.01, clip.end)
+        }
+    }
+
+    /// The body faint at a few frames along the trail (Swing, Whole), its racket in its hand.
+    private func fixGhosts(_ items: [(index: Int, clip: Clip)]) -> [StageFigure] {
+        guard fixPath != .near, let index = fixing, let item = items.first(where: { $0.index == index }), let side = grips[index] else { return [] }
+        let clip = item.clip, range = fixRange(clip), count = 8, t = now(clip)
+        return (0..<count).compactMap { k in
+            let at = range.lowerBound + (range.upperBound - range.lowerBound) * Double(k) / Double(count - 1)
+            guard abs(at - t) > 0.05, let pose = pose(clip, at: at) else { return nil }
+            var ghost = StageFigure(id: "\(index == 0 ? "A" : "B")~\(k)", pose: pose, color: Self.colors[index], opacity: 0.16,
+                                    shift: travels && reelClip == nil ? travel(clip, at: at) : .zero,
+                                    character: BodyCharacter.mannequin, grip: side, racket: held(clip))
+            ghost.placed = clip.foundRacket.isEmpty ? nil : RacketPlacement.at(at, keys: clip.foundRacket)
+            ghost.edits = clip.edits(at: at)
+            ghost.look = clip.racketLook
+            ghost.skin = look.skin
+            return ghost
+        }
+    }
+
+    /// What the racket's worked out from while fixing, as one value to watch.
+    private var fixState: String {
+        guard let index = fixing, comparison.clips.indices.contains(index) else { return "" }
+        let clip = comparison.clips[index]
+        return "\(index)|\(clip.racketMarks.hashValue)|\(grips[index]?.rawValue ?? "-")|\(clip.bodySmooth)"
     }
 
     /// Every frame of the clip: the moments seen, and a frame apart where nothing was.
@@ -2098,21 +2175,44 @@ struct StagePane: View {
         let t = now(clip)
         guard fixFrame(clip) != nil || clip.racketMarks.contains(where: { abs($0.time - t) < halfFrame(clip) }),
               let character = BodyCharacter.mannequin, let side = grips[index], !clip.foundRacket.isEmpty,
-              let pose = clip.motion?.motion?.pose(at: t),
+              let pose = pose(clip, at: t),
+              // (Where the stage shows the racket: put out of the body, evened out over the frames round it.)
               let pivot = character.racketPivot(pose, side: side, hold: clip.hold, placed: RacketPlacement.at(t, keys: clip.foundRacket),
-                                                edits: clip.edits(at: t))
+                                                edits: clip.edits(at: t), clear: true, around: fixAround(clip, at: t))
         else { return nil }
-        let half = halfFrame(clip), at = fixTime(clip)
+        let half = halfFrame(clip), at = fixTime(clip), yaw = fixYaw(clip)
         let was: Float = clip.racketMarks.compactMap { m -> Float? in
             if case let .twist(by) = m.kind, abs(m.time - at) < half { return by } else { return nil }
         }.first ?? 0
+        // Three rings, as Blender's turn handle: green round the handle (the strings spin, the head stays),
+        // red and blue (the racket swung about the hand, across its strings or along them).
         return StageGizmo(origin: pivot.grip, axes: [pivot.across, pivot.along, pivot.face], moves: false, turns: true,
-                          rings: [1], size: 70) { change, ended in
+                          rings: [0, 1, 2], size: 70) { change, ended in
             guard case let .turn(axis, by) = change else { return }
-            let turned = was + (simd_dot(axis, pivot.along) >= 0 ? by : -by)
-            fixTwistDrag = ended ? nil : turned
-            if ended { fixTwist(remainder(turned, 2 * .pi), clip: clip) }
+            let q = simd_quatf(angle: by, axis: simd_normalize(axis))
+            // How much of the turn is about the handle (the strings' spin), and where the handle goes.
+            let spin = 2 * atan2(simd_dot(q.imag, pivot.along), q.real)
+            let along = q.act(pivot.along)
+            fixTwistDrag = ended ? nil : by
+            guard ended else { return }
+            let swung = simd_dot(along, pivot.along) < 0.9998
+            fixKey(clip, along: swung ? Self.unturned(along, by: yaw) : nil, twist: remainder(was + spin, 2 * .pi))
         }
+    }
+
+    /// A key at the frame shown, set with the rings: the way the racket goes (if it was swung) and its
+    /// strings' spin, in one step to undo.
+    private func fixKey(_ clip: Clip, along: SIMD3<Float>?, twist: Float) {
+        let t = fixTime(clip), half = halfFrame(clip)
+        var marks = clip.racketMarks
+        if let along {
+            marks.removeAll { abs($0.time - t) < half && !$0.kind.isTwist }
+            marks.append(RacketMark(time: t, kind: .aim(x: along.x, y: along.y, z: along.z)))
+        }
+        marks.removeAll { abs($0.time - t) < half && $0.kind.isTwist }
+        if abs(twist) > 0.001 { marks.append(RacketMark(time: t, kind: .twist(by: twist))) }
+        marks.sort { $0.time < $1.time }
+        clip.racketMarks = marks
     }
 
     /// Over the stage while fixing: the racket's head a little either side of the moment shown (a line
@@ -2123,15 +2223,21 @@ struct StagePane: View {
         guard let index = fixing, comparison.clips.indices.contains(index), !fixTrail.isEmpty else { return nil }
         let clip = comparison.clips[index], t = now(clip), half = halfFrame(clip)
         let figure = index == 0 ? "A" : "B"
-        let near = fixTrail.filter { abs($0.time - t) <= Self.trailReach }
+        // (Each frame where the stage shows it: moved as the body moves across the floor.)
+        let range = fixRange(clip)
+        let near = fixTrail.filter { range.contains($0.time) }.map { frame -> (time: Double, head: SIMD3<Float>, grip: SIMD3<Float>) in
+            let by = fixOffset(clip, at: frame.time)
+            return (frame.time, frame.head + by, frame.grip + by)
+        }
         let marked = clip.racketMarks.filter { !$0.kind.isTwist }.map(\.time)
         // The other choices at the frame shown: where each would put the hand and the head.
         var ghosts: [(number: Int, choice: RacketSolve.Choice, head: SIMD3<Float>, grip: SIMD3<Float>)] = []
         if !fixDrawing, let frame = fixFrame(clip), let character = BodyCharacter.mannequin, let side = grips[index],
-           let pose = clip.motion?.motion?.pose(at: frame.time) {
+           let pose = pose(clip, at: frame.time) {
             for (k, choice) in frame.choices.enumerated() where k != frame.picked {
                 guard let at = character.racketHead(pose, side: side, hold: clip.hold, placed: RacketPlacement.at(frame.time, keys: [choice.key]),
-                                                    edits: clip.edits(at: frame.time)) else { continue }
+                                                    edits: clip.edits(at: frame.time), clear: true,
+                                                    around: fixAround(clip, at: frame.time)) else { continue }
                 ghosts.append((k + 1, choice, at.head, at.grip))
             }
         }
@@ -2139,7 +2245,8 @@ struct StagePane: View {
             let screen = { (own: SIMD3<Float>) -> CGPoint? in projection.world(own: own, of: figure).flatMap { projection.screen($0) } }
             let points: [(time: Double, at: CGPoint)] = near.compactMap { frame in screen(frame.head).map { (frame.time, $0) } }
             // The racket every few frames: from the hand past the head's middle (its whole length), the head round.
-            let swing: [(grip: CGPoint, head: CGPoint)] = near.enumerated().filter { $0.offset % 3 == 0 }.compactMap { _, frame in
+            let every = max(3, near.count / 24)
+            let swing: [(grip: CGPoint, head: CGPoint)] = near.enumerated().filter { $0.offset % every == 0 }.compactMap { _, frame in
                 guard let g = screen(frame.grip), let h = screen(frame.head) else { return nil }
                 return (g, h)
             }
@@ -2159,11 +2266,17 @@ struct StagePane: View {
                 ForEach(points.indices, id: \.self) { k in
                     let here = abs(points[k].time - t) < half
                     let byHand = marked.contains { abs($0 - points[k].time) < half }
+                    let unsure = clip.fixUnsure.contains { abs($0 - points[k].time) < half }
                     Circle()
-                        .fill(here ? Color.white : byHand ? Theme.accent : Color.yellow.opacity(0.8))
+                        .fill(here ? Color.white : byHand ? Theme.accent : unsure ? Color.orange : Color.yellow.opacity(0.8))
                         .frame(width: here ? 9 : 5, height: here ? 9 : 5)
+                        // (A bigger spot to click than to see.)
+                        .frame(width: 11, height: 11)
+                        .contentShape(Circle())
+                        .onTapGesture { if !fixDrawing { seek(clip, to: points[k].time) } }
+                        .allowsHitTesting(!fixDrawing)
                         .position(points[k].at)
-                        .allowsHitTesting(false)
+                        .help(String(format: "%.3f s: click to go to this frame", points[k].time))
                 }
                 ForEach(others.indices, id: \.self) { k in
                     let ghost = others[k]
@@ -2204,10 +2317,11 @@ struct StagePane: View {
     /// stroke as it is between them, and the racket's head there is put where that point meets the ball it
     /// can reach (the side facing the view). Each becomes a way drawn (`RacketMark.Kind.aim`).
     private func fixStroke(_ clip: Clip, points: [CGPoint], ray: (CGPoint) -> StageRay?) {
-        guard let character = BodyCharacter.mannequin, let motion = clip.motion?.motion, let first = points.first, let last = points.last,
+        guard let character = BodyCharacter.mannequin, let first = points.first, let last = points.last,
               let side = grips[fixing ?? 0] ?? clip.racketHand ?? seenHand(clip.racketSeen) else { return }
-        let t = now(clip), half = halfFrame(clip)
-        let near = fixTrail.filter { abs($0.time - t) <= Self.trailReach }
+        let half = halfFrame(clip), range = fixRange(clip), yaw = fixYaw(clip)
+        // (Each frame's head where the stage shows the trail: moved as the body moves across the floor.)
+        let near = fixTrail.filter { range.contains($0.time) }.map { (time: $0.time, head: $0.head + fixOffset(clip, at: $0.time)) }
         func nearest(_ point: CGPoint) -> Double? {
             guard let r = ray(point) else { return nil }
             return near.min { simd_distance(r.nearest(to: $0.head), $0.head) < simd_distance(r.nearest(to: $1.head), $1.head) }?.time
@@ -2229,15 +2343,18 @@ struct StagePane: View {
         var marks: [RacketMark] = []
         for time in frames {
             let share = to - from < half ? 1 : (time - from) / (to - from)
-            guard let r = ray(point(at: share)), let pose = motion.pose(at: time),
-                  let way = character.racketAim(pose, side: side, hold: clip.hold, at: r, edits: clip.layers.edits(at: time)) else { continue }
+            // (The line moved back with the body to where its frame had it, the way found turned back.)
+            guard let seen = ray(point(at: share)), let pose = pose(clip, at: time) else { continue }
+            let r = StageRay(origin: seen.origin - fixOffset(clip, at: time), direction: seen.direction)
+            guard let onStage = character.racketAim(pose, side: side, hold: clip.hold, at: r, edits: clip.edits(at: time)) else { continue }
+            let way = Self.unturned(onStage, by: yaw)
             marks.append(RacketMark(time: time, kind: .aim(x: way.x, y: way.y, z: way.z)))
         }
         guard !marks.isEmpty else { return }
         clip.racketMarks.removeAll { mark in !mark.kind.isTwist && marks.contains { abs($0.time - mark.time) < half } }
         clip.racketMarks.append(contentsOf: marks)
         clip.racketMarks.sort { $0.time < $1.time }
-        resolveRacket()
+        // (Worked out again as the marks change: `fixState`, undo and redo too.)
     }
 
     /// The hand the racket was seen in: the wrist its head stays nearer, frame by frame.
@@ -2278,7 +2395,7 @@ struct StagePane: View {
         clip.racketMarks.removeAll { abs($0.time - t) < half && (kind == nil || !$0.kind.isTwist) }
         if let kind { clip.racketMarks.append(RacketMark(time: t, kind: kind)) }
         clip.racketMarks.sort { $0.time < $1.time }
-        resolveRacket()
+        // (Worked out again as the marks change: `fixState`, undo and redo too.)
     }
 
     /// The strings at the frame shown turned about the racket's length by this much (nil: not turned).
@@ -2287,14 +2404,13 @@ struct StagePane: View {
         clip.racketMarks.removeAll { abs($0.time - t) < half && $0.kind.isTwist }
         if let by, abs(by) > 0.001 { clip.racketMarks.append(RacketMark(time: t, kind: .twist(by: by))) }
         clip.racketMarks.sort { $0.time < $1.time }
-        resolveRacket()
+        // (Worked out again as the marks change: `fixState`, undo and redo too.)
     }
 
     /// The player's racket hand, chosen: the racket worked out again in it.
     private func fixHand(_ side: BodySide, clip: Clip, index: Int) {
         grips[index] = side
         clip.racketHand = side
-        resolveRacket()
     }
 
     /// Out of Fix mode: the marks stay with the clip.
@@ -2356,6 +2472,15 @@ struct StagePane: View {
                         .buttonStyle(ChipStyle(active: grips[index] == side))
                         .fixedSize()
                         .help(side == .left ? "The player holds the racket in the left hand: the racket's worked out again in it." : "The player holds the racket in the right hand: the racket's worked out again in it.")
+                }
+            }
+            HStack(spacing: 4) {
+                Text("Path").font(.caption).foregroundStyle(Theme.secondary)
+                ForEach(FixPath.allCases, id: \.self) { path in
+                    Button { fixPath = path } label: { Text(path.rawValue).font(.caption.weight(.semibold)) }
+                        .buttonStyle(ChipStyle(active: fixPath == path))
+                        .fixedSize()
+                        .help(path == .near ? "The racket's path 0.4 s either side of the frame shown." : path == .swing ? "The racket's path a second either side of the frame shown, with the body faint along it." : "The racket's path through the whole clip, with the body faint along it.")
                 }
             }
             if fixDrawing {
@@ -2436,7 +2561,7 @@ struct StagePane: View {
             }
             }
             if let turning = fixTwistDrag {
-                Text("Turning the strings: \(Int((turning * 180 / .pi).rounded()))°").font(.caption.monospacedDigit()).foregroundStyle(Color.cyan)
+                Text("Turning: \(Int((turning * 180 / .pi).rounded()))°").font(.caption.monospacedDigit()).foregroundStyle(Color.cyan)
             } else if let twisted {
                 HStack(spacing: 6) {
                     Text("Strings turned \(Int((twisted * 180 / .pi).rounded()))° here").font(.caption.monospacedDigit()).foregroundStyle(Color.cyan)
@@ -2446,7 +2571,7 @@ struct StagePane: View {
                         .help("Take the turn of the strings at this frame away.")
                 }
             }
-            Text("Marks and the frames the solver's unsure of are on the timeline below: diamonds (yours), orange ticks (unsure). The green ring round the handle turns the strings: drag it.")
+            Text("Marks and the frames the solver's unsure of are on the timeline below: diamonds (yours), orange ticks (unsure). Drag a ring round the hand to key the racket here: green spins the strings, red and blue swing it.")
                 .font(.caption2).foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -4337,7 +4462,7 @@ struct StagePane: View {
     }
 
     private func figures(_ items: [(index: Int, clip: Clip)]) -> [StageFigure] {
-        items.map { item in
+        var shown: [StageFigure] = items.map { item in
             StageFigure(id: item.index == 0 ? "A" : "B", pose: pose(item.clip), color: Self.colors[item.index],
                                offset: 0, opacity: items.count > 1 && item.index == 1 ? 0.6 : 1,
                                // (In a reel the body stays on its spot, in the middle of the picture.)
@@ -4402,6 +4527,11 @@ struct StagePane: View {
             ghost.marked = nil
             return [ghost, figure]
         }
+        #if DEBUG
+        // Fix mode: the body faint along the swing.
+        shown += fixGhosts(items)
+        #endif
+        return shown
     }
 
     // MARK: Over the stage

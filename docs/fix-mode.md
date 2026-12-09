@@ -9,6 +9,87 @@ Mimesis, on the video and the 3D together. Each correction:
 
 Fix mode is a tool for us, not for customers: it's in debug builds only, like the Adjust chip.
 
+## How to use Fix mode (as built)
+
+Debug builds only. Open a clip that has its racket found, go to **3D**, and press **Fix** (the seal
+icon in the stage's bar). The stage stays on the left; the Fix panel is docked on the right.
+
+### The panel
+
+| Part | What it does |
+|---|---|
+| **Player: Lefty / Righty** | Which hand holds the racket. Choosing works the racket out again in that hand. |
+| **Path: Near / Swing / Whole** | How much of the swing shows on the stage: 0.4 s either side of the frame, a second either side, or the whole clip. Swing and Whole also show the body faint at 8 frames along it (onion skin), each with its racket. |
+| **The picture** | The video frame, with what the finder saw on it. Click the racket's head on it where nothing was found. |
+| **1–4 choices** | The four ways one camera can't tell apart: leaning towards or away from the camera, strings one way or turned over (⟲). The one taken is filled. Click (or press 1–4) to mark the right one. |
+| **Wrong (W)** | What was found here isn't the racket. |
+| **Clear (0)** | Take this frame's marks away. |
+| **Draw (D)** | Draw the head's path on the stage (below). |
+| **‹ ›  (⇧U, U)** | The last and next frame the solver is unsure of. |
+| **Untwist** | Take a ring's spin of the strings away at this frame. |
+
+Undo and redo work as everywhere in the app: **⌘Z / ⇧⌘Z**, or the arrows at the top left. Each
+mark, stroke or ring turn is one step.
+
+### On the stage: what each colour means
+
+| What you see | Means |
+|---|---|
+| **White dot** | The racket's head at the frame shown. |
+| **Yellow dots**, dashed line | The racket's head at each other frame: its path. |
+| **Orange dot** | A frame the solver is unsure of (another choice was nearly as good). |
+| **Red (accent) dot** | A frame you marked or drew. |
+| **Faint white rackets** | The racket every few frames along the path. |
+| **Dashed cyan rackets, numbered** | The other choices at this frame. Click the number to take one. |
+| **Faint bodies** (Swing, Whole) | The body at frames along the swing. |
+| **Rings round the hand** | The racket's turn handle, as in Blender (below). |
+
+Click any dot to go to that frame (not while drawing).
+
+### On the timeline
+
+The timeline under the stage is the one you use everywhere. While fixing it also shows:
+**orange ticks** for unsure frames, **red diamonds** for frames you marked, chose or drew, **red ✕**
+for frames marked wrong, and **cyan rings** for frames where you turned the strings. Click a mark to
+go there.
+
+### The rings: keying the racket at a frame
+
+Three rings round the hand that holds the racket, centred where it holds the handle, turned with the
+racket (its own axes, not the world's):
+
+| Ring | Axis | Dragging it |
+|---|---|---|
+| **Green** | along the handle | spins the racket about its handle: the strings open or close, the head stays where it is |
+| **Red** | across the strings | swings the racket about the hand towards or away from where its strings face |
+| **Blue** | out of the strings | swings the racket about the hand edgewise (in the plane of its strings) |
+
+Hold **Shift** to turn in 15° steps. When you let go, that frame is **keyed**: the way the racket
+points (if you swung it) and its strings' spin. A key is a mark like the others: the solver works the
+whole swing out again round it, so the frames either side follow smoothly. That's how you make the
+racket's movement fluid: key a few frames (the drop, the lowest point, contact, the finish), and let the
+solver fill in between from what the video shows. Where the video shows nothing, the racket goes
+smoothly from one key to the next. The spin also fades out over 0.15 s past the first and last keys.
+
+### Drawing (D)
+
+Turn the view to where the swing shows best (Option-drag, the cube, or Front/Side/Top), then drag
+along the yellow dots from where the head should start to where it should end. Each frame between is
+set from your stroke: the head goes where the stroke meets the reach of a racket's length from the
+hand, so a stroke from the side sets depth too. Draw again from another angle to put a stretch right;
+the newer stroke wins.
+
+### Seeing the whole movement and fixing a frame
+
+Choose **Path: Whole** (or Swing): the racket's path through the clip and the body faint along it.
+Click a dot on the path (or a mark on the timeline) to go to that frame, then fix it there: a choice,
+a ring, Wrong, or a stroke.
+
+### The racket set by hand in Adjust
+
+If the clip has a racket set by hand in Adjust, it's hidden while fixing (the stage shows what Fix
+works out), and shows over it again after.
+
 ## 1. What the finder gives now, and where it goes wrong
 
 For every frame, the finder looks at the video and gives:
