@@ -360,6 +360,25 @@ struct Transport: View {
                         let on = { (t: Double) -> Double in
                             fix === clip || !comparison.linked ? t : comparison.clipTime(clip, at: comparison.linkedTime(of: fix, at: t))
                         }
+                        // (Frames where only joints are set by hand in Fix: an outline diamond.)
+                        let bodyTimes: [Double] = {
+                            var seen: [Double] = []
+                            for layer in fix.layers where layer.on {
+                                for span in layer.spans where span.ownEnds {
+                                    for t in span.times where !fix.racketKeys.contains(where: { abs($0.time - t) < 0.017 }) && !seen.contains(where: { abs($0 - t) < 0.017 }) {
+                                        seen.append(t)
+                                    }
+                                }
+                            }
+                            return seen
+                        }()
+                        ForEach(bodyTimes.filter { inside(on($0)) }, id: \.self) { t in
+                            markButton(at: t, clip: fix) {
+                                Image(systemName: "diamond").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent)
+                            }
+                            .position(x: x(on(t)), y: 7)
+                            .help("Joints set by hand here (Fix): tap to go there")
+                        }
                         ForEach(fix.racketKeys.map(\.time).filter { inside(on($0)) }, id: \.self) { t in
                             markButton(at: t, clip: fix) {
                                 Image(systemName: "diamond.fill").font(.system(size: 10)).foregroundStyle(Theme.accent)

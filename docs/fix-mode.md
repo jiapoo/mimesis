@@ -76,6 +76,28 @@ smoothly from one key to the next. The spin also fades out over 0.15 s past the 
 While you drag, the racket turns with the ring at once (the hand with it); it's worked out again
 across the swing when you let go.
 
+### The panel's sections
+
+Fix is the only panel for setting things by hand (Adjust's panel is gone). Like the reel panel, it's
+in sections, all folded to start; each shows a word on what's in it while folded:
+
+- **Player and grip**: Lefty/Righty, the grip, the hand on the handle.
+- **View**: how much of the path shows, the swing's start and end, what shows on the stage.
+- **Detected**: the frame as the AI saw it, its choices, Wrong, Clear, Draw, the unsure frames, and
+  your corrections.
+- **At this frame**: the racket or a joint chosen, the handle, and its exact fields (a finger of the
+  racket hand: Bend and Spread).
+- **Keys**: every frame with a racket key or joints set (◆ racket, ◇ joints alone), both also on the
+  timeline.
+- **Body**: hand shapes for the free hand, smoothing the whole movement, and what shows on the body
+  (dots, where a joint was, the body as found).
+- **Racket look**: its colours and what's painted on the strings.
+- **Cut-out**: the player cut out over the stage, As filmed, a saved view.
+
+A joint set in Fix goes smoothly from one frame set to the next and eases back to the movement
+found over 0.2 s beyond them, as the racket's keys do: an elbow set at two frames doesn't hold
+until a shoulder set later.
+
 ### Choosing what to fix: the racket or a joint (as in Blender)
 
 The panel is **Fix**: the racket and the body. Click the racket or a joint's dot on the stage, or

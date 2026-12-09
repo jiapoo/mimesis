@@ -107,6 +107,8 @@ struct StagePane: View {
     @State private var fixTrailRun = 0
     /// A key being dragged on the stage: its frame, where it was when the drag started.
     @State private var fixKeyDrag: (time: Double, placed: RacketPlacement)?
+    /// The Fix panel's sections opened (all start folded, as the reel panel's).
+    @State private var fixOpened: Set<String> = []
     /// What's chosen to put right: the racket (`StageEditing.racket`), or a joint's point on the body.
     @State private var fixPick: String = StageEditing.racket
     /// The racket as it was when the gizmo's drag began.
@@ -591,10 +593,23 @@ struct StagePane: View {
     /// The stretch to set joints in at the time shown: the chosen one if the time's in it, else one of
     /// the layer's that has it, else a new one of this frame alone (eased in and out); it's chosen.
     private func spanHere(_ clip: Clip) -> UUID {
+        if fixing != nil { return fixBodySpan(clip) }
         let at = layer(clip), t = now(clip)
         if let c = chosenSpan(clip), c.span.contains(t, near: Self.near) { return c.span.id }
         if let s = clip.layers[at].spans.first(where: { !isHand($0, clip) && $0.contains(t, near: Self.near) }) { spanID = s.id; return s.id }
         let s = JointSpan(start: t, end: t)
+        clip.layers[at].spans.append(s)
+        spanID = s.id
+        return s.id
+    }
+
+    /// Fix mode's stretch for the body (the whole clip, each joint kept to its own frames set: between
+    /// them it swings from one to the next, and beyond them eases back to the video's over 0.2 s, as
+    /// the racket's keys follow what was detected). Made when there's none; chosen.
+    private func fixBodySpan(_ clip: Clip) -> UUID {
+        let at = layer(clip)
+        if let s = clip.layers[at].spans.first(where: \.ownEnds) { spanID = s.id; return s.id }
+        let s = JointSpan(start: clip.trimStart, end: max(clip.trimStart + 0.01, clip.end), fade: 0.2, ownEnds: true)
         clip.layers[at].spans.append(s)
         spanID = s.id
         return s.id
@@ -2263,7 +2278,7 @@ struct StagePane: View {
                             },
                             dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: !fixDrawing && fixHandles,
                             edited: editedJoints(clip, side: side).compactMap { Self.pointOf[$0] },
-                            editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: false,
+                            editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: showsOriginal,
                             gizmo: gizmo, racketChosen: joint == nil, chosenColor: Self.color(editedHex),
                             draw: fixDrawing ? { points, ray, ended in
                                 if ended { fixStroke(clip, points: points, ray: ray) }
@@ -2323,8 +2338,17 @@ struct StagePane: View {
                     .keyboardShortcut(.cancelAction)
                     .help("Back to the racket: every joint's dot shows again (Esc).")
             }
-            if fingerJoint(turnedBy: point, side: side) != nil {
-                Text("A finger of the hand holding the racket: drag its dot, or bend it in Body, fingers and look.")
+            if let finger = fingerJoint(turnedBy: point, side: side) {
+                let was = held(clip).fingers[finger] ?? FingerBend()
+                HStack(spacing: 6) {
+                    fixAngle("Bend", value: Double(was.bend), range: -60...60, help: "Closed towards the palm (more) or opened (less), on top of how the grip closes it; it stops at the handle. Type or step 1°.") {
+                        setFinger(clip, finger, total: FingerBend(bend: Float($0).rounded(), spread: was.spread))
+                    }
+                    fixAngle("Spread", value: Double(was.spread), range: -30...30, help: "Turned sideways: towards the thumb (more) or away (less). Type or step 1°.") {
+                        setFinger(clip, finger, total: FingerBend(bend: was.bend, spread: Float($0).rounded()))
+                    }
+                }
+                Text("A finger of the hand holding the racket: it never goes into the handle.")
                     .font(.caption2).foregroundStyle(Theme.secondary)
             } else if let read = character.jointTurnByHand(joint, end: point, pose, grip: side, hold: hold, edits: shown),
                       let axes = character.jointAxes(joint, end: point, pose, grip: side, hold: hold, edits: shown) {
@@ -2854,16 +2878,6 @@ struct StagePane: View {
                 .disabled(clip.hold.chokedUp >= 0.06 - 1e-4)
                 .help("The hand further up the handle (choked up).")
         }
-        Button {
-            fixReturn = index
-            endFix()
-            adjustTab = .body
-            adjusting = index
-            camera = StageCamera(yaw: camera.yaw, pitch: 0.3, distance: Self.distance(adjustTab), closeUp: true)
-        } label: { Label("Body, fingers and look…", systemImage: "hand.point.up.left") }
-            .buttonStyle(ChipStyle(active: false))
-            .fixedSize()
-            .help("Set the body's joints, each finger, the racket by hand and how it looks (what Adjust did). Done comes back to Fix.")
     }
 
     /// Where the swing being put right starts and ends, set at the frame shown (the video isn't cut).
@@ -3324,6 +3338,35 @@ struct StagePane: View {
         fixPicture = (t, image)
     }
 
+    /// A section of the Fix panel, folded to its title (and a word on what's in it) until opened, as the
+    /// reel panel's are.
+    private func fixSection<Content: View>(_ title: String, summary: String = "", @ViewBuilder content: () -> Content) -> some View {
+        let open = fixOpened.contains(title)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy) { if open { fixOpened.remove(title) } else { fixOpened.insert(title) } }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .heavy))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text(title.uppercased()).font(.system(size: 10, weight: .heavy)).tracking(1.2)
+                    Spacer()
+                    if !open && !summary.isEmpty { Text(summary).font(.caption2).lineLimit(1) }
+                }
+                .foregroundStyle(Theme.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(open ? "Fold this section away." : "Open this section.")
+            if open { content() }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.08)))
+    }
+
     private func fixCard(_ clip: Clip, index: Int) -> some View {
         let t = now(clip)
         let frame = fixFrame(clip)
@@ -3351,6 +3394,7 @@ struct StagePane: View {
                     .buttonStyle(.plain)
                     .help("Leave Fix mode (the marks are kept with the clip).")
             }
+            fixSection("Player and grip", summary: "\(grips[index] == .left ? "Lefty" : "Righty") · \(clip.hold.style.name)") {
             HStack(spacing: 4) {
                 Text("Player").font(.caption).foregroundStyle(Theme.secondary)
                 ForEach([BodySide.left, .right], id: \.self) { side in
@@ -3361,6 +3405,8 @@ struct StagePane: View {
                 }
             }
             fixGrip(clip, index: index)
+            }
+            fixSection("View", summary: fixPath.rawValue) {
             HStack(spacing: 4) {
                 Text("Path").font(.caption).foregroundStyle(Theme.secondary)
                 ForEach(FixPath.allCases, id: \.self) { path in
@@ -3401,6 +3447,8 @@ struct StagePane: View {
                     }
                 }
             }
+            }
+            fixSection("Detected", summary: "\(clip.racketMarks.count) corrected · \(unsureCount) unsure") {
             if fixDrawing {
                 Text("Turn the view to where the swing shows best (Option-drag, or the cube), then drag along the dots of the racket's head, from where it should start to where it should end. , and . step a frame.")
                     .font(.caption).foregroundStyle(Theme.secondary)
@@ -3419,9 +3467,6 @@ struct StagePane: View {
                         .help("Take this frame's mark away (0).")
                 }
             } else {
-            Divider().overlay(Color.white.opacity(0.15))
-            Text("Detected").font(.caption.weight(.bold))
-                .help("What the AI found in the video, frame by frame, with your corrections: choose, leave out, draw, or turn it at a frame that isn't a key.")
             fixPictureView(clip, mark: mark)
             Text(fixStatus(frame, mark: mark, at: t)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
             if set {
@@ -3493,7 +3538,8 @@ struct StagePane: View {
                 }
             }
             fixCorrections(clip)
-            Divider().overlay(Color.white.opacity(0.15))
+            }
+            fixSection("At this frame", summary: fixPick == StageEditing.racket ? "racket" : Self.label(BodyCharacter.mannequin?.parent(of: fixPick) ?? fixPick).lowercased()) {
             let keyHere = fixKeyAt(clip, fixTime(clip)) != nil
             let racketChosen = fixPick == StageEditing.racket
             HStack(spacing: 6) {
@@ -3534,8 +3580,23 @@ struct StagePane: View {
             } else {
                 fixJointFields(clip, point: fixPick, side: grips[index])
             }
-            Divider().overlay(Color.white.opacity(0.15))
+            }
+            fixSection("Keys", summary: "\(fixKeyRows(clip).count)") {
             fixKeys(clip)
+            }
+            fixSection("Body", summary: clip.bodySmooth == 0 ? "" : "smoothed ×\(clip.bodySmooth)") {
+            handControls(clip, side: grips[index])
+            Divider().overlay(Color.white.opacity(0.15))
+            bodySmoothControls(clip)
+            Divider().overlay(Color.white.opacity(0.15))
+            markControls
+            }
+            fixSection("Racket look", summary: "") {
+            lookControls(clip)
+            }
+            fixSection("Cut-out", summary: showsReference ? "on" : "") {
+            referenceControls(clip)
+            }
             Text("On the timeline: diamonds are keys, dots your corrections to what was detected, orange ticks frames the solver's unsure of. On the stage: diamonds are keys (drag one to move the head), dots the path, the grey dashes what was detected where keys bend it.")
                 .font(.caption2).foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3754,7 +3815,7 @@ struct StagePane: View {
     private func applyGesture(_ gesture: HandGesture, clip: Clip, hand: BodySide, grip: BodySide?) {
         guard let character = BodyCharacter.mannequin else { return }
         editOn = true
-        if !canSetJoints(clip) { newStretch(clip) }
+        if fixing == nil, !canSetJoints(clip) { newStretch(clip) }
         let shaped = character.gesture(gesture, side: hand, grip: grip)
         let at = layer(clip), span = spanHere(clip), t = now(clip)
         for (name, turn) in shaped.sorted(by: { $0.key < $1.key }) {
@@ -5486,7 +5547,7 @@ struct StagePane: View {
         }
         .flatMap { figure -> [StageFigure] in
             // The body as found, faint, behind the one set by hand.
-            guard showsGhost, adjustTab == .body, let index = adjusting, figure.id == (index == 0 ? "A" : "B") else { return [figure] }
+            guard showsGhost, adjusting == nil || adjustTab == .body, let index = adjusting ?? fixing, figure.id == (index == 0 ? "A" : "B") else { return [figure] }
             var ghost = figure
             ghost.id = figure.id + " as found"
             ghost.color = .gray
