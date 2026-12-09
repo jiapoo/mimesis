@@ -204,11 +204,12 @@ public final class ComparisonStore {
                 kept.insert(StoredMotion.fileName(for: name))
             }
             // The racket found in the video, in a file of its own (not among what was set by hand).
-            if !clip.foundRacket.isEmpty || !clip.racketMarks.isEmpty {
+            if !clip.foundRacket.isEmpty || !clip.racketMarks.isEmpty || clip.fixSpan != nil {
                 let file = StoredRacket.fileName(for: name)
                 let stored = StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket,
                                           seen: clip.racketSeen.isEmpty ? nil : clip.racketSeen,
-                                          marks: clip.racketMarks.isEmpty ? nil : clip.racketMarks)
+                                          marks: clip.racketMarks.isEmpty ? nil : clip.racketMarks,
+                                          span: clip.fixSpan.map { [$0.lowerBound, $0.upperBound] })
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
                    (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
@@ -587,6 +588,7 @@ extension Clip {
             showsFoundRacket = stored.shown
             racketSeen = stored.seen ?? []
             racketMarks = stored.marks ?? []
+            fixSpan = stored.span.flatMap { $0.count == 2 && $0[0] < $0[1] ? $0[0]...$0[1] : nil }
         }
         await engine.seekToTime(trimStart)
         return true
@@ -663,6 +665,8 @@ struct StoredRacket: Codable {
     var seen: [RacketFinder.Seen]? = nil
     /// Frames put right by hand (Fix mode): labels.
     var marks: [RacketMark]? = nil
+    /// Where the swing being put right starts and ends (Fix mode).
+    var span: [Double]? = nil
 
     static func fileName(for video: String) -> String { video + ".racket.json" }
     /// The layer it went into before it had a file of its own.

@@ -87,6 +87,15 @@ struct StagePane: View {
     /// The strings' turn while the ring's being dragged (radians), shown as it goes.
     @State private var fixTwistDrag: Float?
     @State private var fixPath = FixPath.near
+    @State private var fixSolveCount = 0
+    /// The editing shown over the stage (handles, path, ghosts); off, only the 3D as worked out.
+    @State private var fixHandles = true
+    /// Which of the editing to show.
+    @State private var fixShows: Set<FixShow> = Set(FixShow.allCases)
+    /// The racket as the rings turn it, while they're dragged (shown at once, before it's worked out again).
+    @State private var fixPreview: (time: Double, placed: RacketPlacement)?
+    /// What's worked out once and kept while scrubbing: the frame grabber, the ghosts at each frame.
+    @State private var fixCache = FixCache()
     /// Where the racket's head and the hand holding it are, every frame, as last worked out.
     @State private var fixTrail: [(time: Double, head: SIMD3<Float>, grip: SIMD3<Float>)] = []
     #endif
@@ -2027,7 +2036,7 @@ struct StagePane: View {
                     fixCard(comparison.clips[index], index: index).padding(8)
                 }
                 .background(Color.black)
-                Color.clear.frame(height: 104).allowsHitTesting(false)
+                Color.clear.frame(height: Self.timelineInset + 28).allowsHitTesting(false)
             }
             .frame(width: 372)
         }
@@ -2069,6 +2078,8 @@ struct StagePane: View {
             clip.showsFoundRacket = true
             fixSolve = solve
             fixTrail = trail
+            fixSolveCount += 1
+            fixPreview = nil
             clip.fixShown = true
             clip.fixUnsure = solve.frames.filter(\.unsure).map(\.time)
             fixWorking = false
@@ -2104,18 +2115,37 @@ struct StagePane: View {
     /// moment shown, a second either side, or the whole clip, with the body faint at a few frames along it.
     enum FixPath: String, CaseIterable { case near = "Near", swing = "Swing", whole = "Whole" }
 
+    /// What can be shown over the stage while fixing.
+    enum FixShow: String, CaseIterable { case head = "Head", path = "Path", rackets = "Rackets", bodies = "Bodies", choices = "Choices", rings = "Rings" }
+
+    private func showing(_ what: FixShow) -> Bool { fixHandles && fixShows.contains(what) }
+
+    /// The stretch being put right: from its start to its end as set (without cutting the video), or the
+    /// segment's share of the clip.
+    private func fixSpan(_ clip: Clip) -> ClosedRange<Double> {
+        if let span = clip.fixSpan { return span }
+        let r = comparison.range
+        var a = comparison.clipTime(clip, at: r.lowerBound), b = comparison.clipTime(clip, at: r.upperBound)
+        a = max(clip.trimStart, a); b = min(clip.end, b)
+        return b > a ? a...b : clip.trimStart...max(clip.trimStart + 0.01, clip.end)
+    }
+
     private func fixRange(_ clip: Clip) -> ClosedRange<Double> {
-        let t = now(clip)
+        let t = now(clip), span = fixSpan(clip)
+        func within(_ r: ClosedRange<Double>) -> ClosedRange<Double> {
+            let a = max(span.lowerBound, r.lowerBound), b = min(span.upperBound, r.upperBound)
+            return b > a ? a...b : r
+        }
         switch fixPath {
-        case .near: return (t - 0.4)...(t + 0.4)
-        case .swing: return (t - 1)...(t + 1)
-        case .whole: return clip.trimStart...max(clip.trimStart + 0.01, clip.end)
+        case .near: return within((t - 0.4)...(t + 0.4))
+        case .swing: return within((t - 1)...(t + 1))
+        case .whole: return span
         }
     }
 
     /// The body faint at a few frames along the trail (Swing, Whole), its racket in its hand.
     private func fixGhosts(_ items: [(index: Int, clip: Clip)]) -> [StageFigure] {
-        guard fixPath != .near, let index = fixing, let item = items.first(where: { $0.index == index }), let side = grips[index] else { return [] }
+        guard fixPath != .near, showing(.bodies), let index = fixing, let item = items.first(where: { $0.index == index }), let side = grips[index] else { return [] }
         let clip = item.clip, range = fixRange(clip), count = 8, t = now(clip)
         return (0..<count).compactMap { k in
             let at = range.lowerBound + (range.upperBound - range.lowerBound) * Double(k) / Double(count - 1)
@@ -2163,7 +2193,7 @@ struct StagePane: View {
         guard let index = fixing, comparison.clips.indices.contains(index) else { return nil }
         let clip = comparison.clips[index]
         return StageEditing(figure: index == 0 ? "A" : "B", pickable: [], pick: { _ in }, drag: { _, _, _ in },
-                            showsDots: false, showsOriginal: false, gizmo: fixDrawing ? nil : fixRing(clip, index: index),
+                            showsDots: false, showsOriginal: false, gizmo: fixDrawing || !showing(.rings) ? nil : fixRing(clip, index: index),
                             draw: fixDrawing ? { points, ray, ended in
                                 if ended { fixStroke(clip, points: points, ray: ray) }
                             } : nil, strokeColor: Theme.accent)
@@ -2175,11 +2205,19 @@ struct StagePane: View {
         let t = now(clip)
         guard fixFrame(clip) != nil || clip.racketMarks.contains(where: { abs($0.time - t) < halfFrame(clip) }),
               let character = BodyCharacter.mannequin, let side = grips[index], !clip.foundRacket.isEmpty,
-              let pose = pose(clip, at: t),
-              // (Where the stage shows the racket: put out of the body, evened out over the frames round it.)
-              let pivot = character.racketPivot(pose, side: side, hold: clip.hold, placed: RacketPlacement.at(t, keys: clip.foundRacket),
-                                                edits: clip.edits(at: t), clear: true, around: fixAround(clip, at: t))
+              let pose = pose(clip, at: t), let placed = RacketPlacement.at(t, keys: clip.foundRacket)
         else { return nil }
+        // (Where the stage shows the racket: put out of the body, evened out over the frames round it;
+        // worked out once for each frame and solve.)
+        let key = "\(t)|\(fixSolveCount)|\(side)|\(fixYaw(clip))"
+        let pivot: (grip: SIMD3<Float>, along: SIMD3<Float>, face: SIMD3<Float>, across: SIMD3<Float>)
+        if let kept = fixCache.pivots[key] { pivot = kept } else {
+            guard let made = character.racketPivot(pose, side: side, hold: clip.hold, placed: placed,
+                                                   edits: clip.edits(at: t), clear: true, around: fixAround(clip, at: t)) else { return nil }
+            if fixCache.pivots.count > 400 { fixCache.pivots.removeAll() }
+            fixCache.pivots[key] = made
+            pivot = made
+        }
         let half = halfFrame(clip), at = fixTime(clip), yaw = fixYaw(clip)
         let was: Float = clip.racketMarks.compactMap { m -> Float? in
             if case let .twist(by) = m.kind, abs(m.time - at) < half { return by } else { return nil }
@@ -2194,6 +2232,10 @@ struct StagePane: View {
             let spin = 2 * atan2(simd_dot(q.imag, pivot.along), q.real)
             let along = q.act(pivot.along)
             fixTwistDrag = ended ? nil : by
+            // Shown turned at once (the hand turning with it), worked out again when let go.
+            if let turned = character.racketTurned(placed, pose, side: side, hold: clip.hold, edits: clip.edits(at: t), about: axis, by: by) {
+                fixPreview = (t, turned)
+            }
             guard ended else { return }
             let swung = simd_dot(along, pivot.along) < 0.9998
             fixKey(clip, along: swung ? Self.unturned(along, by: yaw) : nil, twist: remainder(was + spin, 2 * .pi))
@@ -2220,8 +2262,9 @@ struct StagePane: View {
     /// the racket faint at every few frames of it, and at the frame shown its other choices as ghosts
     /// (numbered: click one to take it).
     private var fixTrailOverlay: ((StageProjection) -> AnyView)? {
-        guard let index = fixing, comparison.clips.indices.contains(index), !fixTrail.isEmpty else { return nil }
+        guard fixHandles, let index = fixing, comparison.clips.indices.contains(index), !fixTrail.isEmpty else { return nil }
         let clip = comparison.clips[index], t = now(clip), half = halfFrame(clip)
+        let shows = fixShows
         let figure = index == 0 ? "A" : "B"
         // (Each frame where the stage shows it: moved as the body moves across the floor.)
         let range = fixRange(clip)
@@ -2232,21 +2275,30 @@ struct StagePane: View {
         let marked = clip.racketMarks.filter { !$0.kind.isTwist }.map(\.time)
         // The other choices at the frame shown: where each would put the hand and the head.
         var ghosts: [(number: Int, choice: RacketSolve.Choice, head: SIMD3<Float>, grip: SIMD3<Float>)] = []
-        if !fixDrawing, let frame = fixFrame(clip), let character = BodyCharacter.mannequin, let side = grips[index],
-           let pose = pose(clip, at: frame.time) {
-            for (k, choice) in frame.choices.enumerated() where k != frame.picked {
-                guard let at = character.racketHead(pose, side: side, hold: clip.hold, placed: RacketPlacement.at(frame.time, keys: [choice.key]),
-                                                    edits: clip.edits(at: frame.time), clear: true,
-                                                    around: fixAround(clip, at: frame.time)) else { continue }
-                ghosts.append((k + 1, choice, at.head, at.grip))
+        if !fixDrawing, shows.contains(.choices), let frame = fixFrame(clip), let character = BodyCharacter.mannequin, let side = grips[index] {
+            // (Worked out once for each frame and solve: scrubbing doesn't work them out again.)
+            let key = "\(frame.time)|\(fixSolveCount)|\(side)|\(fixYaw(clip))"
+            if let kept = fixCache.ghosts[key] {
+                ghosts = kept
+            } else if let pose = pose(clip, at: frame.time) {
+                let around = fixAround(clip, at: frame.time)
+                for (k, choice) in frame.choices.enumerated() where k != frame.picked {
+                    guard let at = character.racketHead(pose, side: side, hold: clip.hold, placed: RacketPlacement.at(frame.time, keys: [choice.key]),
+                                                        edits: clip.edits(at: frame.time), clear: true, around: around) else { continue }
+                    ghosts.append((k + 1, choice, at.head, at.grip))
+                }
+                if fixCache.ghosts.count > 400 { fixCache.ghosts.removeAll() }
+                fixCache.ghosts[key] = ghosts
             }
+            let by = fixOffset(clip, at: frame.time)
+            ghosts = ghosts.map { ($0.number, $0.choice, $0.head + by, $0.grip + by) }
         }
         return { projection in
             let screen = { (own: SIMD3<Float>) -> CGPoint? in projection.world(own: own, of: figure).flatMap { projection.screen($0) } }
             let points: [(time: Double, at: CGPoint)] = near.compactMap { frame in screen(frame.head).map { (frame.time, $0) } }
             // The racket every few frames: from the hand past the head's middle (its whole length), the head round.
             let every = max(3, near.count / 24)
-            let swing: [(grip: CGPoint, head: CGPoint)] = near.enumerated().filter { $0.offset % every == 0 }.compactMap { _, frame in
+            let swing: [(grip: CGPoint, head: CGPoint)] = !shows.contains(.rackets) ? [] : near.enumerated().filter { $0.offset % every == 0 }.compactMap { _, frame in
                 guard let g = screen(frame.grip), let h = screen(frame.head) else { return nil }
                 return (g, h)
             }
@@ -2260,10 +2312,12 @@ struct StagePane: View {
                         .stroke(Color.white.opacity(0.22), lineWidth: 1)
                         .allowsHitTesting(false)
                 }
-                Path { p in p.addLines(points.map(\.at)) }
-                    .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
-                    .allowsHitTesting(false)
-                ForEach(points.indices, id: \.self) { k in
+                if shows.contains(.path) {
+                    Path { p in p.addLines(points.map(\.at)) }
+                        .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                        .allowsHitTesting(false)
+                }
+                ForEach(shows.contains(.head) ? Array(points.indices) : [], id: \.self) { k in
                     let here = abs(points[k].time - t) < half
                     let byHand = marked.contains { abs($0 - points[k].time) < half }
                     let unsure = clip.fixUnsure.contains { abs($0 - points[k].time) < half }
@@ -2431,15 +2485,110 @@ struct StagePane: View {
     }
 
     /// The frame shown, from the video itself as the finder looked at it.
+    /// Where the swing being put right starts and ends, set at the frame shown (the video isn't cut).
+    private func fixSpanRow(_ clip: Clip) -> some View {
+        let span = fixSpan(clip), t = now(clip)
+        return HStack(spacing: 4) {
+            Text(String(format: "%.2f–%.2f s", span.lowerBound, span.upperBound)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+            Spacer(minLength: 4)
+            Button { clip.fixSpan = t...max(t + 0.05, span.upperBound) } label: { Label("Start", systemImage: "arrow.right.to.line") }
+                .buttonStyle(ChipStyle(active: false))
+                .fixedSize()
+                .help("The swing starts at the frame shown (the video isn't cut: this only says which stretch to show and put right).")
+            Button { clip.fixSpan = min(t - 0.05, span.lowerBound)...t } label: { Label("End", systemImage: "arrow.left.to.line") }
+                .buttonStyle(ChipStyle(active: false))
+                .fixedSize()
+                .help("The swing ends at the frame shown (the video isn't cut).")
+            Button { clip.fixSpan = nil } label: { Image(systemName: "arrow.uturn.backward") }
+                .buttonStyle(ChipStyle(active: false))
+                .disabled(clip.fixSpan == nil)
+                .help("Back to the segment's start and end.")
+        }
+    }
+
+    /// The keys: every frame put right by hand, in order, each to go to or take away; and a key added at
+    /// the frame shown, the racket kept as it is there.
+    private func fixKeys(_ clip: Clip) -> some View {
+        let half = halfFrame(clip), t = now(clip)
+        // (A frame's mark and its strings' spin together, one row.)
+        var rows: [(time: Double, kinds: [RacketMark.Kind])] = []
+        for mark in clip.racketMarks {
+            if let k = rows.firstIndex(where: { abs($0.time - mark.time) < half }) { rows[k].kinds.append(mark.kind) } else { rows.append((mark.time, [mark.kind])) }
+        }
+        rows.sort { $0.time < $1.time }
+        func words(_ kind: RacketMark.Kind) -> String {
+            switch kind {
+            case .choice(let towards, let flipped): return "\(towards ? "towards" : "away")\(flipped ? " ⟲" : "")"
+            case .wrong: return "wrong"
+            case .head: return "head shown"
+            case .aim: return "keyed"
+            case .twist(let by): return "strings \(Int((by * 180 / .pi).rounded()))°"
+            }
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Keys").font(.caption.weight(.bold))
+                Text("\(rows.count)").font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                Spacer()
+                Button { fixKeyHere(clip) } label: { Label("Key this frame", systemImage: "plus") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .fixedSize()
+                    .keyboardShortcut("k", modifiers: [])
+                    .disabled(clip.foundRacket.isEmpty)
+                    .help("Key the racket at the frame shown, as it is now (K): it stays so, and the frames round it are worked out to fit. Turn it with the rings to change it.")
+            }
+            ForEach(rows.indices, id: \.self) { k in
+                let row = rows[k], here = abs(row.time - t) < half
+                HStack(spacing: 6) {
+                    Button { seek(clip, to: row.time) } label: {
+                        Text(String(format: "%.3f s", row.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Go to this frame.")
+                    Text(row.kinds.map(words).joined(separator: " · ")).font(.caption).foregroundStyle(here ? .white : Theme.secondary)
+                    Spacer()
+                    Button { clip.racketMarks.removeAll { abs($0.time - row.time) < half } } label: { Image(systemName: "xmark.circle") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.secondary)
+                        .help("Take this key away.")
+                }
+                .padding(.vertical, 2)
+                .padding(.horizontal, 6)
+                .background(here ? Theme.accent.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+            }
+        }
+    }
+
+    /// The racket keyed at the frame shown as it is now: the way it points, kept.
+    private func fixKeyHere(_ clip: Clip) {
+        let t = fixTime(clip)
+        guard let index = fixing, let character = BodyCharacter.mannequin, let side = grips[index], let pose = pose(clip, at: t),
+              let placed = RacketPlacement.at(t, keys: clip.foundRacket),
+              let pivot = character.racketPivot(pose, side: side, hold: clip.hold, placed: placed, edits: clip.edits(at: t),
+                                                clear: true, around: fixAround(clip, at: t)) else { return }
+        let half = halfFrame(clip)
+        let twist: Float = clip.racketMarks.compactMap { m -> Float? in
+            if case let .twist(by) = m.kind, abs(m.time - t) < half { return by } else { return nil }
+        }.first ?? 0
+        fixKey(clip, along: Self.unturned(pivot.along, by: fixYaw(clip)), twist: twist)
+    }
+
     private func loadFixPicture(_ clip: Clip, at t: Double) async {
         guard let url = clip.url else { return }
         // (Not every frame while it plays: once it's stopped a moment.)
         try? await Task.sleep(for: .milliseconds(80))
         guard !Task.isCancelled else { return }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        // (The video opened once and kept: opening it for every frame is slow.)
+        let asset: AVURLAsset
+        if let kept = fixCache.assets[url] { asset = kept } else {
+            asset = AVURLAsset(url: url)
+            fixCache.assets[url] = asset
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
+        generator.maximumSize = CGSize(width: 1280, height: 1280)
         guard let image = try? await generator.image(at: CMTime(seconds: t, preferredTimescale: 600)).image, !Task.isCancelled else { return }
         fixPicture = (t, image)
     }
@@ -2461,6 +2610,12 @@ struct StagePane: View {
                 if fixWorking { ProgressView().controlSize(.mini) }
                 Spacer()
                 Text("\(clip.racketMarks.count) marked · \(unsureCount) unsure").font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                Button { fixHandles.toggle(); if !fixHandles { fixDrawing = false } } label: {
+                    Image(systemName: fixHandles ? "eye" : "eye.slash")
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("h", modifiers: [])
+                .help(fixHandles ? "Hide the editing (rings, path, ghosts): only the 3D as worked out (H)." : "Show the editing again: rings, path, ghosts (H).")
                 Button { endFix() } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain)
                     .help("Leave Fix mode (the marks are kept with the clip).")
@@ -2480,7 +2635,36 @@ struct StagePane: View {
                     Button { fixPath = path } label: { Text(path.rawValue).font(.caption.weight(.semibold)) }
                         .buttonStyle(ChipStyle(active: fixPath == path))
                         .fixedSize()
-                        .help(path == .near ? "The racket's path 0.4 s either side of the frame shown." : path == .swing ? "The racket's path a second either side of the frame shown, with the body faint along it." : "The racket's path through the whole clip, with the body faint along it.")
+                        .help(path == .near ? "The racket's path 0.4 s either side of the frame shown." : path == .swing ? "The racket's path a second either side of the frame shown, with the body faint along it." : "The racket's path from the start to the end set below (the segment, unless set), with the body faint along it.")
+                }
+            }
+            fixSpanRow(clip)
+            if fixHandles {
+                // Which of the editing shows over the stage.
+                HStack(spacing: 4) {
+                    Text("Show").font(.caption).foregroundStyle(Theme.secondary)
+                    ForEach(FixShow.allCases, id: \.self) { what in
+                        Button {
+                            if fixShows.contains(what) { fixShows.remove(what) } else { fixShows.insert(what) }
+                        } label: {
+                            Label(what.rawValue, systemImage: fixShows.contains(what) ? "checkmark.square.fill" : "square")
+                                .font(.caption2.weight(.semibold))
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(fixShows.contains(what) ? .white : Theme.secondary)
+                        .fixedSize()
+                        .help({
+                            switch what {
+                            case .head: return "The racket's head at each frame (dots: white the frame shown, orange unsure, red yours)."
+                            case .path: return "The dashed line through the racket's head."
+                            case .rackets: return "The racket faint every few frames along the path."
+                            case .bodies: return "The body faint along the swing (Swing and Whole)."
+                            case .choices: return "The other ways the racket could lie at this frame, numbered to click."
+                            case .rings: return "The rings round the hand, to key the racket."
+                            }
+                        }())
+                    }
                 }
             }
             if fixDrawing {
@@ -2571,6 +2755,7 @@ struct StagePane: View {
                         .help("Take the turn of the strings at this frame away.")
                 }
             }
+            fixKeys(clip)
             Text("Marks and the frames the solver's unsure of are on the timeline below: diamonds (yours), orange ticks (unsure). Drag a ring round the hand to key the racket here: green spins the strings, red and blue swing it.")
                 .font(.caption2).foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -4483,6 +4668,8 @@ struct StagePane: View {
             #if DEBUG
             // Being put right: the racket as worked out, not as set by hand over it.
             if fixing == items[at].index, !clip.foundRacket.isEmpty { figure.placed = RacketPlacement.at(t, keys: clip.foundRacket) }
+            // (Turned by the rings as they're dragged: at once, before it's worked out again.)
+            if fixing == items[at].index, let preview = fixPreview, abs(preview.time - t) < 0.02 { figure.placed = preview.placed }
             #endif
             // A racket only once there's one: found in the video (and shown) or set by hand; or while it's
             // being set by hand, starting from the grip's. Before that the hand grips an empty handle.
@@ -4779,3 +4966,12 @@ private struct ReelBarButton: ButtonStyle {
             .contentShape(Circle())
     }
 }
+
+#if DEBUG
+/// What Fix mode works out once and keeps while scrubbing (not watched: changing it redraws nothing).
+final class FixCache {
+    var assets: [URL: AVURLAsset] = [:]
+    var ghosts: [String: [(number: Int, choice: RacketSolve.Choice, head: SIMD3<Float>, grip: SIMD3<Float>)]] = [:]
+    var pivots: [String: (grip: SIMD3<Float>, along: SIMD3<Float>, face: SIMD3<Float>, across: SIMD3<Float>)] = [:]
+}
+#endif

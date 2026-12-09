@@ -32,9 +32,11 @@ final class EditHistory {
         var reel: ReelPlan?
         /// The racket put right by hand (Fix mode).
         var marks: [RacketMark]
+        var span: ClosedRange<Double>?
 
         @MainActor init(_ clip: Clip) {
             marks = clip.racketMarks
+            span = clip.fixSpan
             hold = clip.hold
             layers = clip.layers
             layer = clip.layer
@@ -45,11 +47,12 @@ final class EditHistory {
 
         func same(as other: Adjusted) -> Bool {
             hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
-                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks
+                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && span == other.span
         }
 
         @MainActor func apply(to clip: Clip) {
             if clip.racketMarks != marks { clip.racketMarks = marks }
+            if clip.fixSpan != span { clip.fixSpan = span }
             clip.hold = hold
             clip.layers = layers
             clip.layer = layer

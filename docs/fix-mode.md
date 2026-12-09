@@ -71,6 +71,16 @@ racket's movement fluid: key a few frames (the drop, the lowest point, contact, 
 solver fill in between from what the video shows. Where the video shows nothing, the racket goes
 smoothly from one key to the next. The spin also fades out over 0.15 s past the first and last keys.
 
+While you drag, the racket turns with the ring at once (the hand with it); it's worked out again
+across the swing when you let go.
+
+### Keys
+
+The **Keys** list in the panel shows every frame you've put right, in order: its time and what was
+set (keyed, towards/away, wrong, strings N°). Click a time to go there; ✕ takes that key away.
+**Key this frame** (K) keys the racket as it is now at the frame shown, so it stays like that and the
+frames round it are worked out to fit it.
+
 ### Drawing (D)
 
 Turn the view to where the swing shows best (Option-drag, the cube, or Front/Side/Top), then drag
@@ -79,11 +89,24 @@ set from your stroke: the head goes where the stroke meets the reach of a racket
 hand, so a stroke from the side sets depth too. Draw again from another angle to put a stretch right;
 the newer stroke wins.
 
+### Start and end of the swing (the video isn't cut)
+
+Under the path chips: the stretch being put right, e.g. `3.10–5.90 s`. **Start** and **End** set it at
+the frame shown; ↶ goes back to the segment's start and end. Nothing is cut from the video: this only
+says which stretch Whole shows, and Near and Swing stay inside it. It's saved with the clip and undoable.
+
 ### Seeing the whole movement and fixing a frame
 
-Choose **Path: Whole** (or Swing): the racket's path through the clip and the body faint along it.
+Choose **Path: Whole** (or Swing): the racket's path from the start to the end (the segment's, unless
+you set them) and the body faint along it.
 Click a dot on the path (or a mark on the timeline) to go to that frame, then fix it there: a choice,
 a ring, Wrong, or a stroke.
+
+### Show and hide
+
+The **eye** in the panel's header (H) hides all the editing: only the 3D as worked out. **Show** ticks
+choose what's drawn: Head (dots), Path (the dashed line), Rackets (faint every few frames), Bodies
+(faint, Swing and Whole), Choices (the numbered ghosts), Rings.
 
 ### The racket set by hand in Adjust
 
