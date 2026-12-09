@@ -2720,6 +2720,7 @@ struct StagePane: View {
                                     .frame(width: 14, height: 14)
                                     .contentShape(Circle())
                                     .position(dragging ? fixVideoDrag!.at : atDot)
+                                    // (Only the frame shown drags: the picture is of that moment alone.)
                                     .gesture(DragGesture(minimumDistance: 2).onChanged { drag in
                                         fixVideoDrag = (time, drag.location)
                                         let ray = fixVideoRay(clip, fit: fit, at: picture(drag.location), time: time)
@@ -2730,10 +2731,11 @@ struct StagePane: View {
                                         // (Not a key: the head shown here in the picture, the racket worked out again to it.)
                                         if !keyed { fixMarkHead(clip, at: time, x: Float(q.x), y: Float(q.y)) }
                                         fixVideoDrag = nil
-                                    })
+                                    }, including: isHere ? .all : .subviews)
                                     .onTapGesture { fixSeek(clip, to: time) }
-                                    .help(String(format: keyed ? "Key at %.3f s: drag it onto the racket's head in the picture (the key turns to it). Click to go to its frame."
-                                                               : "%.3f s: drag it onto the racket's head in the picture; the racket's worked out again to it. Click to go to its frame.", time))
+                                    .help(!isHere ? String(format: "%.3f s: click to go to this frame, where its point can be dragged onto the racket in the picture.", time)
+                                          : keyed ? "Key at this frame: drag it onto the racket's head in the picture (the key turns to it)."
+                                          : "This frame's point: drag it onto the racket's head in the picture; the racket's worked out again to it.")
                             }
                         }
                         if let drag = fixVideoDrag {
