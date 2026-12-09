@@ -2118,10 +2118,10 @@ struct StagePane: View {
                 .buttonStyle(.plain)
                 .overlay(alignment: .trailing) {
                     HStack(spacing: 6) {
-                        Button { fixHideKey(clip, at: key.time) } label: { Image(systemName: "eye") }
+                        Button { fixHideRow(clip, at: key.time) } label: { Image(systemName: "eye") }
                             .buttonStyle(.plain)
                             .foregroundStyle(Theme.secondary)
-                            .help("Hide this key: the path goes from the key before it to the key after as if it weren't there. Click again to show it.")
+                            .help("Hide this key (and the joints set here): the path goes from the key before it to the key after as if it weren't there. Click again to show it.")
                         Button {
                             clip.racketKeys.removeAll { abs($0.time - key.time) < half }
                             clip.racketSmoothFrom.removeAll { abs($0 - key.time) < half }
@@ -2158,15 +2158,15 @@ struct StagePane: View {
                     .padding(.leading, 14)
                     .padding(.trailing, 6)
                 }
-                } else if let h = row.hidden {
-                    // A hidden key: kept, left out of the path.
-                    let key = clip.racketHiddenKeys[h]
+                } else if row.joints.isEmpty {
+                    // A hidden key: kept, left out of the path (the racket's, the joints', or both).
+                    let key = row
                     Button { fixSeek(clip, to: key.time) } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "diamond").font(.system(size: 8)).foregroundStyle(Theme.secondary)
                             Text(String(format: "%.3f s", key.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
                                 .foregroundStyle(Theme.secondary)
-                            Text(fixKeyWords(row.joints, racket: true) + " · hidden").font(.caption2).foregroundStyle(Theme.secondary).lineLimit(2)
+                            Text(fixKeyWords(row.shut, racket: row.hidden != nil) + " · hidden").font(.caption2).foregroundStyle(Theme.secondary).lineLimit(2)
                             Spacer(minLength: 18)
                         }
                         .contentShape(Rectangle())
@@ -2174,24 +2174,24 @@ struct StagePane: View {
                     .buttonStyle(.plain)
                     .overlay(alignment: .trailing) {
                         HStack(spacing: 6) {
-                            Button { fixHideKey(clip, at: key.time) } label: { Image(systemName: "eye.slash") }
+                            Button { fixHideRow(clip, at: key.time) } label: { Image(systemName: "eye.slash") }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(Theme.accent)
-                                .help("Show this key again: the path goes through it once more.")
+                                .help("Show this key again: the movement goes through it once more.")
                             Button {
                                 clip.racketHiddenKeys.removeAll { abs($0.time - key.time) < half }
                                 clip.racketSmoothFrom.removeAll { abs($0 - key.time) < half }
-                                fixDeleteJoints(clip, at: key.time)
+                                clip.hiddenJoints.removeAll { abs($0.time - key.time) < half }
                             } label: { Image(systemName: "xmark.circle") }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(Theme.secondary)
-                                .help("Delete this hidden key for good, and the joints set here.")
+                                .help("Delete this hidden key for good.")
                         }
                     }
                     .padding(.vertical, 2)
                     .padding(.horizontal, 6)
                     .background(here ? Theme.accent.opacity(0.15) : Color.white.opacity(0.02), in: RoundedRectangle(cornerRadius: 5))
-                    .help("A hidden key: the path leaves it out, from the key before to the key after. Click to go to its frame.")
+                    .help("A hidden key: the movement leaves it out, from the key before to the key after. Click to go to its frame.")
                 } else {
                     // A frame where only joints are set.
                     Button { fixSeek(clip, to: row.time) } label: {
@@ -2205,10 +2205,16 @@ struct StagePane: View {
                     }
                     .buttonStyle(.plain)
                     .overlay(alignment: .trailing) {
-                        Button { fixDeleteJoints(clip, at: row.time) } label: { Image(systemName: "xmark.circle") }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Theme.secondary)
-                            .help("Take the joints set at this frame away: they're as found here again.")
+                        HStack(spacing: 6) {
+                            Button { fixHideRow(clip, at: row.time) } label: { Image(systemName: "eye") }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Theme.secondary)
+                                .help("Hide this key: the joints go from their keys before to their keys after as if it weren't there. Click again to show it.")
+                            Button { fixDeleteJoints(clip, at: row.time) } label: { Image(systemName: "xmark.circle") }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Theme.secondary)
+                                .help("Take the joints set at this frame away: they're as found here again.")
+                        }
                     }
                     .padding(.vertical, 2)
                     .padding(.horizontal, 6)
@@ -2221,17 +2227,24 @@ struct StagePane: View {
 
     /// The Keys list's rows: each frame with a racket key or joints set by hand (any layer that's on), in
     /// order: the racket key's index there, and the joints set there.
-    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, hidden: Int?, joints: [String])] {
+    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String])] {
         let half = halfFrame(clip)
-        var rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String])] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, nil, []) }
-        for (h, key) in clip.racketHiddenKeys.enumerated() where !rows.contains(where: { abs($0.time - key.time) < half }) {
-            rows.append((key.time, nil, h, []))
+        var rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String])] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, nil, [], []) }
+        for (h, key) in clip.racketHiddenKeys.enumerated() {
+            if let k = rows.firstIndex(where: { abs($0.time - key.time) < half }) { rows[k].hidden = h } else { rows.append((key.time, nil, h, [], [])) }
+        }
+        for hidden in clip.hiddenJoints {
+            if let k = rows.firstIndex(where: { abs($0.time - hidden.time) < half }) {
+                rows[k].shut += hidden.names.filter { !rows[k].shut.contains($0) }
+            } else {
+                rows.append((hidden.time, nil, nil, [], hidden.names))
+            }
         }
         func add(_ time: Double, _ name: String) {
             if let k = rows.firstIndex(where: { abs($0.time - time) < half }) {
                 if !rows[k].joints.contains(name) { rows[k].joints.append(name) }
             } else {
-                rows.append((time, nil, nil, [name]))
+                rows.append((time, nil, nil, [name], []))
             }
         }
         for layer in clip.layers where layer.on {
@@ -2249,16 +2262,75 @@ struct StagePane: View {
         return ((racket ? ["racket"] : []) + names).joined(separator: ", ")
     }
 
-    /// A key hidden (kept, the path left to go from the key before to the key after), or, hidden, shown again.
-    private func fixHideKey(_ clip: Clip, at t: Double) {
+    /// The keys at a frame hidden (the racket's and the joints': kept, the movement left to go from the
+    /// keys before to the keys after), or, all hidden, shown again.
+    private func fixHideRow(_ clip: Clip, at t: Double) {
         let half = halfFrame(clip)
-        if let key = clip.racketKeys.first(where: { abs($0.time - t) < half }) {
-            clip.racketHiddenKeys.append(key)
-            clip.racketHiddenKeys.sort { $0.time < $1.time }
-            clip.racketKeys.removeAll { abs($0.time - t) < half }
-        } else if let key = clip.racketHiddenKeys.first(where: { abs($0.time - t) < half }) {
-            clip.racketHiddenKeys.removeAll { abs($0.time - t) < half }
-            clip.racketKeys = (clip.racketKeys + [key]).sorted { $0.time < $1.time }
+        var layers = clip.layers
+        let racketHere = clip.racketKeys.contains { abs($0.time - t) < half }
+        let jointsHere = layers.contains { layer in
+            layer.spans.contains { span in
+                !isHand(span, clip) && (span.joints.values.contains { $0.contains { abs($0.time - t) < half } }
+                                        || span.fingers.values.contains { $0.contains { abs($0.time - t) < half } })
+            }
+        }
+        if racketHere || jointsHere {
+            // Hidden: each out of where it was, kept to put back.
+            if let key = clip.racketKeys.first(where: { abs($0.time - t) < half }) {
+                clip.racketHiddenKeys.removeAll { abs($0.time - t) < half }
+                clip.racketHiddenKeys = (clip.racketHiddenKeys + [key]).sorted { $0.time < $1.time }
+                clip.racketKeys.removeAll { abs($0.time - t) < half }
+            }
+            var hidden = clip.hiddenJoints
+            for l in layers.indices {
+                for i in layers[l].spans.indices where !isHand(layers[l].spans[i], clip) {
+                    var kept = HiddenJoints(time: t, layer: layers[l].id, span: layers[l].spans[i].id, joints: [:], fingers: [:])
+                    for name in Array(layers[l].spans[i].joints.keys) {
+                        let here = layers[l].spans[i].joints[name]?.filter { abs($0.time - t) < half } ?? []
+                        guard !here.isEmpty else { continue }
+                        kept.joints[name] = here
+                        layers[l].spans[i].joints[name]?.removeAll { abs($0.time - t) < half }
+                        if layers[l].spans[i].joints[name]?.isEmpty == true { layers[l].spans[i].joints[name] = nil }
+                    }
+                    for name in Array(layers[l].spans[i].fingers.keys) {
+                        let here = layers[l].spans[i].fingers[name]?.filter { abs($0.time - t) < half } ?? []
+                        guard !here.isEmpty else { continue }
+                        kept.fingers[name] = here
+                        layers[l].spans[i].fingers[name]?.removeAll { abs($0.time - t) < half }
+                        if layers[l].spans[i].fingers[name]?.isEmpty == true { layers[l].spans[i].fingers[name] = nil }
+                    }
+                    if !kept.joints.isEmpty || !kept.fingers.isEmpty {
+                        hidden.removeAll { abs($0.time - t) < half && $0.span == kept.span }
+                        hidden.append(kept)
+                    }
+                }
+            }
+            if jointsHere { clip.layers = layers }
+            clip.hiddenJoints = hidden.sorted { $0.time < $1.time }
+        } else {
+            // Shown again: each back where it was (one set there meanwhile is replaced).
+            if let key = clip.racketHiddenKeys.first(where: { abs($0.time - t) < half }) {
+                clip.racketHiddenKeys.removeAll { abs($0.time - t) < half }
+                clip.racketKeys = (clip.racketKeys + [key]).sorted { $0.time < $1.time }
+            }
+            let back = clip.hiddenJoints.filter { abs($0.time - t) < half }
+            guard !back.isEmpty else { return }
+            for kept in back {
+                guard let l = layers.firstIndex(where: { $0.id == kept.layer }),
+                      let i = layers[l].spans.firstIndex(where: { $0.id == kept.span }) else { continue }
+                for (name, moments) in kept.joints {
+                    var all = (layers[l].spans[i].joints[name] ?? []).filter { m in !moments.contains { abs($0.time - m.time) < half } }
+                    all += moments
+                    layers[l].spans[i].joints[name] = all.sorted { $0.time < $1.time }
+                }
+                for (name, moments) in kept.fingers {
+                    var all = (layers[l].spans[i].fingers[name] ?? []).filter { m in !moments.contains { abs($0.time - m.time) < half } }
+                    all += moments
+                    layers[l].spans[i].fingers[name] = all.sorted { $0.time < $1.time }
+                }
+            }
+            clip.layers = layers
+            clip.hiddenJoints.removeAll { abs($0.time - t) < half }
         }
     }
 

@@ -56,6 +56,8 @@ public final class Clip {
     /// Keys hidden (Fix mode's Keys list): kept to show again, but the path goes from the key before to
     /// the key after as if they weren't there.
     var racketHiddenKeys: [RacketKey] = []
+    /// Joints' keys hidden (Fix mode's Keys list): kept to show again, out of their stretches meanwhile.
+    var hiddenJoints: [HiddenJoints] = []
     /// The racket as shown: what was detected, through the keys; shown under what's set in layers, and
     /// only while `showsFoundRacket`.
     private(set) var foundRacket: [RacketKey] = []

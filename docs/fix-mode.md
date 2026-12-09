@@ -96,8 +96,9 @@ and sizes, from one run to the next.
 - **At this frame**: the racket (or the joint chosen in Body), the handle, and its exact fields (a finger of the
   racket hand: Bend and Spread).
 - **Keys**: every frame with a racket key or joints set (◆ racket, ◇ joints alone), both also on the
-  timeline. The eye on a racket key hides it: kept in the list, greyed, but the path goes from the key
-  before to the key after as if it weren't there; click again to show it. Setting a key there replaces it.
+  timeline. The eye on a key hides it (the racket key and the joints set at that frame, or a
+  joints-only key): kept in the list, greyed, but the movement goes from the keys before to the keys
+  after as if it weren't there; click again to show it. Setting a racket key there replaces the hidden one.
 - **Body**: the joints, in groups down the body (◆ set at this frame, ◇ at others; click one to
   choose it and open At this frame), hand shapes for the free hand, smoothing the whole movement, and what shows on the body
   (dots, where a joint was, the body as found).
