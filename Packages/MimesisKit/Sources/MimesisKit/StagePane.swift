@@ -2713,11 +2713,15 @@ struct StagePane: View {
                                 let dragging = fixVideoDrag?.time == time
                                 let isHere = abs(time - t) < half
                                 let keyed = fixKeyAt(clip, time) != nil
+                                // (The frame shown's, the one to drag: bigger, ringed in the accent colour and lit.)
                                 Circle()
                                     .fill(dragging ? Theme.accent : isHere ? Color.white : Color.yellow.opacity(0.9))
-                                    .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 0.5))
-                                    .frame(width: dragging || isHere ? 9 : 5, height: dragging || isHere ? 9 : 5)
-                                    .frame(width: 14, height: 14)
+                                    .overlay(Circle().stroke(isHere || dragging ? Theme.accent : Color.black.opacity(0.6), lineWidth: isHere || dragging ? 2.5 : 0.5))
+                                    .frame(width: dragging || isHere ? 12 : 5, height: dragging || isHere ? 12 : 5)
+                                    .background(Circle().fill(Theme.accent.opacity(isHere ? 0.35 : 0)).frame(width: 24, height: 24))
+                                    .shadow(color: isHere ? Theme.accent.opacity(0.9) : .clear, radius: 4)
+                                    .frame(width: isHere ? 26 : 14, height: isHere ? 26 : 14)
+                                    .zIndex(isHere ? 1 : 0)
                                     .contentShape(Circle())
                                     .position(dragging ? fixVideoDrag!.at : atDot)
                                     // (Only the frame shown drags: the picture is of that moment alone.)
