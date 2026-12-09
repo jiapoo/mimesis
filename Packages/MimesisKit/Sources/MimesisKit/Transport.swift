@@ -712,11 +712,11 @@ struct UndoButtons: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            RoundButton(symbol: "arrow.uturn.backward", size: size) { comparison.history.undo(comparison) }
+            RoundButton(symbol: "arrow.uturn.backward", size: size) { comparison.undo() }
                 .disabled(!comparison.history.canUndo)
                 .opacity(comparison.history.canUndo ? 1 : 0.4)
                 .help("Undo (⌘Z)")
-            RoundButton(symbol: "arrow.uturn.forward", size: size) { comparison.history.redo(comparison) }
+            RoundButton(symbol: "arrow.uturn.forward", size: size) { comparison.redo() }
                 .disabled(!comparison.history.canRedo)
                 .opacity(comparison.history.canRedo ? 1 : 0.4)
                 .help("Redo (⇧⌘Z)")

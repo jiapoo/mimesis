@@ -325,6 +325,14 @@ public final class Comparison {
     public var drawing: DrawTarget?
     /// Text is being typed (a name or a note in the sidebar): the keys type, they don't play or mark.
     var typing = false
+    /// Undo and redo taken first by what's being edited apart from the history (Fix mode's edits on the
+    /// video, before they're applied): true when it took it.
+    @ObservationIgnored var localUndo: ((_ redo: Bool) -> Bool)?
+
+    /// Undo: what's being edited apart first, else the history's last step.
+    func undo() { if localUndo?(false) != true { history.undo(self) } }
+    /// Redo: what's being edited apart first, else the history's next step.
+    func redo() { if localUndo?(true) != true { history.redo(self) } }
     let pen = Pen()
     /// The joint angles written on the skeletons.
     var skeletonAngles = JointAngle.usual

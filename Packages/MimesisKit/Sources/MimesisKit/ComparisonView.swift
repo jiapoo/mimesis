@@ -337,9 +337,9 @@ public struct ComparisonView: View {
                 if event.keyCode == 6, text == nil, event.window?.attachedSheet == nil, anyLoaded,
                    event.modifierFlags.intersection([.command, .option, .control]) == .command {
                     if event.modifierFlags.contains(.shift) {
-                        comparison.history.redo(comparison)
+                        comparison.redo()
                     } else {
-                        comparison.history.undo(comparison)
+                        comparison.undo()
                     }
                     return nil
                 }
@@ -933,8 +933,8 @@ public struct ComparisonView: View {
         case .export: if comparison.canLink { exporting = true }
         case .edit: editClip()
         case .swap: if bothLoaded { comparison.swapClips() }
-        case .undo: comparison.history.undo(comparison)
-        case .redo: comparison.history.redo(comparison)
+        case .undo: comparison.undo()
+        case .redo: comparison.redo()
         }
     }
 
@@ -1374,8 +1374,8 @@ public struct ComparisonView: View {
             key("0", [.command]) { withAnimation(.easeOut(duration: 0.2)) { comparison.clips.forEach { $0.resetView() } } }
             // (On the Mac ⌘Z and ⇧⌘Z are caught before the Edit menu: see the key monitor.)
             #if !os(macOS)
-            key("z", [.command]) { comparison.history.undo(comparison) }
-            key("z", [.command, .shift]) { comparison.history.redo(comparison) }
+            key("z", [.command]) { comparison.undo() }
+            key("z", [.command, .shift]) { comparison.redo() }
             #endif
         }
         .hidden()
