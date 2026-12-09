@@ -19,6 +19,8 @@ icon in the stage's bar). The stage stays on the left; the Fix panel is docked o
 | Part | What it does |
 |---|---|
 | **Player: Lefty / Righty** | Which hand holds the racket. Choosing works the racket out again in that hand; it is kept with the clip (saved with the project, ⌘Z undoes it). |
+| **Grip** | Continental, Eastern, Semi-W(estern) or Western: how the hand holds the handle. **Hand**: Trigger (first finger up the handle), Thumb along, Tight/Loose, and ↓ ↑ how far up the handle. The racket's worked out again with it. |
+| **Body, fingers and look…** | What the Adjust button did (it's gone): every joint, each finger, the racket set by hand, and how the racket looks. **Back to Fix** returns here. |
 | **Path: Near / Swing / Whole** | How much of the swing shows on the stage: 0.4 s either side of the frame, a second either side, or the whole clip. Swing and Whole also show the body faint at 8 frames along it (onion skin), each with its racket. |
 | **The picture** | The video frame, with what the finder saw on it. Click the racket's head on it where nothing was found. |
 | **1–4 choices** | The four ways one camera can't tell apart: leaning towards or away from the camera, strings one way or turned over (⟲). The one taken is filled. Click (or press 1–4) to mark the right one. |
@@ -126,6 +128,12 @@ a ring, Wrong, or a stroke.
 The **eye** in the panel's header (H) hides all the editing: only the 3D as worked out. **Show** ticks
 choose what's drawn: Head (dots), Path (the dashed line), Rackets (faint every few frames), Bodies
 (faint, Swing and Whole), Choices (the numbered ghosts), Rings.
+
+### The hand always holds the handle
+
+However far a key turns the racket, and when it's turned to keep it out of the body, the hand turns at
+the wrist with it, so the handle stays across the palm as the grip holds it (before, past about 75°
+the racket turned inside the hand and went through the palm).
 
 ### The racket set by hand in Adjust
 

@@ -88,6 +88,8 @@ struct StagePane: View {
     @State private var fixTwistDrag: Float?
     @State private var fixPath = FixPath.near
     @State private var fixSolveCount = 0
+    /// The clip whose Fix mode was left for setting the body, fingers and look by hand: back to it after.
+    @State private var fixReturn: Int?
     /// The editing shown over the stage (handles, path, ghosts); off, only the 3D as worked out.
     @State private var fixHandles = true
     /// Which of the editing to show.
@@ -789,7 +791,14 @@ struct StagePane: View {
                         .help(editOn ? "Stop changing: what's set can still be looked at (joints chosen, the timelines gone along), but nothing is set or deleted."
                                      : "Change what's in this panel: the joints, the racket, its look and the layers. Off, it's only looked at.")
                     // (⌘↩, not ↩: Return goes to the time typed in a stretch, not to Done.)
-                    Button("Done") { adjust(index) }
+                    Button(fixReturn == index ? "Back to Fix" : "Done") {
+                        adjust(index)
+                        if fixReturn == index {
+                            fixReturn = nil
+                            fixing = index
+                            resolveRacket()
+                        }
+                    }
                         .keyboardShortcut(.return, modifiers: .command)
                         .controlSize(.small)
                         .help("Stop setting by hand, and step back (⌘↩). What you set is kept in the project (apart from the movement found from the video) when it's saved.")
@@ -2168,7 +2177,7 @@ struct StagePane: View {
     private var fixState: String {
         guard let index = fixing, comparison.clips.indices.contains(index) else { return "" }
         let clip = comparison.clips[index]
-        return "\(index)|\(clip.racketMarks.hashValue)|\(grips[index]?.rawValue ?? "-")|\(clip.bodySmooth)"
+        return "\(index)|\(clip.racketMarks.hashValue)|\(grips[index]?.rawValue ?? "-")|\(clip.bodySmooth)|\(clip.hold.hashValue)"
     }
 
     /// Every frame of the clip: the moments seen, and a frame apart where nothing was.
@@ -2498,6 +2507,65 @@ struct StagePane: View {
     }
 
     /// The frame shown, from the video itself as the finder looked at it.
+    /// How the hand holds the racket: the grip (Continental to Western), the first finger up the handle,
+    /// the thumb along it, holding tight, and how far up the handle; and the body, fingers and look set by
+    /// hand (what Adjust did), opened from here.
+    @ViewBuilder private func fixGrip(_ clip: Clip, index: Int) -> some View {
+        HStack(spacing: 4) {
+            Text("Grip").font(.caption).foregroundStyle(Theme.secondary)
+            ForEach(GripStyle.allCases, id: \.self) { style in
+                Button { clip.hold.style = style } label: {
+                    Text(style == .semiWestern ? "Semi-W" : style.name).font(.caption.weight(.semibold))
+                }
+                .buttonStyle(ChipStyle(active: clip.hold.style == style))
+                .fixedSize()
+                .help({
+                    switch style {
+                    case .continental: return "Continental: the hammer grip (serve, volley, slice)."
+                    case .eastern: return "Eastern: the shake-hands grip, the face square to the palm."
+                    case .semiWestern: return "Semi-Western: the hand a bevel further under, for topspin forehands."
+                    case .western: return "Western: the hand right under the handle, for heavy topspin."
+                    }
+                }())
+            }
+        }
+        HStack(spacing: 4) {
+            Text("Hand").font(.caption).foregroundStyle(Theme.secondary)
+            Button { clip.hold.triggerFinger.toggle() } label: { Text("Trigger").font(.caption2.weight(.semibold)) }
+                .buttonStyle(ChipStyle(active: clip.hold.triggerFinger))
+                .fixedSize()
+                .help("The first finger spread up the handle like a trigger, a little apart from the others.")
+            Button { clip.hold.thumbAlong.toggle() } label: { Text("Thumb along").font(.caption2.weight(.semibold)) }
+                .buttonStyle(ChipStyle(active: clip.hold.thumbAlong))
+                .fixedSize()
+                .help("The thumb along the handle, not wrapped round it.")
+            Button { clip.hold.firm.toggle() } label: { Text(clip.hold.firm ? "Tight" : "Loose").font(.caption2.weight(.semibold)) }
+                .buttonStyle(ChipStyle(active: clip.hold.firm))
+                .fixedSize()
+                .help(clip.hold.firm ? "Holding tight (at contact): the fingers closed right onto the handle. Click for loose." : "Holding loose (between strokes). Click for tight.")
+            Spacer(minLength: 2)
+            Button { clip.hold.chokedUp = max(-0.03, clip.hold.chokedUp - 0.005) } label: { Image(systemName: "arrow.down") }
+                .buttonStyle(.plain)
+                .disabled(clip.hold.chokedUp <= -0.03 + 1e-4)
+                .help("The hand further down the handle (the butt into the heel of the hand).")
+            Text(String(format: "%+.1f cm", clip.hold.chokedUp * 100)).font(.caption2.monospacedDigit()).fixedSize()
+            Button { clip.hold.chokedUp = min(0.06, clip.hold.chokedUp + 0.005) } label: { Image(systemName: "arrow.up") }
+                .buttonStyle(.plain)
+                .disabled(clip.hold.chokedUp >= 0.06 - 1e-4)
+                .help("The hand further up the handle (choked up).")
+        }
+        Button {
+            fixReturn = index
+            endFix()
+            adjustTab = .body
+            adjusting = index
+            camera = StageCamera(yaw: camera.yaw, pitch: 0.3, distance: Self.distance(adjustTab), closeUp: true)
+        } label: { Label("Body, fingers and look…", systemImage: "hand.point.up.left") }
+            .buttonStyle(ChipStyle(active: false))
+            .fixedSize()
+            .help("Set the body's joints, each finger, the racket by hand and how it looks (what Adjust did). Done comes back to Fix.")
+    }
+
     /// Where the swing being put right starts and ends, set at the frame shown (the video isn't cut).
     private func fixSpanRow(_ clip: Clip) -> some View {
         let span = fixSpan(clip), t = now(clip)
@@ -2651,7 +2719,6 @@ struct StagePane: View {
                 return (p, shifted(m.time), body, exp(-d * d / 2))
             }
             let here = shifted(t)
-            let mirrored = clip.engine.mirroredHorizontally
             if let pose = pose(clip, at: t), let fit = Self.fitPicture(samples) {
                 let placed = fixPreview.flatMap { abs($0.time - t) < 0.02 ? $0.placed : nil } ?? RacketPlacement.at(t, keys: clip.foundRacket)
                 let racket = placed.flatMap {
@@ -2668,11 +2735,8 @@ struct StagePane: View {
                     // Picture pixels (y up from the top edge: below it, negative) to the view (the picture fitted in it).
                     let scale = min(box.width / size.width, box.height / size.height)
                     let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
-                    // (A mirrored clip shows its picture flipped: drawn flipped too.)
-                    func view(_ q: SIMD2<Double>) -> CGPoint {
-                        let x = ox + q.x * scale
-                        return CGPoint(x: mirrored ? box.width - x : x, y: oy - q.y * scale)
-                    }
+                    // (The finder's points are mirrored with the clip already, as the picture shows.)
+                    func view(_ q: SIMD2<Double>) -> CGPoint { CGPoint(x: ox + q.x * scale, y: oy - q.y * scale) }
                     func at(_ p: SIMD3<Float>) -> CGPoint { view(fit(SIMD3<Double>(Double(p.x), Double(p.y), Double(p.z)) + here)) }
                     func joint(_ j: BodyJoint) -> CGPoint? { pose.joints[j].map { view(fit(SIMD3($0.x, $0.y, $0.z) + here)) } }
                     var bones = Path()
@@ -2780,6 +2844,7 @@ struct StagePane: View {
                         .help(side == .left ? "The player holds the racket in the left hand: the racket's worked out again in it." : "The player holds the racket in the right hand: the racket's worked out again in it.")
                 }
             }
+            fixGrip(clip, index: index)
             HStack(spacing: 4) {
                 Text("Path").font(.caption).foregroundStyle(Theme.secondary)
                 ForEach(FixPath.allCases, id: \.self) { path in
@@ -4902,22 +4967,6 @@ struct StagePane: View {
             .background(Color.black.opacity(0.45), in: Capsule())
             .fixedSize()
             Spacer(minLength: 0)
-            #if DEBUG
-            // (Which hand grips comes from the movement, or from the video when the racket's found; the
-            // grip is Semi-Western unless set by hand.)
-            ForEach(loaded, id: \.index) { item in
-                let grip = grips[item.index]
-                Button {
-                    if grip == nil { adjustTab = .body }
-                    adjust(item.index)
-                } label: {
-                    Label(named ? "Adjust" : "", systemImage: "hand.point.up.left")
-                }
-                .buttonStyle(ChipStyle(active: adjusting == item.index))
-                .fixedSize()
-                .help("Set clip \(item.index == 0 ? "A" : "B") by hand: its joints, fingers and racket, at moments, in layers. \(Self.touch ? "Tap" : "Click") a point or the racket's head and drag it.")
-            }
-            #endif
             #if os(iOS)
             Button { slides.toggle() } label: { Label(named ? "Slide" : "", systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
                 .buttonStyle(ChipStyle(active: slides))
