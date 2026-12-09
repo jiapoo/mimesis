@@ -2754,7 +2754,11 @@ struct StagePane: View {
         if let (pivot, placed, pose, character, side, t) = fixPivot(clip, index: index),
            let at = character.racketHead(pose, side: side, hold: clip.hold, placed: placed, edits: clip.edits(at: t), clear: true,
                                          around: fixAround(clip, at: t)) {
-            let by = fixOffset(clip, at: t), yaw = fixYaw(clip)
+            // (Heights from the floor: the stage stands the body on it, its lowest point there; the soles
+            // a little under the feet's lowest joints.)
+            let feet = character.places(pose, grip: side, hold: clip.hold, edits: clip.edits(at: t))
+            let floor = (["LeftToeBase", "RightToeBase", "LeftFoot", "RightFoot"].compactMap { feet[$0]?.y }.min() ?? 0) - 0.03
+            let by = fixOffset(clip, at: t) - SIMD3(0, floor, 0), yaw = fixYaw(clip)
             let head = at.head + by
             let along = simd_normalize(pivot.along)
             let set = { (x: Double, y: Double, z: Double) in
@@ -2776,7 +2780,7 @@ struct StagePane: View {
                 fixAngle("X", value: x, range: -500...500, help: "The spot (the racket's head at this frame) across the stage, in cm. Type a value or step a centimetre: the racket's aimed from the hand towards it.") {
                     set($0, y, z)
                 }
-                fixAngle("Y", value: y, range: -500...500, help: "The spot's height on the stage, in cm. Type a value or step a centimetre.") {
+                fixAngle("Y", value: y, range: -500...500, help: "The spot's height above the floor, in cm. Type a value or step a centimetre.") {
                     set(x, $0, z)
                 }
                 fixAngle("Z", value: z, range: -500...500, help: "The spot towards the front of the stage (or back), in cm. Type a value or step a centimetre.") {
@@ -2787,7 +2791,7 @@ struct StagePane: View {
     }
 
     /// Computing a stretch: its start and end set at the frames shown, then Compute makes the racket's
-    /// path, head and swing smooth through it (keys kept, frames the solver's unsure of left out). The
+    /// path, head and swing smooth through it (the start and end kept, every spot between adjusted). The
     /// stretches computed, listed: click one to go to its start, × to undo it.
     @ViewBuilder private func fixCompute(_ clip: Clip) -> some View {
         let half = halfFrame(clip), t = fixTime(clip)
@@ -2820,7 +2824,7 @@ struct StagePane: View {
                 .buttonStyle(ChipStyle(active: false))
                 .fixedSize()
                 .disabled(fixComputeFrom == nil || fixComputeTo == nil || abs((fixComputeFrom ?? 0) - (fixComputeTo ?? 0)) < 2 * half)
-                .help("Compute the racket smooth from the start to the end chosen: its path, head and swing made fluid (keys kept, frames the solver's unsure of left out).")
+                .help("Compute the racket smooth from the start to the end chosen: its path, head and swing made fluid. The start and end stay as they are; every spot between is adjusted, keys you set there too (frames the solver's unsure of left out).")
             }
             ForEach(spans.indices, id: \.self) { k in
                 let span = spans[k], inside = t >= span.from - half && t <= span.to + half

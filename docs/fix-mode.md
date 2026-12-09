@@ -89,7 +89,7 @@ before or after the stretch both clips share moves that clip alone).
 Computing smooths the racket over a stretch you choose (see **Compute: a start and an end**): the
 frames the solver's unsure of are left out and filled in from the frames round them, and every other
 frame's racket in the hand is evened out with its neighbours' (over about 0.06 s), so the path, the
-head and the swing come out fluid. The keys stay exactly as you set them. It's a mark like the others,
+head and the swing come out fluid. Only the start and end stay exactly as they were. It's a mark like the others,
 so ⌘Z undoes it and it's kept with the clip.
 
 ### On the video
@@ -130,9 +130,11 @@ choose what's drawn: Head (dots), Path (the dashed line), Rackets (faint every f
 
 ### The hand always holds the handle, within what a body does
 
-The handle stays across the palm as the grip holds it. The wrist bends only as far as a real one
-(80° back or forward, 40° to the sides, 90° turned with the forearm); any more of the turn comes
-from the shoulder, the whole arm turning, so the racket still goes where it's set.
+The handle stays across the palm as the grip holds it, on whichever face of the racket is nearer
+the grip (its two faces look alike, so the hand never turns half round for the other). The wrist bends only as far as a real one
+(80° back or forward, 40° to the sides, 90° turned with the forearm). More turn about the handle
+comes from the forearm turning about its length (up to 90° more; the hand stays where it is), and
+only what's left from the shoulder, the whole arm turning, so the racket still goes where it's set.
 
 ### Turning the racket: the gizmo and three angles
 
@@ -150,15 +152,16 @@ The change shows at once; the frames round it are worked out again after (10–1
 ### The spot: X, Y, Z
 
 Under the angles, **Spot** gives the path's spot at the frame shown (the racket's head) as three
-coordinates on the stage, in centimetres: X across, Y up, Z towards the front. Type one or step a
+coordinates on the stage, in centimetres: X across, Y above the floor, Z towards the front. Type one or step a
 centimetre: the racket's aimed from the hand towards the spot, its head a racket's length from the
 hand (as near the spot as it reaches), and the frame is keyed.
 
 ### Compute: a start and an end
 
 Go to the frame to start at and press **From here**, then to the one to end at and press **To here**,
-then **Compute**: the racket's path, head and swing are made smooth through that stretch (keys kept,
-frames the solver's unsure of left out). The stretches computed are listed under it: click one to go
+then **Compute**: the racket's path, head and swing are made smooth through that stretch. The start
+and end stay as they are; every spot between is adjusted, keys you set there too (frames the solver's
+unsure of are left out). The stretches computed are listed under it: click one to go
 to its start, × to undo it.
 
 ### Path points
