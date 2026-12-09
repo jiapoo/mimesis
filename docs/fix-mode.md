@@ -88,11 +88,12 @@ in sections, all folded to start; each shows a word on what's in it while folded
 - **View**: how much of the path shows, the swing's start and end, what shows on the stage.
 - **Detected**: the frame as the AI saw it, its choices, Wrong, Clear, Draw, the unsure frames, and
   your corrections.
-- **At this frame**: the racket or a joint chosen, the handle, and its exact fields (a finger of the
+- **At this frame**: the racket (or the joint chosen in Body), the handle, and its exact fields (a finger of the
   racket hand: Bend and Spread).
 - **Keys**: every frame with a racket key or joints set (◆ racket, ◇ joints alone), both also on the
   timeline.
-- **Body**: hand shapes for the free hand, smoothing the whole movement, and what shows on the body
+- **Body**: the joints, in groups down the body (◆ set at this frame, ◇ at others; click one to
+  choose it and open At this frame), hand shapes for the free hand, smoothing the whole movement, and what shows on the body
   (dots, where a joint was, the body as found).
 - **Racket look**: its colours and what's painted on the strings.
 - **Cut-out**: the player cut out over the stage, As filmed, a saved view.

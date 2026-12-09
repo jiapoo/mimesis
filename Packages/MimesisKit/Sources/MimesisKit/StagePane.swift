@@ -501,6 +501,12 @@ struct StagePane: View {
 
     /// The stretch chosen to set the joints in, in the layer set into: where it is there, and it.
     private func chosenSpan(_ clip: Clip) -> (layer: Int, index: Int, span: JointSpan)? {
+        // In Fix: its own stretch for the body, whatever was chosen before.
+        if fixing != nil {
+            guard clip.layers.indices.contains(clip.layer),
+                  let i = clip.layers[clip.layer].spans.firstIndex(where: \.ownEnds) else { return nil }
+            return (clip.layer, i, clip.layers[clip.layer].spans[i])
+        }
         guard let spanID, clip.layers.indices.contains(clip.layer),
               let i = clip.layers[clip.layer].spans.firstIndex(where: { $0.id == spanID }) else { return nil }
         return (clip.layer, i, clip.layers[clip.layer].spans[i])
@@ -903,7 +909,7 @@ struct StagePane: View {
     /// Every joint that can be turned, in groups down the body: the one chosen highlighted, those set
     /// by hand here marked with a diamond (and counted on their group).
     private func jointTree(_ clip: Clip, side: BodySide?, edited: Set<String>) -> some View {
-        let chosen = bodyPoint.flatMap { BodyCharacter.mannequin?.parent(of: $0) }
+        let chosen = fixPick == StageEditing.racket ? nil : BodyCharacter.mannequin?.parent(of: fixPick)
         let mark = Self.color(editedHex)
         return VStack(alignment: .leading, spacing: 4) {
             ForEach(Self.jointTree, id: \.name) { group in
@@ -921,7 +927,7 @@ struct StagePane: View {
                                     Text(first.name).frame(width: 52, alignment: .leading).foregroundStyle(.secondary)
                                     ForEach(Array(row.enumerated()), id: \.element) { k, item in
                                         let on = chosen == item.joint
-                                        Button { choose(item.point) } label: {
+                                        Button { fixChoose(item.point); fixOpened.insert("At this frame") } label: {
                                             HStack(spacing: 3) {
                                                 Text(["Knuckle", "Middle", "End"][min(2, k)])
                                                 if edited.contains(item.joint) {
@@ -970,7 +976,7 @@ struct StagePane: View {
     private func jointRow(_ clip: Clip, _ item: JointItem, side: BodySide?, chosen: Bool, edited: Bool, mark: Color) -> some View {
         let has = hasMoments(clip, item.joint, side: side)
         return HStack(spacing: 4) {
-            Button { choose(item.point) } label: {
+            Button { fixChoose(item.point); fixOpened.insert("At this frame") } label: {
                 HStack(spacing: 8) {
                     Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1.5)
                     Circle().fill(chosen ? Color.white : Color.white.opacity(0.35)).frame(width: 6, height: 6)
@@ -987,7 +993,7 @@ struct StagePane: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Choose the \(item.name.lowercased()), then drag its white dot on the body\(edited ? ". Set by hand at this frame (the filled diamond)." : has ? ". Set by hand at other frames (the outline)." : ".")")
+            .help("Choose the \(item.name.lowercased()), then turn it with the handle, type its Bend, Side and Twist (At this frame), or drag its dot on the body\(edited ? ". Set by hand at this frame (the filled diamond)." : has ? ". Set by hand at other frames (the outline)." : ".")")
             if has {
                 Menu { deleteItems(clip, item.joint, side: side) } label: { Image(systemName: "trash") }
                     .buttonStyle(.plain)
@@ -1003,9 +1009,9 @@ struct StagePane: View {
 
     /// Deleting what's set on a joint: its moment at this frame, or all its moments in this layer.
     @ViewBuilder private func deleteItems(_ clip: Clip, _ joint: String, side: BodySide?) -> some View {
-        Button("Delete the moment at this frame", role: .destructive) { deleteMoments(clip, joint, side: side, here: true) }
+        Button("Delete its key at this frame", role: .destructive) { deleteMoments(clip, joint, side: side, here: true) }
             .disabled(!hasMomentHere(clip, joint, side: side))
-        Button("Delete all its moments in this layer", role: .destructive) { deleteMoments(clip, joint, side: side, here: false) }
+        Button("Delete all its keys", role: .destructive) { deleteMoments(clip, joint, side: side, here: false) }
             .disabled(!hasMoments(clip, joint, side: side))
     }
 
@@ -1344,7 +1350,7 @@ struct StagePane: View {
                             dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: !fixDrawing && fixHandles && (showsJoints || joint != nil),
                             edited: showsJoints ? editedJoints(clip, side: side).compactMap { Self.pointOf[$0] } : [],
                             editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: showsOriginal,
-                            gizmo: gizmo, racketChosen: joint == nil, chosenColor: Self.color(editedHex),
+                            gizmo: gizmo, racketChosen: false, chosenColor: Self.color(editedHex),
                             draw: fixDrawing ? { points, ray, ended in
                                 if ended { fixStroke(clip, points: points, ray: ray) }
                             } : nil, strokeColor: Theme.accent)
@@ -2618,22 +2624,13 @@ struct StagePane: View {
                 Button { fixChoose(StageEditing.racket) } label: { Label("Racket", systemImage: "tennis.racket").font(.caption2.weight(.semibold)) }
                     .buttonStyle(ChipStyle(active: racketChosen))
                     .fixedSize()
-                    .help("Put the racket right: its handle on the stage, its direction and its path spot below. (Or click the racket on the stage.)")
-                Menu {
-                    ForEach(Self.jointTree, id: \.name) { group in
-                        Menu(group.name) {
-                            ForEach(group.rows.flatMap { $0 }, id: \.self) { item in
-                                Button(Self.label(item.joint)) { fixChoose(item.point) }
-                            }
-                        }
-                    }
-                } label: {
-                    Label(racketChosen ? "Joint" : Self.label(BodyCharacter.mannequin?.parent(of: fixPick) ?? fixPick), systemImage: "figure.stand")
-                        .font(.caption2.weight(.semibold))
+                    .help("Put the racket right: its handle on the stage, its direction and its path spot below. (Or click the racket on the stage.) A joint is chosen in Body's list.")
+                if !racketChosen {
+                    Text(Self.label(BodyCharacter.mannequin?.parent(of: fixPick) ?? fixPick)).font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Theme.accent.opacity(0.45), in: Capsule())
+                        .help("The joint chosen (in Body's list, or by its dot on the body). Racket goes back to the racket.")
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Put a joint of the body right: choose it here, or click its dot on the body. Then turn it with the handle or type its Bend, Side and Twist.")
             }
             .help(!racketChosen ? "A joint's turn by hand at this frame: the frames round it are worked out smoothly from what's set."
                   : keyHere ? "This frame is a key: the handle, direction and spot change the key, and the frames between keys follow at once."
@@ -2650,6 +2647,9 @@ struct StagePane: View {
             fixKeys(clip)
             }
             fixSection("Body", summary: clip.bodySmooth == 0 ? "" : "smoothed ×\(clip.bodySmooth)") {
+            Text("Joints").font(.callout.weight(.semibold))
+            jointTree(clip, side: grips[index], edited: editedJoints(clip, side: grips[index]))
+            Divider().overlay(Color.white.opacity(0.15))
             handControls(clip, side: grips[index])
             Divider().overlay(Color.white.opacity(0.15))
             bodySmoothControls(clip)
