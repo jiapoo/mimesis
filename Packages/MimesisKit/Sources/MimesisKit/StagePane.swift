@@ -2203,8 +2203,8 @@ struct StagePane: View {
     /// (set when let go, and worked out again round it).
     private func fixRing(_ clip: Clip, index: Int) -> StageGizmo? {
         let t = now(clip)
-        guard fixFrame(clip) != nil || clip.racketMarks.contains(where: { abs($0.time - t) < halfFrame(clip) }),
-              let character = BodyCharacter.mannequin, let side = grips[index], !clip.foundRacket.isEmpty,
+        // (Any frame: one the finder saw nothing at can be keyed too.)
+        guard let character = BodyCharacter.mannequin, let side = grips[index], !clip.foundRacket.isEmpty,
               let pose = pose(clip, at: t), let placed = RacketPlacement.at(t, keys: clip.foundRacket)
         else { return nil }
         // (Where the stage shows the racket: put out of the body, evened out over the frames round it;
