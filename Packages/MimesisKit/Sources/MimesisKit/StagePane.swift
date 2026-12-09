@@ -2412,6 +2412,9 @@ struct StagePane: View {
                     Self.racketShape(grip: swing[k].grip, head: swing[k].head)
                         .stroke(Color.white.opacity(0.22), lineWidth: 1)
                         .allowsHitTesting(false)
+                    Self.racketStrings(grip: swing[k].grip, head: swing[k].head)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.4)
+                        .allowsHitTesting(false)
                 }
                 if shows.contains(.path), detectedLine.count > 1 {
                     Path { p in p.addLines(detectedLine) }
@@ -2499,6 +2502,9 @@ struct StagePane: View {
                     Self.racketShape(grip: ghost.grip, head: ghost.head)
                         .stroke(Color.cyan.opacity(0.75), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                         .allowsHitTesting(false)
+                    Self.racketStrings(grip: ghost.grip, head: ghost.head)
+                        .stroke(Color.cyan.opacity(0.5), lineWidth: 0.4)
+                        .allowsHitTesting(false)
                     Button {
                         fixMark(.choice(towards: ghost.choice.towards, flipped: ghost.choice.flipped ?? false), clip: clip)
                     } label: {
@@ -2511,6 +2517,27 @@ struct StagePane: View {
                 }
             })
         }
+    }
+
+    /// The strings of a racket drawn flat (`racketShape`): thin lines along and across its head, so a
+    /// faint racket reads as one.
+    private static func racketStrings(grip: CGPoint, head: CGPoint) -> Path {
+        let dx = head.x - grip.x, dy = head.y - grip.y, length = max(1, hypot(dx, dy))
+        let r = length * 0.3, w = r * 0.75
+        var p = Path()
+        // (In the head's own frame: x along the racket, y across; then turned and moved onto it.)
+        let mains = 6, crosses = 8
+        for k in 1...mains {
+            let y = -w + 2 * w * CGFloat(k) / CGFloat(mains + 1)
+            let x = r * sqrt(max(0, 1 - (y / w) * (y / w)))
+            p.move(to: CGPoint(x: -x, y: y)); p.addLine(to: CGPoint(x: x, y: y))
+        }
+        for k in 1...crosses {
+            let x = -r + 2 * r * CGFloat(k) / CGFloat(crosses + 1)
+            let y = w * sqrt(max(0, 1 - (x / r) * (x / r)))
+            p.move(to: CGPoint(x: x, y: -y)); p.addLine(to: CGPoint(x: x, y: y))
+        }
+        return p.applying(CGAffineTransform(rotationAngle: atan2(dy, dx)).concatenating(CGAffineTransform(translationX: head.x, y: head.y)))
     }
 
     /// A racket drawn flat: its handle and throat from the hand to its head, and the head round its middle.
