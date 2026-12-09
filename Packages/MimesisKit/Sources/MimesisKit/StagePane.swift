@@ -2342,16 +2342,15 @@ struct StagePane: View {
                     let here = abs(points[k].time - t) < half
                     let byHand = marked.contains { abs($0 - points[k].time) < half }
                     let unsure = clip.fixUnsure.contains { abs($0 - points[k].time) < half }
-                    Button { fixSeek(clip, to: points[k].time) } label: {
-                        Circle()
-                            .fill(here ? Color.white : byHand ? Theme.accent : unsure ? Color.orange : Color.yellow.opacity(0.8))
-                            .frame(width: here ? 9 : 5, height: here ? 9 : 5)
-                            // (A bigger spot to click than to see.)
-                            .frame(width: 13, height: 13)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
+                    Circle()
+                        .fill(here ? Color.white : byHand ? Theme.accent : unsure ? Color.orange : Color.yellow.opacity(0.85))
+                        .overlay(Circle().stroke(Color.black.opacity(0.5), lineWidth: 0.5))
+                        .frame(width: here ? 10 : 6, height: here ? 10 : 6)
+                        // (A bigger spot to click than to see.)
+                        .frame(width: 14, height: 14)
+                        .contentShape(Circle())
+                        .onTapGesture { fixSeek(clip, to: points[k].time) }
+                        .contextMenu {
                         Button("Go to this frame") { fixSeek(clip, to: points[k].time) }
                         Button(byHand ? "Delete this point" : "Leave this point out") { fixDeletePoint(clip, at: points[k].time) }
                     }
