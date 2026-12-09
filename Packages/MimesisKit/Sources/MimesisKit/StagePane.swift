@@ -2369,7 +2369,7 @@ struct StagePane: View {
 
     /// A key's dot dragged on the stage: the racket aimed so its head goes under the pointer (shown at
     /// once at the frame shown), the key set when let go.
-    private func fixDragKey(_ clip: Clip, at t: Double, to ray: StageRay?, ended: Bool, from path: [RacketKey]? = nil, makesKey: Bool = true) {
+    private func fixDragKey(_ clip: Clip, at t: Double, to ray: StageRay?, ended: Bool, from path: [RacketKey]? = nil, makesKey: Bool = true, seeks: Bool = true) {
         guard let index = fixing, let character = BodyCharacter.mannequin, let side = grips[index] else { return }
         if fixKeyDrag?.time != t {
             // (The key there; else, dragging a point of a path, the racket as that path has it.)
@@ -2378,7 +2378,8 @@ struct StagePane: View {
             } else if let path, let placed = RacketPlacement.at(t, keys: path) {
                 fixKeyDrag = (t, placed)
             } else { return }
-            if abs(now(clip) - t) > halfFrame(clip) { fixSeek(clip, to: t) }
+            // (On the stage the timeline goes to its frame; on the video the picture stays still under the drag.)
+            if seeks, abs(now(clip) - t) > halfFrame(clip) { fixSeek(clip, to: t) }
         }
         defer { if ended { fixKeyDrag = nil } }
         guard let start = fixKeyDrag?.placed, let ray, let pose = pose(clip, at: t) else { return }
@@ -2722,10 +2723,10 @@ struct StagePane: View {
                                     .gesture(DragGesture(minimumDistance: 2).onChanged { drag in
                                         fixVideoDrag = (time, drag.location)
                                         let ray = fixVideoRay(clip, fit: fit, at: picture(drag.location), time: time)
-                                        fixDragKey(clip, at: time, to: ray, ended: false, from: clip.foundRacket, makesKey: keyed)
+                                        fixDragKey(clip, at: time, to: ray, ended: false, from: clip.foundRacket, makesKey: keyed, seeks: false)
                                     }.onEnded { drag in
                                         let q = picture(drag.location)
-                                        fixDragKey(clip, at: time, to: fixVideoRay(clip, fit: fit, at: q, time: time), ended: true, from: clip.foundRacket, makesKey: keyed)
+                                        fixDragKey(clip, at: time, to: fixVideoRay(clip, fit: fit, at: q, time: time), ended: true, from: clip.foundRacket, makesKey: keyed, seeks: false)
                                         // (Not a key: the head shown here in the picture, the racket worked out again to it.)
                                         if !keyed { fixMarkHead(clip, at: time, x: Float(q.x), y: Float(q.y)) }
                                         fixVideoDrag = nil
