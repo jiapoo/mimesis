@@ -30,6 +30,8 @@ struct ClipState: Codable {
     var file: String?
     /// The speed is the automatic one (`speed` is then only what it came to). Nil in older saves.
     var auto: Bool?
+    /// The hand that holds the racket, as chosen (Lefty or Righty): over what the movement says. Nil: as it says.
+    var hand: String?
 }
 
 /// A comparison as saved: both clips, and how they're shown and played.
@@ -509,7 +511,7 @@ extension Clip {
             mirrored: engine.mirroredHorizontally, drawings: drawings,
             cutout: cutout?.state == .ready ? true : nil,
             pick: cutout?.pickedAt.map { [$0.time, $0.point.x, $0.point.y] },
-            box: cutout?.boxed == true ? true : nil, auto: speed == nil)
+            box: cutout?.boxed == true ? true : nil, auto: speed == nil, hand: racketHand?.rawValue)
     }
 
     /// Opens the clip's file again and puts back its trim, sync point, speed and mirror.
@@ -558,6 +560,8 @@ extension Clip {
             motion = MotionTrack(url: url, range: stored.start...max(stored.start + 0.01, stored.end), mirrored: stored.mirrored, motion: stored.motion)
             racketHand = stored.racketHand
         }
+        // The hand as chosen, kept with the clip (the movement's file is written only when the project is saved).
+        if let hand = state.hand.flatMap(BodySide.init(rawValue:)) { racketHand = hand }
         // The reel made from its 3D.
         if let videos, let file = projectFile,
            let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredReel.fileName(for: file))),

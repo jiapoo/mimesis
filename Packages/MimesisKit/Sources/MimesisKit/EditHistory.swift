@@ -1,5 +1,6 @@
 import AreteMedia
 import Foundation
+import MotionCore
 import MotionKit
 import Observation
 
@@ -33,8 +34,11 @@ final class EditHistory {
         /// The racket put right by hand (Fix mode).
         var marks: [RacketMark]
         var span: ClosedRange<Double>?
+        /// The hand that holds the racket, as chosen (Lefty or Righty).
+        var hand: BodySide?
 
         @MainActor init(_ clip: Clip) {
+            hand = clip.racketHand
             marks = clip.racketMarks
             span = clip.fixSpan
             hold = clip.hold
@@ -47,12 +51,13 @@ final class EditHistory {
 
         func same(as other: Adjusted) -> Bool {
             hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
-                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && span == other.span
+                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && span == other.span && hand == other.hand
         }
 
         @MainActor func apply(to clip: Clip) {
             if clip.racketMarks != marks { clip.racketMarks = marks }
             if clip.fixSpan != span { clip.fixSpan = span }
+            if clip.racketHand != hand { clip.racketHand = hand }
             clip.hold = hold
             clip.layers = layers
             clip.layer = layer

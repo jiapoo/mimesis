@@ -18,7 +18,7 @@ icon in the stage's bar). The stage stays on the left; the Fix panel is docked o
 
 | Part | What it does |
 |---|---|
-| **Player: Lefty / Righty** | Which hand holds the racket. Choosing works the racket out again in that hand. |
+| **Player: Lefty / Righty** | Which hand holds the racket. Choosing works the racket out again in that hand; it is kept with the clip (saved with the project, ⌘Z undoes it). |
 | **Path: Near / Swing / Whole** | How much of the swing shows on the stage: 0.4 s either side of the frame, a second either side, or the whole clip. Swing and Whole also show the body faint at 8 frames along it (onion skin), each with its racket. |
 | **The picture** | The video frame, with what the finder saw on it. Click the racket's head on it where nothing was found. |
 | **1–4 choices** | The four ways one camera can't tell apart: leaning towards or away from the camera, strings one way or turned over (⟲). The one taken is filled. Click (or press 1–4) to mark the right one. |

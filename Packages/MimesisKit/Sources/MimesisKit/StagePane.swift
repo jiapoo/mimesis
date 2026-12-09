@@ -226,7 +226,10 @@ struct StagePane: View {
         .onChange(of: loaded.map { $0.clip.bodySmooth }) { _, _ in steadyForGrips() }
         // A movement that says which hand holds the racket: that hand grips, with the racket, unchosen.
         .onChange(of: loaded.map { $0.clip.racketHand }, initial: true) { _, _ in
-            for item in loaded where grips[item.index] == nil { grips[item.index] = item.clip.racketHand }
+            // (The stage holds the racket in the clip's hand: as chosen, undone or redone.)
+            for item in loaded where item.clip.racketHand != nil && grips[item.index] != item.clip.racketHand {
+                grips[item.index] = item.clip.racketHand
+            }
         }
         .onChange(of: loaded.map { $0.clip.motion?.state == .ready }) { _, _ in steadyForGrips() }
         #if DEBUG
