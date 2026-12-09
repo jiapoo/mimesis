@@ -204,9 +204,11 @@ public final class ComparisonStore {
                 kept.insert(StoredMotion.fileName(for: name))
             }
             // The racket found in the video, in a file of its own (not among what was set by hand).
-            if !clip.foundRacket.isEmpty {
+            if !clip.foundRacket.isEmpty || !clip.racketMarks.isEmpty {
                 let file = StoredRacket.fileName(for: name)
-                let stored = StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket)
+                let stored = StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket,
+                                          seen: clip.racketSeen.isEmpty ? nil : clip.racketSeen,
+                                          marks: clip.racketMarks.isEmpty ? nil : clip.racketMarks)
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
                    (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
@@ -583,6 +585,8 @@ extension Clip {
            let data = ProjectSeal.open(sealed), let stored = try? JSONDecoder().decode(StoredRacket.self, from: data) {
             foundRacket = stored.keys
             showsFoundRacket = stored.shown
+            racketSeen = stored.seen ?? []
+            racketMarks = stored.marks ?? []
         }
         await engine.seekToTime(trimStart)
         return true
@@ -655,6 +659,10 @@ enum StoredReel {
 struct StoredRacket: Codable {
     var keys: [RacketKey]
     var shown: Bool
+    /// What the finder saw, frame by frame (to work it out again round marks set by hand).
+    var seen: [RacketFinder.Seen]? = nil
+    /// Frames put right by hand (Fix mode): labels.
+    var marks: [RacketMark]? = nil
 
     static func fileName(for video: String) -> String { video + ".racket.json" }
     /// The layer it went into before it had a file of its own.

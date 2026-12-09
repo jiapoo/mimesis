@@ -1,4 +1,5 @@
 import AreteMedia
+import AVFoundation
 import MotionCore
 import MotionKit
 import SwiftUI
@@ -74,6 +75,14 @@ struct StagePane: View {
     @State private var finding: (index: Int, done: Double)?
     @State private var findTask: Task<Void, Never>?
     @State private var findNote: String?
+    #if DEBUG
+    /// Fix mode (`docs/fix-mode.md`): the clip whose racket is being put right by hand, what the solver
+    /// made of it, the frame shown big, and whether it's working it out again.
+    @State private var fixing: Int?
+    @State private var fixSolve: RacketSolve?
+    @State private var fixPicture: (time: Double, image: CGImage)?
+    @State private var fixWorking = false
+    #endif
     /// For A and B: the camera moved while it was filmed (so it isn't made 3D); being checked.
     @State private var cameraMoving = [false, false]
     @State private var cameraChecking = [false, false]
@@ -282,6 +291,7 @@ struct StagePane: View {
                     .overlay(alignment: .top) { controls.padding(10) }
                     .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                     .overlay { status }
+                    .overlay(alignment: .leading) { fixPanel.padding(.leading, 12) }
                 } else {
                     HStack(spacing: 1) {
                         // The videos themselves, small: what the 3D was made from.
@@ -318,6 +328,7 @@ struct StagePane: View {
                             .overlay(alignment: .top) { controls.padding(10) }
                             .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                             .overlay { status }
+                            .overlay(alignment: .leading) { fixPanel.padding(.leading, 12) }
                     }
                 }
             }
@@ -1962,7 +1973,9 @@ struct StagePane: View {
                 guard !Task.isCancelled else { return }
                 guard let seen else { notes.append("\(name): the racket finder isn't on this device."); continue }
                 let layers = clip.layers
-                let keys = character.racketKeys(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) })
+                clip.racketSeen = seen
+                let keys = character.racketKeys(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) },
+                                                marks: clip.racketMarks)
                 guard !keys.isEmpty else { notes.append("\(name): the racket wasn't clear enough in the video to follow."); continue }
                 clip.foundRacket = keys
                 clip.showsFoundRacket = true
@@ -1975,6 +1988,282 @@ struct StagePane: View {
             if findNote == said { findNote = nil }
         }
     }
+
+    // MARK: Fix mode
+
+    /// The Fix panel, while a clip's racket is being put right (debug builds only).
+    @ViewBuilder private var fixPanel: some View {
+        #if DEBUG
+        if let index = fixing, reelClip == nil, comparison.clips.indices.contains(index) {
+            fixCard(comparison.clips[index], index: index)
+        }
+        #endif
+    }
+
+    #if DEBUG
+    /// The racket worked out again from what was seen, round the marks set by hand (away from the main
+    /// thread), and shown.
+    private func resolveRacket() {
+        guard let index = fixing, comparison.clips.indices.contains(index) else { return }
+        let clip = comparison.clips[index]
+        guard let character = BodyCharacter.mannequin, let motion = clip.motion?.motion, !clip.racketSeen.isEmpty,
+              let side = grips[index] ?? clip.racketHand else { return }
+        let seen = clip.racketSeen, marks = clip.racketMarks, hold = clip.hold, layers = clip.layers
+        fixWorking = true
+        Task { @MainActor in
+            let solve = await Task.detached(priority: .userInitiated) {
+                character.racketSolve(seen, motion: motion, side: side, hold: hold, edits: { layers.edits(at: $0) }, marks: marks)
+            }.value
+            // (Marked again meanwhile, or left: the newer one's coming, or none's wanted.)
+            guard fixing == index, clip.racketMarks == marks else { return }
+            clip.foundRacket = solve.keys
+            clip.showsFoundRacket = true
+            fixSolve = solve
+            fixWorking = false
+        }
+    }
+
+    /// Half a frame of what was seen: a mark is on the frame nearest it, within that.
+    private func halfFrame(_ clip: Clip) -> Double {
+        let times = clip.racketSeen.map(\.time).sorted()
+        let gaps = zip(times.dropFirst(), times).map { $0 - $1 }.filter { $0 > 0 }.sorted()
+        return (gaps.isEmpty ? 1.0 / 30 : gaps[gaps.count / 2]) / 2
+    }
+
+    /// The solver's frame at the moment shown, if one's there.
+    private func fixFrame(_ clip: Clip) -> RacketSolve.Frame? {
+        let t = now(clip), half = halfFrame(clip)
+        return fixSolve?.frames.filter { abs($0.time - t) < half }.min { abs($0.time - t) < abs($1.time - t) }
+    }
+
+    /// The frame a mark goes on: the one seen nearest the moment shown, else the moment itself.
+    private func fixTime(_ clip: Clip) -> Double {
+        let t = now(clip), half = halfFrame(clip)
+        if let frame = fixFrame(clip) { return frame.time }
+        return clip.racketSeen.map(\.time).filter { abs($0 - t) < half }.min { abs($0 - t) < abs($1 - t) } ?? t
+    }
+
+    /// The frame shown marked (nil: its mark cleared), and the racket worked out again.
+    private func fixMark(_ kind: RacketMark.Kind?, clip: Clip) {
+        let t = fixTime(clip), half = halfFrame(clip)
+        clip.racketMarks.removeAll { abs($0.time - t) < half }
+        if let kind { clip.racketMarks.append(RacketMark(time: t, kind: kind)) }
+        clip.racketMarks.sort { $0.time < $1.time }
+        resolveRacket()
+    }
+
+    /// To the next frame (or the last) the solver's unsure of.
+    private func fixJump(_ clip: Clip, forward: Bool) {
+        let t = now(clip), half = halfFrame(clip)
+        let unsure = (fixSolve?.frames ?? []).filter(\.unsure).map(\.time)
+        guard let to = forward ? unsure.first(where: { $0 > t + half }) : unsure.last(where: { $0 < t - half }) else { return }
+        seek(clip, to: to)
+    }
+
+    /// The frame shown, from the video itself as the finder looked at it.
+    private func loadFixPicture(_ clip: Clip, at t: Double) async {
+        guard let url = clip.url else { return }
+        // (Not every frame while it plays: once it's stopped a moment.)
+        try? await Task.sleep(for: .milliseconds(80))
+        guard !Task.isCancelled else { return }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        guard let image = try? await generator.image(at: CMTime(seconds: t, preferredTimescale: 600)).image, !Task.isCancelled else { return }
+        fixPicture = (t, image)
+    }
+
+    private func fixCard(_ clip: Clip, index: Int) -> some View {
+        let t = now(clip)
+        let frame = fixFrame(clip)
+        let half = halfFrame(clip)
+        let mark = clip.racketMarks.first { abs($0.time - fixTime(clip)) < half }?.kind
+        let unsureCount = (fixSolve?.frames ?? []).filter(\.unsure).count
+        let set = clip.layers.racket(at: t) != nil
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.accent)
+                Text("Fix racket · \(index == 0 ? "A" : "B")").font(.system(size: 13, weight: .bold))
+                if fixWorking { ProgressView().controlSize(.mini) }
+                Spacer()
+                Text("\(clip.racketMarks.count) marked · \(unsureCount) unsure").font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                Button { fixing = nil; fixSolve = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .help("Leave Fix mode (the marks are kept with the clip).")
+            }
+            fixPictureView(clip, mark: mark)
+            Text(fixStatus(frame, mark: mark, at: t)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+            if set {
+                Text("A racket set by hand (Adjust) shows here over what's found: these marks change what's under it.")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+            HStack(spacing: 4) {
+                if let frame, !frame.choices.isEmpty {
+                    ForEach(Array(frame.choices.enumerated()), id: \.offset) { i, choice in
+                        let marked: Bool = {
+                            if case let .choice(towards, flipped) = mark { return towards == choice.towards && (choice.flipped == nil || choice.flipped == flipped) }
+                            return false
+                        }()
+                        Button {
+                            fixMark(.choice(towards: choice.towards, flipped: choice.flipped ?? false), clip: clip)
+                        } label: {
+                            Text("\(i + 1) \(choice.towards ? "Towards" : "Away")\(choice.flipped == true ? " ⟲" : "")\(marked ? " ✓" : "")")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(ChipStyle(active: frame.picked == i))
+                        .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [])
+                        .help("Choice \(i + 1): the racket leaning \(choice.towards ? "towards" : "away from") the camera\(choice.flipped == nil ? "" : choice.flipped! ? ", its strings turned the other way from how its points showed" : ", its strings as its points showed"). Click (or \(i + 1)) to mark it right: the frames round it are worked out again to fit.")
+                    }
+                } else {
+                    Text(frame == nil ? "Nothing found at this frame." : "No choices here: carried from the frames round it.")
+                        .font(.caption).foregroundStyle(Theme.secondary)
+                }
+            }
+            HStack(spacing: 4) {
+                Button { fixMark(.wrong, clip: clip) } label: { Label("Wrong", systemImage: "xmark.circle") }
+                    .buttonStyle(ChipStyle(active: mark == .wrong))
+                    .keyboardShortcut("w", modifiers: [])
+                    .disabled(frame == nil && mark == nil)
+                    .help("What was found at this frame isn't the racket: leave it out (W).")
+                Button { fixMark(nil, clip: clip) } label: { Label("Clear", systemImage: "arrow.counterclockwise") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .keyboardShortcut("0", modifiers: [])
+                    .disabled(mark == nil)
+                    .help("Take this frame's mark away (0).")
+                Spacer()
+                Button { fixJump(clip, forward: false) } label: { Image(systemName: "chevron.left") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .keyboardShortcut("u", modifiers: [.shift])
+                    .disabled(unsureCount == 0)
+                    .help("To the last frame before this the solver's unsure of (⇧U).")
+                Button { fixJump(clip, forward: true) } label: { Label("Unsure", systemImage: "chevron.right") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .keyboardShortcut("u", modifiers: [])
+                    .disabled(unsureCount == 0)
+                    .help("To the next frame the solver's unsure of: another choice was nearly as good (U).")
+            }
+            fixStrip(clip)
+            Text("Click the racket's head on the picture where it's a blur and nothing was found. , and . step a frame.")
+                .font(.caption2).foregroundStyle(Theme.secondary)
+        }
+        .padding(10)
+        .frame(width: 356)
+        .background(Color.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.12)))
+        .foregroundStyle(.white)
+        .task(id: Int((t * 1000).rounded())) { await loadFixPicture(clip, at: t) }
+    }
+
+    private func fixStatus(_ frame: RacketSolve.Frame?, mark: RacketMark.Kind?, at t: Double) -> String {
+        var words = [String(format: "%.3f s", t)]
+        if let frame {
+            switch frame.source {
+            case .seen: words.append(frame.choices.count == 4 ? "seen, its face too" : frame.choices.isEmpty ? "seen" : "seen, its length only")
+            case .filled: words.append("filled in (a guess)")
+            case .added: words.append("its head shown by you")
+            }
+            if let picked = frame.picked { words.append("choice \(picked + 1) of \(frame.choices.count)") }
+            if frame.unsure { words.append("unsure") }
+        } else {
+            words.append("nothing found")
+        }
+        switch mark {
+        case .choice?: words.append("marked by you")
+        case .wrong?: words.append("marked wrong")
+        case .head?: words.append("head marked")
+        case nil: break
+        }
+        return words.joined(separator: " · ")
+    }
+
+    /// The frame big, with what the finder saw over it (the body's joints, the racket's head, the hand to
+    /// it) and what's marked; a click shows the racket's head there.
+    @ViewBuilder private func fixPictureView(_ clip: Clip, mark: RacketMark.Kind?) -> some View {
+        let w: CGFloat = 336
+        if let picture = fixPicture {
+            let iw = CGFloat(picture.image.width), ih = CGFloat(picture.image.height)
+            let h = min(300, w * ih / max(1, iw))
+            let width = h * iw / max(1, ih), scale = iw / width
+            let mirrored = clip.engine.mirroredHorizontally
+            let half = halfFrame(clip)
+            let seen = clip.racketSeen.filter { abs($0.time - picture.time) < half }.min { abs($0.time - picture.time) < abs($1.time - picture.time) }
+            let side = grips[fixing ?? 0] ?? clip.racketHand
+            ZStack {
+                Image(decorative: picture.image, scale: 1)
+                    .resizable()
+                    .frame(width: width, height: h)
+                    .scaleEffect(x: mirrored ? -1 : 1, y: 1)
+                Canvas { context, _ in
+                    // (Seen in the picture as the finder looked at it, mirrored with the clip; y up from the top.)
+                    func at(_ p: SIMD2<Float>) -> CGPoint { CGPoint(x: CGFloat(p.x) / scale, y: -CGFloat(p.y) / scale) }
+                    func dot(_ p: CGPoint, _ r: CGFloat, _ color: Color) {
+                        context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)), with: .color(color))
+                    }
+                    if let seen {
+                        for (name, p) in seen.body ?? [:] { dot(at(p), 2.5, .white.opacity(name.contains("Wrist") ? 1 : 0.6)) }
+                        let wrist = side.flatMap { seen.body?[($0 == .left ? BodyJoint.leftWrist : .rightWrist).rawValue] }
+                        if let head = seen.head {
+                            if let wrist {
+                                var line = Path(); line.move(to: at(wrist)); line.addLine(to: at(head))
+                                context.stroke(line, with: .color(seen.filled ? .gray : .yellow), style: StrokeStyle(lineWidth: 2, dash: seen.filled ? [4, 3] : []))
+                            }
+                            dot(at(head), 4, seen.filled ? .gray : .yellow)
+                        }
+                    }
+                    if case let .head(x, y)? = mark { dot(at(SIMD2(x, y)), 5, .green) }
+                    if mark == .wrong {
+                        context.draw(Text("WRONG").font(.system(size: 22, weight: .black)).foregroundStyle(.red), at: CGPoint(x: width / 2, y: h / 2))
+                    }
+                }
+                .frame(width: width, height: h)
+                .allowsHitTesting(false)
+            }
+            .frame(width: width, height: h)
+            .contentShape(Rectangle())
+            .onTapGesture { p in
+                // (Back into the picture's pixels as the finder had them: y up, from the top.)
+                fixMark(.head(x: Float(p.x * scale), y: Float(-p.y * scale)), clip: clip)
+            }
+            .help("The frame as the finder saw it: the body's joints (white), the racket's head and the hand to it (yellow; grey where it was filled in), the head you showed (green). Click the racket's head to show it here.")
+            .frame(width: w)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        } else {
+            Color.black.frame(width: w, height: 180).overlay(ProgressView().controlSize(.small))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+    }
+
+    /// Every frame along the clip: found (grey), filled in (dim), unsure (orange), marked by you (green),
+    /// wrong (red); the moment shown (white). A click goes there.
+    private func fixStrip(_ clip: Clip) -> some View {
+        let range = clip.trimStart...max(clip.trimStart + 0.01, clip.end)
+        let length = range.upperBound - range.lowerBound
+        let frames = fixSolve?.frames ?? []
+        let t = now(clip)
+        return GeometryReader { g in
+            Canvas { context, size in
+                func x(_ time: Double) -> CGFloat { CGFloat((time - range.lowerBound) / length) * size.width }
+                for frame in frames {
+                    let color: Color
+                    switch frame.mark {
+                    case .wrong?: color = .red
+                    case .some: color = .green
+                    case nil: color = frame.source == .added ? .green : frame.unsure ? .orange : frame.source == .filled ? .white.opacity(0.25) : .white.opacity(0.55)
+                    }
+                    let tall: CGFloat = frame.mark != nil || frame.unsure ? size.height : size.height * 0.6
+                    context.fill(Path(CGRect(x: x(frame.time) - 0.75, y: size.height - tall, width: 1.5, height: tall)), with: .color(color))
+                }
+                context.fill(Path(CGRect(x: x(t) - 1, y: 0, width: 2, height: size.height)), with: .color(.white))
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { p in seek(clip, to: range.lowerBound + Double(p.x / max(1, g.size.width)) * length) }
+        }
+        .frame(height: 16)
+        .help("Every frame: found (grey), filled in (dim), unsure (orange), marked by you (green), wrong (red). Click to go there.")
+    }
+    #endif
 
     /// The racket's movement made smoother: one curve through its moments (not easing to a stop at
     /// each), and the moments themselves evened out, a little more each press.
@@ -3949,6 +4238,23 @@ struct StagePane: View {
                         .fixedSize()
                         .help("Stop finding the racket in the video: what was found before stays.")
                 } else {
+                    #if DEBUG
+                    let fixable = loaded.filter { !$0.clip.racketSeen.isEmpty }
+                    if !fixable.isEmpty && reelClip == nil {
+                        Button {
+                            if fixing != nil {
+                                fixing = nil
+                                fixSolve = nil
+                            } else if let last = fixable.last {
+                                fixing = last.index
+                                resolveRacket()
+                            }
+                        } label: { Label(named ? "Fix" : "", systemImage: "checkmark.seal") }
+                            .buttonStyle(ChipStyle(active: fixing != nil))
+                            .fixedSize()
+                            .help("Fix mode (debug builds only): put the racket found right by hand, frame by frame. Take the right one of each frame's choices, leave out what isn't the racket, show its head where it's a blur. Each mark is kept with the video as a label to train on.")
+                    }
+                    #endif
                     Button(action: findRacket) { Label(named ? "Find racket" : "", systemImage: "viewfinder") }
                         .buttonStyle(ChipStyle(active: false))
                         .fixedSize()

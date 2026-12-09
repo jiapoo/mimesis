@@ -43,6 +43,10 @@ public final class Clip {
     /// hand (in a file of its own), shown under it, and only while `showsFoundRacket`.
     var foundRacket: [RacketKey] = []
     var showsFoundRacket = true
+    /// What the finder saw, frame by frame: to work the racket out again round the marks set by hand.
+    var racketSeen: [RacketFinder.Seen] = []
+    /// Frames of the racket put right by hand (Fix mode, `docs/fix-mode.md`): labels to train on.
+    var racketMarks: [RacketMark] = []
 
     /// The joints turned by hand at `time`, every layer that's on stacked.
     func edits(at time: Double) -> JointEdits { layers.edits(at: time) }

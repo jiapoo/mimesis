@@ -276,6 +276,10 @@ public struct ComparisonView: View {
         .onAppear {
             #if DEBUG
             // Debug only: `Mimesis -Reel <angles,skin,floor,seconds>` opens the 3D on a reel (see `StagePane`).
+            // `Mimesis -OpenA <video>` (or `-OpenB`): that video opened in that clip, to try something on it.
+            for (index, key) in ["OpenA", "OpenB"].enumerated() {
+                if let path = UserDefaults.standard.string(forKey: key) { open(URL(fileURLWithPath: path), in: index) }
+            }
             if UserDefaults.standard.string(forKey: "Reel") != nil {
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(2))
@@ -1112,7 +1116,10 @@ public struct ComparisonView: View {
                 motion: StoredMotion(start: track.range.lowerBound, end: track.range.upperBound, mirrored: track.mirrored,
                                      motion: found, racketHand: clip.racketHand),
                 adjustments: StoredAdjustments(hold: clip.hold, layers: clip.layers, look: clip.racketLook, smooth: clip.bodySmooth),
-                racket: clip.foundRacket.isEmpty ? nil : StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket))
+                racket: clip.foundRacket.isEmpty && clip.racketMarks.isEmpty ? nil
+                    : StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket,
+                                   seen: clip.racketSeen.isEmpty ? nil : clip.racketSeen,
+                                   marks: clip.racketMarks.isEmpty ? nil : clip.racketMarks))
             try file.sealed().write(to: url, options: .atomic)
             var saved = url.lastPathComponent
             if includeVideo {
@@ -1165,6 +1172,8 @@ public struct ComparisonView: View {
             if let racket = file.racket {
                 clip.foundRacket = racket.keys
                 clip.showsFoundRacket = racket.shown
+                clip.racketSeen = racket.seen ?? []
+                clip.racketMarks = racket.marks ?? []
             }
             say(String(localized: "3D imported into \(index == 0 ? "A" : "B")"))
         } catch {
