@@ -107,6 +107,10 @@ struct StagePane: View {
     @State private var fixTrailRun = 0
     /// A key being dragged on the stage: its frame, where it was when the drag started.
     @State private var fixKeyDrag: (time: Double, placed: RacketPlacement)?
+    /// What's chosen to put right: the racket (`StageEditing.racket`), or a joint's point on the body.
+    @State private var fixPick: String = StageEditing.racket
+    /// The racket as it was when the gizmo's drag began.
+    @State private var fixGizmoStart: RacketPlacement?
     #endif
     /// For A and B: the camera moved while it was filmed (so it isn't made 3D); being checked.
     @State private var cameraMoving = [false, false]
@@ -886,7 +890,9 @@ struct StagePane: View {
 
     /// The handle over what's chosen (the racket: slid, turned and sized; a joint: turned), shown or
     /// not (G); along the stage's axes or its own.
-    private var gizmoControls: some View {
+    private var gizmoControls: some View { gizmoControlsRow.disabled(!editOn) }
+
+    private var gizmoControlsRow: some View {
         HStack(spacing: 8) {
             Toggle(isOn: $showsGizmo) { Label("Handle", systemImage: "move.3d") }
                 .toggleStyle(.button)
@@ -905,7 +911,6 @@ struct StagePane: View {
                 .help("How big the handle is: bigger is easier to grab and finer to drag.")
         }
         .controlSize(.small)
-        .disabled(!editOn)
     }
 
     // MARK: Reference
@@ -2243,11 +2248,114 @@ struct StagePane: View {
     private var fixEditing: StageEditing? {
         guard let index = fixing, comparison.clips.indices.contains(index) else { return nil }
         let clip = comparison.clips[index]
-        return StageEditing(figure: index == 0 ? "A" : "B", pickable: [], pick: { _ in }, drag: { _, _, _ in },
-                            showsDots: false, showsOriginal: false, gizmo: fixDrawing || !showing(.rings) ? nil : fixRing(clip, index: index),
+        let side = grips[index]
+        let joint = fixPick == StageEditing.racket ? nil : fixPick
+        // A joint chosen: only its dot (and the racket); else every joint's, to choose one.
+        var pickable: [String] = fixDrawing || !fixHandles ? [] : joint.map { [$0] } ?? (BodyCharacter.mannequin?.draggableJoints ?? [])
+        if side != nil && !fixDrawing && fixHandles { pickable.append(StageEditing.racket) }
+        let gizmo: StageGizmo? = fixDrawing || !showing(.rings) || !showsGizmo ? nil
+            : joint == nil ? fixRing(clip, index: index) : fixJointGizmo(clip, point: joint!, side: side)
+        return StageEditing(figure: index == 0 ? "A" : "B", pickable: pickable, pick: { name in fixChoose(name) },
+                            drag: { name, ray, ended in
+                                // (A joint's dot dragged: it turns to point there. The racket's picked, not dragged.)
+                                guard name != StageEditing.racket, let pose = pose(clip) else { return }
+                                drag(clip, point: name, side: side, pose: pose, to: ray)
+                            },
+                            dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: !fixDrawing && fixHandles,
+                            edited: editedJoints(clip, side: side).compactMap { Self.pointOf[$0] },
+                            editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: false,
+                            gizmo: gizmo, racketChosen: joint == nil, chosenColor: Self.color(editedHex),
                             draw: fixDrawing ? { points, ray, ended in
                                 if ended { fixStroke(clip, points: points, ray: ray) }
                             } : nil, strokeColor: Theme.accent)
+    }
+
+    /// A joint (its point) or the racket chosen to put right: its group of joints opened.
+    private func fixChoose(_ name: String) {
+        fixPick = name
+        if name != StageEditing.racket { choose(name) }
+    }
+
+    /// The handle on a joint chosen in Fix (as in Adjust): turned, it and everything beyond it turn; slid,
+    /// the joint moves (the wrist or ankle by the whole arm or leg). Set at the frame shown.
+    private func fixJointGizmo(_ clip: Clip, point: String, side: BodySide?) -> StageGizmo? {
+        guard let character = BodyCharacter.mannequin, let joint = character.parent(of: point), let pose = pose(clip),
+              fingerJoint(turnedBy: point, side: side) == nil else { return nil }
+        let hold = side == nil ? nil : held(clip), edits = shownEdits(clip, side: side)
+        guard let at = character.place(of: joint, pose, grip: side, hold: hold, edits: edits) else { return nil }
+        var axes: [SIMD3<Float>] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        if localAxes, let own = character.jointAxes(joint, end: point, pose, grip: side, hold: hold, edits: edits) {
+            axes = [own.bend, own.twist, own.side]
+        }
+        return StageGizmo(origin: at, axes: axes, moves: character.parent(of: joint) != nil, turns: true, scales: .none, size: CGFloat(gizmoSize)) { change, ended in
+            let from = gizmoFrom ?? (clip.edits(at: now(clip)), nil)
+            gizmoFrom = ended ? nil : from
+            switch change {
+            case .turn(let axis, let by):
+                let shown = shownEdits(clip, side: side, edits: from.edits)
+                if let total = character.turnJoint(joint, about: axis, pose, grip: side, hold: hold, edits: shown, by: by) {
+                    setJoint(clip, joint, total: kept(total, joint, edits: from.edits, shown: shown))
+                }
+            case .move(let by):
+                guard let start = character.place(of: joint, pose, grip: side, hold: hold, edits: from.edits),
+                      let moved = character.moveJoint(joint, to: start + by, pose, grip: side, hold: hold, edits: from.edits) else { return }
+                let before = clip.edits(at: now(clip))
+                for (name, turn) in moved where before[name] != turn { setJoint(clip, name, total: turn) }
+            case .scale:
+                break
+            }
+        }
+    }
+
+    /// The joint chosen in Fix: its turn by hand at the frame shown about its own three ways (Bend,
+    /// Side, Twist: the gizmo's red, blue and green when it's on its own axes), each typed or stepped a
+    /// degree; 0 is as found.
+    @ViewBuilder private func fixJointFields(_ clip: Clip, point: String, side: BodySide?) -> some View {
+        if let character = BodyCharacter.mannequin, let joint = character.parent(of: point), let pose = pose(clip) {
+            let hold = side == nil ? nil : held(clip), shown = shownEdits(clip, side: side), edits = clip.edits(at: now(clip))
+            HStack(spacing: 6) {
+                Text(Self.label(joint)).font(.caption.weight(.bold))
+                Text("turned by hand, in degrees about its own axes").font(.caption2).foregroundStyle(Theme.secondary)
+                Spacer()
+                Button { fixChoose(StageEditing.racket) } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.secondary)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Back to the racket: every joint's dot shows again (Esc).")
+            }
+            if fingerJoint(turnedBy: point, side: side) != nil {
+                Text("A finger of the hand holding the racket: drag its dot, or bend it in Body, fingers and look.")
+                    .font(.caption2).foregroundStyle(Theme.secondary)
+            } else if let read = character.jointTurnByHand(joint, end: point, pose, grip: side, hold: hold, edits: shown),
+                      let axes = character.jointAxes(joint, end: point, pose, grip: side, hold: hold, edits: shown) {
+                let set = { (axis: SIMD3<Float>, was: Float, to: Double) in
+                    let by = (Float(to) - was) * .pi / 180
+                    guard abs(by) > 1e-5, let total = character.turnJoint(joint, about: axis, pose, grip: side, hold: hold, edits: shown, by: by) else { return }
+                    setJoint(clip, joint, total: kept(total, joint, edits: edits, shown: shown))
+                }
+                HStack(spacing: 6) {
+                    fixAngle("Bend", value: Double(read.bend), range: -180...180, help: "Bent forwards or back (about the line across the body): the gizmo's red ring on Own axes. Degrees from as found; type or step 1°.") {
+                        set(axes.bend, read.bend, $0)
+                    }
+                    fixAngle("Side", value: Double(read.side), range: -180...180, help: "Turned to one side or the other: the gizmo's blue ring on Own axes. Degrees from as found; type or step 1°.") {
+                        set(axes.side, read.side, $0)
+                    }
+                    fixAngle("Twist", value: Double(read.twist), range: -180...180, help: "Twisted about the part's own length: the gizmo's green ring on Own axes. Degrees from as found; type or step 1°.") {
+                        set(axes.twist, read.twist, $0)
+                    }
+                }
+                HStack(spacing: 4) {
+                    Button { _ = spanHere(clip); deleteMoments(clip, joint, side: side, here: true) } label: {
+                        Label("As found here", systemImage: "arrow.counterclockwise").font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(ChipStyle(active: false))
+                    .fixedSize()
+                    .disabled(!editedJoints(clip, side: side).contains(joint))
+                    .help("Take what's set on this joint at this frame away: it's as found (or worked out from the frames set either side).")
+                    Spacer()
+                }
+            }
+        }
     }
 
     /// The ring round the racket's handle at the frame shown: turned, the strings turn about its length
@@ -2281,16 +2389,31 @@ struct StagePane: View {
 
     private func fixRing(_ clip: Clip, index: Int) -> StageGizmo? {
         guard let (pivot, placed, pose, character, side, t) = fixPivot(clip, index: index) else { return nil }
-        // The turn handle as in Adjust (red, green, blue arcs: across the strings, round the handle, along
-        // the strings), each turning about its own axis only; the size set in the stage's settings.
-        return StageGizmo(origin: pivot.grip, axes: [pivot.across, pivot.along, pivot.face], moves: false, turns: true,
-                          size: CGFloat(gizmoSize)) { change, ended in
-            guard case let .turn(axis, by) = change else { return }
-            fixTwistDrag = ended ? nil : by
-            // Shown turned at once (the hand turning with it), the key set when let go.
-            guard let turned = character.racketTurned(placed, pose, side: side, hold: clip.hold, edits: clip.edits(at: t), about: axis, by: by) else { return }
-            fixPreview = (t, turned)
-            if ended { fixEdit(clip, turned, at: t, along: pivot.along, axis: axis, by: by) }
+        // Adjust's handle: the arrows slide the racket (the hand left where it is), the arcs turn it about
+        // where it's held, the box sizes it; on the stage's axes or its own (across, along, its face).
+        return StageGizmo(origin: pivot.grip, axes: localAxes ? [pivot.across, pivot.along, pivot.face] : [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                          moves: true, turns: true, scales: .uniform, size: CGFloat(gizmoSize)) { change, ended in
+            let start = fixGizmoStart ?? placed
+            fixGizmoStart = ended ? nil : start
+            switch change {
+            case .turn(let axis, let by):
+                fixTwistDrag = ended ? nil : by
+                // Shown turned at once (the hand turning with it), set when let go.
+                guard let turned = character.racketTurned(start, pose, side: side, hold: clip.hold, edits: clip.edits(at: t), about: axis, by: by) else { return }
+                fixPreview = (t, turned)
+                if ended { fixEdit(clip, turned, at: t, along: pivot.along, axis: axis, by: by) }
+            case .move(let by):
+                // (Slid or sized: only a key holds that; one's made here if there's none.)
+                var moved = start
+                moved.lift = start.lift + by
+                fixPreview = (t, moved)
+                if ended { fixSetKey(clip, moved, at: t) }
+            case .scale(_, let by):
+                var sized = start
+                sized.size = min(1.6, max(0.5, (start.size * by * 100).rounded() / 100))
+                fixPreview = (t, sized)
+                if ended { fixSetKey(clip, sized, at: t) }
+            }
         }
     }
 
@@ -2943,6 +3066,9 @@ struct StagePane: View {
                 let way = SIMD3<Float>(Float(cos(u) * sin(r)), Float(sin(u)), Float(cos(u) * cos(r)))
                 turn(simd_cross(along, way), acos(max(-1, min(1, simd_dot(along, way)))))
             }
+            Text("Racket direction: Up (above level), Round (seen from above, 0° to the Front view), Strings (face turned about the handle)")
+                .font(.caption2).foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 fixAngle("Up", value: up, range: -90...90, help: "How far above level the head points (below: less than 0°). Type a value or use the arrows: 1° a step. Sets the key here, if there's one; else puts what was detected right.") {
                     aim($0, round)
@@ -2984,8 +3110,10 @@ struct StagePane: View {
                 fixEdit(clip, turned, at: t, along: along, axis: axis, by: acos(max(-1, min(1, simd_dot(along, way)))))
             }
             let x = Double(head.x) * 100, y = Double(head.y) * 100, z = Double(head.z) * 100
+            Text("Racket path spot: the middle of the strings, cm (X across, Y above the floor, Z to the front). Turning the racket moves it too.")
+                .font(.caption2).foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
-                Text("Spot").font(.caption.weight(.semibold))
                 fixAngle("X", value: x, range: -500...500, help: "The spot (the racket's head at this frame) across the stage, in cm. Type a value or step a centimetre: the racket's aimed from the hand towards it, and the key set here.") {
                     set($0, y, z)
                 }
@@ -3150,7 +3278,7 @@ struct StagePane: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.accent)
-                Text("Fix racket · \(index == 0 ? "A" : "B")").font(.system(size: 13, weight: .bold))
+                Text("Fix · \(index == 0 ? "A" : "B")").font(.system(size: 13, weight: .bold))
                 if fixWorking { ProgressView().controlSize(.mini) }
                 Spacer()
                 Text("\(clip.racketMarks.count) marked · \(unsureCount) unsure").font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
@@ -3308,16 +3436,45 @@ struct StagePane: View {
             fixCorrections(clip)
             Divider().overlay(Color.white.opacity(0.15))
             let keyHere = fixKeyAt(clip, fixTime(clip)) != nil
+            let racketChosen = fixPick == StageEditing.racket
             HStack(spacing: 6) {
                 Text("At this frame").font(.caption.weight(.bold))
-                Text(keyHere ? "editing the key" : "editing the detected point")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(keyHere ? Theme.accent : Theme.secondary)
+                if racketChosen {
+                    Text(keyHere ? "editing the key" : "editing the detected point")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(keyHere ? Theme.accent : Theme.secondary)
+                }
+                Spacer()
+                Button { fixChoose(StageEditing.racket) } label: { Label("Racket", systemImage: "tennis.racket").font(.caption2.weight(.semibold)) }
+                    .buttonStyle(ChipStyle(active: racketChosen))
+                    .fixedSize()
+                    .help("Put the racket right: its handle on the stage, its direction and its path spot below. (Or click the racket on the stage.)")
+                Menu {
+                    ForEach(Self.jointTree, id: \.name) { group in
+                        Menu(group.name) {
+                            ForEach(group.rows.flatMap { $0 }, id: \.self) { item in
+                                Button(Self.label(item.joint)) { fixChoose(item.point) }
+                            }
+                        }
+                    }
+                } label: {
+                    Label(racketChosen ? "Joint" : Self.label(BodyCharacter.mannequin?.parent(of: fixPick) ?? fixPick), systemImage: "figure.stand")
+                        .font(.caption2.weight(.semibold))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Put a joint of the body right: choose it here, or click its dot on the body. Then turn it with the handle or type its Bend, Side and Twist.")
             }
-            .help(keyHere ? "This frame is a key: the rings, angles and spot change the key, and the frames between keys follow at once."
-                  : "This frame isn't a key: the rings, angles and spot put what was detected right here (worked out again round it). Add key to make it a key.")
-            fixAngles(clip, index: index)
-            fixSpot(clip, index: index)
+            .help(!racketChosen ? "A joint's turn by hand at this frame: the frames round it are worked out smoothly from what's set."
+                  : keyHere ? "This frame is a key: the handle, direction and spot change the key, and the frames between keys follow at once."
+                  : "This frame isn't a key: turning the racket puts what was detected right here (worked out again round it); sliding or sizing it makes a key. Add key to make it a key.")
+            gizmoControlsRow
+            if racketChosen {
+                fixAngles(clip, index: index)
+                fixSpot(clip, index: index)
+            } else {
+                fixJointFields(clip, point: fixPick, side: grips[index])
+            }
             Divider().overlay(Color.white.opacity(0.15))
             fixKeys(clip)
             Text("On the timeline: diamonds are keys, dots your corrections to what was detected, orange ticks frames the solver's unsure of. On the stage: diamonds are keys (drag one to move the head), dots the path, the grey dashes what was detected where keys bend it.")

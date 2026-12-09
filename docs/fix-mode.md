@@ -76,6 +76,23 @@ smoothly from one key to the next. The spin also fades out over 0.15 s past the 
 While you drag, the racket turns with the ring at once (the hand with it); it's worked out again
 across the swing when you let go.
 
+### Choosing what to fix: the racket or a joint (as in Blender)
+
+The panel is **Fix**: the racket and the body. Click the racket or a joint's dot on the stage, or
+use **Racket** / **Joint** under *At this frame*. What's chosen gets Adjust's handle: arrows slide,
+arcs turn, the box sizes (the racket). **Handle** (G) shows it, **World / Own** sets its axes, and
+the slider its size.
+
+- **The racket** has two rows of fields. *Racket direction*: Up (how far above level the head
+  points), Round (which way, seen from above, 0° to the Front view), Strings (the face turned about
+  the handle, 0° upright). *Racket path spot*: the middle of the strings in cm, X across, Y above
+  the floor, Z to the front. They're two views of one racket: turning it moves the spot too (only
+  the hand stays).
+- **A joint** has Bend, Side and Twist: degrees it's turned by hand from as found, about its own
+  axes (the handle's red, blue and green rings on Own). Type or step 1°. **As found here** takes
+  that frame's turn away. Joints set by hand go in the body's stretches (as in Adjust), worked out
+  smoothly between the frames set. Esc goes back to the racket.
+
 ### Detected and keys: two layers (as in Blender)
 
 The racket comes in two layers.
