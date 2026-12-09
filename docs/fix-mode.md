@@ -86,12 +86,11 @@ frames round it are worked out to fit it.
 Click a key's row to go there: the main timeline moves to it (both clips, when they're linked; a key
 before or after the stretch both clips share moves that clip alone).
 
-**Compute** (between two keys) smooths the racket between them: the frames the solver's unsure of are
-left out and filled in from the frames round them, and every other frame's racket in the hand is evened
-out with its neighbours' (over about 0.06 s), so the path, the head and the swing come out fluid. The
-keys stay exactly as you set them. Once done the button reads **✓ Smoothed** (click to undo it);
-**Compute all** smooths between every two keys. It's a mark like the others, so ⌘Z undoes it and it's
-kept with the clip.
+Computing smooths the racket over a stretch you choose (see **Compute: a start and an end**): the
+frames the solver's unsure of are left out and filled in from the frames round them, and every other
+frame's racket in the hand is evened out with its neighbours' (over about 0.06 s), so the path, the
+head and the swing come out fluid. The keys stay exactly as you set them. It's a mark like the others,
+so ⌘Z undoes it and it's kept with the clip.
 
 ### On the video
 
@@ -147,6 +146,20 @@ shown exactly; type a value or step a degree with the arrows. Each keys the fram
 - **Strings**: the strings turned about the handle; the head stays where it points.
 
 The change shows at once; the frames round it are worked out again after (10–15 s).
+
+### The spot: X, Y, Z
+
+Under the angles, **Spot** gives the path's spot at the frame shown (the racket's head) as three
+coordinates on the stage, in centimetres: X across, Y up, Z towards the front. Type one or step a
+centimetre: the racket's aimed from the hand towards the spot, its head a racket's length from the
+hand (as near the spot as it reaches), and the frame is keyed.
+
+### Compute: a start and an end
+
+Go to the frame to start at and press **From here**, then to the one to end at and press **To here**,
+then **Compute**: the racket's path, head and swing are made smooth through that stretch (keys kept,
+frames the solver's unsure of left out). The stretches computed are listed under it: click one to go
+to its start, × to undo it.
 
 ### Path points
 

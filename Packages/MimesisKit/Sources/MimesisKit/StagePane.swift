@@ -88,6 +88,9 @@ struct StagePane: View {
     @State private var fixTwistDrag: Float?
     @State private var fixPath = FixPath.near
     @State private var fixSolveCount = 0
+    /// Where a stretch to compute starts and ends (set at the frames shown), before Compute.
+    @State private var fixComputeFrom: Double?
+    @State private var fixComputeTo: Double?
     /// The clip whose Fix mode was left for setting the body, fingers and look by hand: back to it after.
     @State private var fixReturn: Int?
     /// The editing shown over the stage (handles, path, ghosts); off, only the 3D as worked out.
@@ -2644,10 +2647,6 @@ struct StagePane: View {
             case .smooth: return "smoothed"
             }
         }
-        // Each stretch between two keys smoothed (from the key it starts at).
-        func smoothed(from a: Double) -> Bool {
-            clip.racketMarks.contains { if case .smooth = $0.kind { return abs($0.time - a) < half } else { return false } }
-        }
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Keys").font(.caption.weight(.bold))
@@ -2666,18 +2665,6 @@ struct StagePane: View {
                     .disabled(clip.foundRacket.isEmpty)
                     .help("Delete the point at the frame shown (⌫): what you set here, else what was found here left out.")
             }
-            if rows.count > 1, rows.indices.dropLast().contains(where: { !smoothed(from: rows[$0].time) }) {
-                Button {
-                    var marks = clip.racketMarks
-                    for k in rows.indices.dropLast() where !smoothed(from: rows[k].time) {
-                        marks.append(RacketMark(time: rows[k].time, kind: .smooth(to: rows[k + 1].time)))
-                    }
-                    clip.racketMarks = marks.sorted { $0.time < $1.time }
-                } label: { Label("Compute all", systemImage: "wand.and.stars") }
-                    .buttonStyle(ChipStyle(active: false))
-                    .fixedSize()
-                    .help("Smooth the racket between every two keys: its path, head and swing made fluid, the keys kept as they are.")
-            }
             ForEach(rows.indices, id: \.self) { k in
                 let row = rows[k], here = abs(row.time - t) < half
                 Button { fixSeek(clip, to: row.time) } label: {
@@ -2692,40 +2679,18 @@ struct StagePane: View {
                 .overlay(alignment: .trailing) {
                     Button {
                         clip.racketMarks.removeAll { m in
-                            if abs(m.time - row.time) < half { return true }
-                            if case let .smooth(to) = m.kind { return abs(to - row.time) < half }
-                            return false
+                            if case .smooth = m.kind { return false }
+                            return abs(m.time - row.time) < half
                         }
                     } label: { Image(systemName: "xmark.circle") }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.secondary)
-                        .help("Take this key away (and the smoothing either side of it).")
+                        .help("Take this key away.")
                 }
                 .padding(.vertical, 2)
                 .padding(.horizontal, 6)
                 .background(here ? Theme.accent.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
                 .help("Go to this frame: the timeline moves there.")
-                // Between this key and the next: compute the racket smooth between them (or undo it).
-                if k + 1 < rows.count {
-                    let next = rows[k + 1], done = smoothed(from: row.time)
-                    HStack(spacing: 4) {
-                        Rectangle().fill(done ? Theme.accent : Color.white.opacity(0.2)).frame(width: 2, height: 16).padding(.leading, 12)
-                        Button {
-                            if done {
-                                clip.racketMarks.removeAll { m in if case .smooth = m.kind { return abs(m.time - row.time) < half } else { return false } }
-                            } else {
-                                clip.racketMarks = (clip.racketMarks + [RacketMark(time: row.time, kind: .smooth(to: next.time))]).sorted { $0.time < $1.time }
-                            }
-                        } label: {
-                            Label(done ? "Smoothed" : "Compute", systemImage: done ? "checkmark" : "wand.and.stars")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(done ? Theme.accent : .white)
-                        .help(done ? "Smoothed between these two keys: click to undo it." : "Compute the racket smooth between these two keys: its path, head and swing made fluid (frames the solver's unsure of left out, the keys kept).")
-                        Text(String(format: "%.2f s", next.time - row.time)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
-                    }
-                }
             }
         }
     }
@@ -2782,6 +2747,112 @@ struct StagePane: View {
         }
     }
 
+    /// The spot of the path at the frame shown (the racket's head) in three coordinates on the stage,
+    /// in centimetres, each to type or step: the racket's aimed from the hand towards it, its head a
+    /// racket's length from the hand (as near the spot as it reaches). Keys the frame.
+    @ViewBuilder private func fixSpot(_ clip: Clip, index: Int) -> some View {
+        if let (pivot, placed, pose, character, side, t) = fixPivot(clip, index: index),
+           let at = character.racketHead(pose, side: side, hold: clip.hold, placed: placed, edits: clip.edits(at: t), clear: true,
+                                         around: fixAround(clip, at: t)) {
+            let by = fixOffset(clip, at: t), yaw = fixYaw(clip)
+            let head = at.head + by
+            let along = simd_normalize(pivot.along)
+            let set = { (x: Double, y: Double, z: Double) in
+                let spot = SIMD3<Float>(Float(x / 100), Float(y / 100), Float(z / 100)) - by
+                let toward = spot - at.grip
+                guard simd_length(toward) > 1e-4 else { return }
+                let way = simd_normalize(toward)
+                let axis = simd_cross(along, way)
+                if simd_length(axis) > 1e-6,
+                   let turned = character.racketTurned(placed, pose, side: side, hold: clip.hold, edits: clip.edits(at: t),
+                                                       about: simd_normalize(axis), by: acos(max(-1, min(1, simd_dot(along, way))))) {
+                    fixPreview = (t, turned)
+                }
+                fixKey(clip, along: Self.unturned(way, by: yaw), twist: fixTwistHere(clip))
+            }
+            let x = Double(head.x) * 100, y = Double(head.y) * 100, z = Double(head.z) * 100
+            HStack(spacing: 6) {
+                Text("Spot").font(.caption.weight(.semibold))
+                fixAngle("X", value: x, range: -500...500, help: "The spot (the racket's head at this frame) across the stage, in cm. Type a value or step a centimetre: the racket's aimed from the hand towards it.") {
+                    set($0, y, z)
+                }
+                fixAngle("Y", value: y, range: -500...500, help: "The spot's height on the stage, in cm. Type a value or step a centimetre.") {
+                    set(x, $0, z)
+                }
+                fixAngle("Z", value: z, range: -500...500, help: "The spot towards the front of the stage (or back), in cm. Type a value or step a centimetre.") {
+                    set(x, y, $0)
+                }
+            }
+        }
+    }
+
+    /// Computing a stretch: its start and end set at the frames shown, then Compute makes the racket's
+    /// path, head and swing smooth through it (keys kept, frames the solver's unsure of left out). The
+    /// stretches computed, listed: click one to go to its start, × to undo it.
+    @ViewBuilder private func fixCompute(_ clip: Clip) -> some View {
+        let half = halfFrame(clip), t = fixTime(clip)
+        let spans: [(from: Double, to: Double)] = clip.racketMarks.compactMap { m in
+            if case let .smooth(to) = m.kind { return (m.time, to) } else { return nil }
+        }.sorted { $0.from < $1.from }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text("Compute").font(.caption.weight(.bold))
+                Spacer()
+                Button { fixComputeFrom = t } label: {
+                    Text(fixComputeFrom.map { String(format: "From %.2f s", $0) } ?? "From here").font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(ChipStyle(active: fixComputeFrom != nil))
+                .fixedSize()
+                .help("Start the stretch to compute at the frame shown.")
+                Button { fixComputeTo = t } label: {
+                    Text(fixComputeTo.map { String(format: "To %.2f s", $0) } ?? "To here").font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(ChipStyle(active: fixComputeTo != nil))
+                .fixedSize()
+                .help("End the stretch to compute at the frame shown.")
+                Button {
+                    guard let a = fixComputeFrom, let b = fixComputeTo else { return }
+                    let from = min(a, b), to = max(a, b)
+                    clip.racketMarks = (clip.racketMarks + [RacketMark(time: from, kind: .smooth(to: to))]).sorted { $0.time < $1.time }
+                    fixComputeFrom = nil
+                    fixComputeTo = nil
+                } label: { Label("Compute", systemImage: "wand.and.stars").font(.caption2.weight(.semibold)) }
+                .buttonStyle(ChipStyle(active: false))
+                .fixedSize()
+                .disabled(fixComputeFrom == nil || fixComputeTo == nil || abs((fixComputeFrom ?? 0) - (fixComputeTo ?? 0)) < 2 * half)
+                .help("Compute the racket smooth from the start to the end chosen: its path, head and swing made fluid (keys kept, frames the solver's unsure of left out).")
+            }
+            ForEach(spans.indices, id: \.self) { k in
+                let span = spans[k], inside = t >= span.from - half && t <= span.to + half
+                Button { fixSeek(clip, to: span.from) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wand.and.stars").font(.caption2)
+                        Text(String(format: "%.3f – %.3f s", span.from, span.to)).font(.caption.monospacedDigit())
+                        Text("smooth").font(.caption).foregroundStyle(Theme.secondary)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .overlay(alignment: .trailing) {
+                    Button {
+                        clip.racketMarks.removeAll { m in
+                            if case let .smooth(to) = m.kind { return abs(m.time - span.from) < half && abs(to - span.to) < half }
+                            return false
+                        }
+                    } label: { Image(systemName: "xmark.circle") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.secondary)
+                        .help("Undo this stretch's computing.")
+                }
+                .padding(.vertical, 2)
+                .padding(.horizontal, 6)
+                .background(inside ? Theme.accent.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+                .help("Go to where this stretch starts.")
+            }
+        }
+    }
+
     private func fixAngle(_ name: String, value: Double, range: ClosedRange<Double>, help: String, set: @escaping (Double) -> Void) -> some View {
         let binding = Binding<Double>(get: { (value * 10).rounded() / 10 }, set: { set(min(range.upperBound, max(range.lowerBound, $0))) })
         return HStack(spacing: 2) {
@@ -2804,9 +2875,8 @@ struct StagePane: View {
         let set = clip.racketMarks.contains { abs($0.time - t) < half && !$0.kind.isBeside }
         if set {
             clip.racketMarks.removeAll { m in
-                if abs(m.time - t) < half { return true }
-                if case let .smooth(to) = m.kind { return abs(to - t) < half }
-                return false
+                if case .smooth = m.kind { return false }
+                return abs(m.time - t) < half
             }
         } else {
             clip.racketMarks.append(RacketMark(time: t, kind: .wrong))
@@ -3086,6 +3156,8 @@ struct StagePane: View {
                 }
             }
             fixAngles(clip, index: index)
+            fixSpot(clip, index: index)
+            fixCompute(clip)
             fixKeys(clip)
             Text("Marks and the frames the solver's unsure of are on the timeline below: diamonds (yours), orange ticks (unsure). Drag a ring round the hand to key the racket here: green spins the strings, red and blue swing it.")
                 .font(.caption2).foregroundStyle(Theme.secondary)
