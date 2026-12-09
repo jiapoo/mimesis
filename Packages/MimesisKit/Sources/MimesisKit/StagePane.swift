@@ -1532,6 +1532,8 @@ struct StagePane: View {
     /// The key at a frame set to the racket as placed (made there if there's none): one step to undo.
     private func fixSetKey(_ clip: Clip, _ placed: RacketPlacement, at t: Double) {
         let half = halfFrame(clip)
+        // (A key set where one's hidden takes its place.)
+        if clip.racketHiddenKeys.contains(where: { abs($0.time - t) < half }) { clip.racketHiddenKeys.removeAll { abs($0.time - t) < half } }
         var keys = clip.racketKeys.filter { abs($0.time - t) >= half }
         keys.append(RacketKey(time: t, turn: placed.turn, size: placed.size, lift: placed.lift))
         keys.sort { $0.time < $1.time }
@@ -2115,14 +2117,20 @@ struct StagePane: View {
                 }
                 .buttonStyle(.plain)
                 .overlay(alignment: .trailing) {
-                    Button {
-                        clip.racketKeys.removeAll { abs($0.time - key.time) < half }
-                        clip.racketSmoothFrom.removeAll { abs($0 - key.time) < half }
-                        fixDeleteJoints(clip, at: key.time)
-                    } label: { Image(systemName: "xmark.circle") }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Theme.secondary)
-                        .help("Delete this key: the racket there goes back to what was detected, and the joints set here to as found.")
+                    HStack(spacing: 6) {
+                        Button { fixHideKey(clip, at: key.time) } label: { Image(systemName: "eye") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.secondary)
+                            .help("Hide this key: the path goes from the key before it to the key after as if it weren't there. Click again to show it.")
+                        Button {
+                            clip.racketKeys.removeAll { abs($0.time - key.time) < half }
+                            clip.racketSmoothFrom.removeAll { abs($0 - key.time) < half }
+                            fixDeleteJoints(clip, at: key.time)
+                        } label: { Image(systemName: "xmark.circle") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.secondary)
+                            .help("Delete this key: the racket there goes back to what was detected, and the joints set here to as found.")
+                    }
                 }
                 .padding(.vertical, 2)
                 .padding(.horizontal, 6)
@@ -2150,6 +2158,40 @@ struct StagePane: View {
                     .padding(.leading, 14)
                     .padding(.trailing, 6)
                 }
+                } else if let h = row.hidden {
+                    // A hidden key: kept, left out of the path.
+                    let key = clip.racketHiddenKeys[h]
+                    Button { fixSeek(clip, to: key.time) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "diamond").font(.system(size: 8)).foregroundStyle(Theme.secondary)
+                            Text(String(format: "%.3f s", key.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
+                                .foregroundStyle(Theme.secondary)
+                            Text(fixKeyWords(row.joints, racket: true) + " · hidden").font(.caption2).foregroundStyle(Theme.secondary).lineLimit(2)
+                            Spacer(minLength: 18)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .overlay(alignment: .trailing) {
+                        HStack(spacing: 6) {
+                            Button { fixHideKey(clip, at: key.time) } label: { Image(systemName: "eye.slash") }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Theme.accent)
+                                .help("Show this key again: the path goes through it once more.")
+                            Button {
+                                clip.racketHiddenKeys.removeAll { abs($0.time - key.time) < half }
+                                clip.racketSmoothFrom.removeAll { abs($0 - key.time) < half }
+                                fixDeleteJoints(clip, at: key.time)
+                            } label: { Image(systemName: "xmark.circle") }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Theme.secondary)
+                                .help("Delete this hidden key for good, and the joints set here.")
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .padding(.horizontal, 6)
+                    .background(here ? Theme.accent.opacity(0.15) : Color.white.opacity(0.02), in: RoundedRectangle(cornerRadius: 5))
+                    .help("A hidden key: the path leaves it out, from the key before to the key after. Click to go to its frame.")
                 } else {
                     // A frame where only joints are set.
                     Button { fixSeek(clip, to: row.time) } label: {
@@ -2179,14 +2221,17 @@ struct StagePane: View {
 
     /// The Keys list's rows: each frame with a racket key or joints set by hand (any layer that's on), in
     /// order: the racket key's index there, and the joints set there.
-    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, joints: [String])] {
+    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, hidden: Int?, joints: [String])] {
         let half = halfFrame(clip)
-        var rows: [(time: Double, racket: Int?, joints: [String])] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, []) }
+        var rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String])] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, nil, []) }
+        for (h, key) in clip.racketHiddenKeys.enumerated() where !rows.contains(where: { abs($0.time - key.time) < half }) {
+            rows.append((key.time, nil, h, []))
+        }
         func add(_ time: Double, _ name: String) {
             if let k = rows.firstIndex(where: { abs($0.time - time) < half }) {
                 if !rows[k].joints.contains(name) { rows[k].joints.append(name) }
             } else {
-                rows.append((time, nil, [name]))
+                rows.append((time, nil, nil, [name]))
             }
         }
         for layer in clip.layers where layer.on {
@@ -2202,6 +2247,19 @@ struct StagePane: View {
     private func fixKeyWords(_ joints: [String], racket: Bool) -> String {
         let names = joints.map { $0.hasPrefix("Finger ") ? $0.lowercased() : Self.label($0).lowercased() }.sorted()
         return ((racket ? ["racket"] : []) + names).joined(separator: ", ")
+    }
+
+    /// A key hidden (kept, the path left to go from the key before to the key after), or, hidden, shown again.
+    private func fixHideKey(_ clip: Clip, at t: Double) {
+        let half = halfFrame(clip)
+        if let key = clip.racketKeys.first(where: { abs($0.time - t) < half }) {
+            clip.racketHiddenKeys.append(key)
+            clip.racketHiddenKeys.sort { $0.time < $1.time }
+            clip.racketKeys.removeAll { abs($0.time - t) < half }
+        } else if let key = clip.racketHiddenKeys.first(where: { abs($0.time - t) < half }) {
+            clip.racketHiddenKeys.removeAll { abs($0.time - t) < half }
+            clip.racketKeys = (clip.racketKeys + [key]).sorted { $0.time < $1.time }
+        }
     }
 
     /// The joints set by hand at a frame taken away, in every layer's stretches (not the hand's).
@@ -2407,7 +2465,7 @@ struct StagePane: View {
         let times = (clip.racketKeys.isEmpty ? fixTrail : fixDetectedTrail).map(\.time).filter { range.contains($0) }
         let unsure = clip.fixUnsure
         VStack(alignment: .leading, spacing: 4) {
-            Text("Points (\(times.count), along the path shown: View sets how much)").font(.caption).foregroundStyle(Theme.secondary)
+            Text("Points (\(times.count), along the path shown: View sets how much; ↑ ↓ step through them)").font(.caption).foregroundStyle(Theme.secondary)
             if times.isEmpty {
                 Text("None along the path shown.").font(.caption2).foregroundStyle(Theme.secondary)
             } else {
@@ -2436,13 +2494,14 @@ struct StagePane: View {
                                     if corrected {
                                         Button { fixUncorrect(clip, at: time) } label: { Image(systemName: "arrow.uturn.backward").font(.caption2) }
                                             .buttonStyle(.plain)
-                                            .help("Take what was put right here away: the point as detected again.")
+                                            .help("Restore this point to what was detected: what you put right here is taken away.")
                                     }
                                     Button { fixLeaveOut(clip, at: time) } label: {
-                                        Image(systemName: out ? "arrow.counterclockwise" : "trash").font(.caption2)
+                                        Image(systemName: out ? "eye.slash" : "eye").font(.caption2)
                                     }
                                     .buttonStyle(.plain)
-                                    .help(out ? "Put this point back: what was detected here is used again." : "Delete this point: what was detected here isn't the racket; the path goes by it.")
+                                    .foregroundStyle(out ? Theme.accent : Theme.secondary)
+                                    .help(out ? "Show this point again: what was detected here is used again." : "Hide this point: what was detected here isn't the racket; the path goes by it. Click again to show it.")
                                 }
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(here ? Theme.accent.opacity(0.25) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
@@ -2453,6 +2512,17 @@ struct StagePane: View {
                     .frame(maxHeight: 180)
                     .onChange(of: times.first(where: { abs($0 - t) < half })) { _, now in
                         if let now { withAnimation(.snappy) { reader.scrollTo(now, anchor: .center) } }
+                    }
+                    // ↑ and ↓: the point before or after the frame shown, chosen with its gizmo.
+                    .background {
+                        Button("") { if let to = times.last(where: { $0 < t - half }) { fixPickDetected(clip, at: to) } }
+                            .keyboardShortcut(.upArrow, modifiers: [])
+                            .opacity(0).allowsHitTesting(false)
+                            .help("The detected point before (↑).")
+                        Button("") { if let to = times.first(where: { $0 > t + half }) { fixPickDetected(clip, at: to) } }
+                            .keyboardShortcut(.downArrow, modifiers: [])
+                            .opacity(0).allowsHitTesting(false)
+                            .help("The detected point after (↓).")
                     }
                 }
             }

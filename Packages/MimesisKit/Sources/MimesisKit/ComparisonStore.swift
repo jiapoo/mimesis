@@ -206,14 +206,15 @@ public final class ComparisonStore {
                 kept.insert(StoredMotion.fileName(for: name))
             }
             // The racket found in the video, in a file of its own (not among what was set by hand).
-            if !clip.detectedRacket.isEmpty || !clip.racketKeys.isEmpty || !clip.racketMarks.isEmpty || clip.fixSpan != nil {
+            if !clip.detectedRacket.isEmpty || !clip.racketKeys.isEmpty || !clip.racketHiddenKeys.isEmpty || !clip.racketMarks.isEmpty || clip.fixSpan != nil {
                 let file = StoredRacket.fileName(for: name)
                 let stored = StoredRacket(keys: clip.detectedRacket, shown: clip.showsFoundRacket,
                                           seen: clip.racketSeen.isEmpty ? nil : clip.racketSeen,
                                           marks: clip.racketMarks.isEmpty ? nil : clip.racketMarks,
                                           span: clip.fixSpan.map { [$0.lowerBound, $0.upperBound] },
                                           userKeys: clip.racketKeys.isEmpty ? nil : clip.racketKeys,
-                                          smoothFrom: clip.racketSmoothFrom.isEmpty ? nil : clip.racketSmoothFrom)
+                                          smoothFrom: clip.racketSmoothFrom.isEmpty ? nil : clip.racketSmoothFrom,
+                                          hiddenKeys: clip.racketHiddenKeys.isEmpty ? nil : clip.racketHiddenKeys)
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
                    (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
@@ -593,6 +594,7 @@ extension Clip {
             detectedRacket = stored.keys
             racketKeys = stored.userKeys ?? []
             racketSmoothFrom = stored.smoothFrom ?? []
+            racketHiddenKeys = stored.hiddenKeys ?? []
             showsFoundRacket = stored.shown
             racketSeen = stored.seen ?? []
             racketMarks = stored.marks ?? []
@@ -678,6 +680,8 @@ struct StoredRacket: Codable {
     /// The keys set by hand (Fix mode), and the keys whose stretch to the next is smooth.
     var userKeys: [RacketKey]? = nil
     var smoothFrom: [Double]? = nil
+    /// Keys hidden: kept to show again, left out of the path.
+    var hiddenKeys: [RacketKey]? = nil
 
     static func fileName(for video: String) -> String { video + ".racket.json" }
     /// The layer it went into before it had a file of its own.

@@ -53,6 +53,9 @@ public final class Clip {
     var racketKeys: [RacketKey] = [] { didSet { combineRacket() } }
     /// The keys whose stretch to the next goes smoothly through the keys alone (not following what was detected).
     var racketSmoothFrom: [Double] = [] { didSet { combineRacket() } }
+    /// Keys hidden (Fix mode's Keys list): kept to show again, but the path goes from the key before to
+    /// the key after as if they weren't there.
+    var racketHiddenKeys: [RacketKey] = []
     /// The racket as shown: what was detected, through the keys; shown under what's set in layers, and
     /// only while `showsFoundRacket`.
     private(set) var foundRacket: [RacketKey] = []

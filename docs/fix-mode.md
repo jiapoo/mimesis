@@ -90,12 +90,14 @@ and sizes, from one run to the next.
 - **View**: how much of the path shows, the swing's start and end, what shows on the stage.
 - **Detected**: the frame as the AI saw it, its choices, Wrong, Clear, Draw, the unsure frames,
   your corrections, and **Points**: every detected point along the path shown (detected, unsure,
-  corrected, left out). Click one to go to it with the racket's gizmo; ↶ takes a correction away; the
-  bin leaves the point out (↺ puts it back).
+  corrected, hidden). Click one, or step with ↑ ↓, to go to it with the racket's gizmo; ↶ restores an
+  edited point to what was detected; the eye hides the point (the path goes by it), click again to
+  show it.
 - **At this frame**: the racket (or the joint chosen in Body), the handle, and its exact fields (a finger of the
   racket hand: Bend and Spread).
 - **Keys**: every frame with a racket key or joints set (◆ racket, ◇ joints alone), both also on the
-  timeline.
+  timeline. The eye on a racket key hides it: kept in the list, greyed, but the path goes from the key
+  before to the key after as if it weren't there; click again to show it. Setting a key there replaces it.
 - **Body**: the joints, in groups down the body (◆ set at this frame, ◇ at others; click one to
   choose it and open At this frame), hand shapes for the free hand, smoothing the whole movement, and what shows on the body
   (dots, where a joint was, the body as found).
