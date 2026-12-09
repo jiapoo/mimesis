@@ -2213,31 +2213,40 @@ struct StagePane: View {
 
     /// The ring round the racket's handle at the frame shown: turned, the strings turn about its length
     /// (set when let go, and worked out again round it).
-    private func fixRing(_ clip: Clip, index: Int) -> StageGizmo? {
+    /// The racket at the frame shown as the stage shows it (put out of the body, evened out over the
+    /// frames round it): where it's held and its axes, worked out once for each frame and solve.
+    private func fixPivot(_ clip: Clip, index: Int)
+        -> (pivot: (grip: SIMD3<Float>, along: SIMD3<Float>, face: SIMD3<Float>, across: SIMD3<Float>), placed: RacketPlacement, pose: Pose3D,
+            character: BodyCharacter, side: BodySide, t: Double)? {
         let t = now(clip)
         // (Any frame: one the finder saw nothing at can be keyed too.)
         guard let character = BodyCharacter.mannequin, let side = grips[index], !clip.foundRacket.isEmpty,
               let pose = pose(clip, at: t), let placed = RacketPlacement.at(t, keys: clip.foundRacket)
         else { return nil }
-        // (Where the stage shows the racket: put out of the body, evened out over the frames round it;
-        // worked out once for each frame and solve.)
         let key = "\(t)|\(fixSolveCount)|\(side)|\(fixYaw(clip))"
-        let pivot: (grip: SIMD3<Float>, along: SIMD3<Float>, face: SIMD3<Float>, across: SIMD3<Float>)
-        if let kept = fixCache.pivots[key] { pivot = kept } else {
-            guard let made = character.racketPivot(pose, side: side, hold: clip.hold, placed: placed,
-                                                   edits: clip.edits(at: t), clear: true, around: fixAround(clip, at: t)) else { return nil }
-            if fixCache.pivots.count > 400 { fixCache.pivots.removeAll() }
-            fixCache.pivots[key] = made
-            pivot = made
-        }
-        let half = halfFrame(clip), at = fixTime(clip), yaw = fixYaw(clip)
-        let was: Float = clip.racketMarks.compactMap { m -> Float? in
+        if let kept = fixCache.pivots[key] { return (kept, placed, pose, character, side, t) }
+        guard let made = character.racketPivot(pose, side: side, hold: clip.hold, placed: placed,
+                                               edits: clip.edits(at: t), clear: true, around: fixAround(clip, at: t)) else { return nil }
+        if fixCache.pivots.count > 400 { fixCache.pivots.removeAll() }
+        fixCache.pivots[key] = made
+        return (made, placed, pose, character, side, t)
+    }
+
+    /// The strings' turn set by hand at the frame shown (radians).
+    private func fixTwistHere(_ clip: Clip) -> Float {
+        let half = halfFrame(clip), at = fixTime(clip)
+        return clip.racketMarks.compactMap { m -> Float? in
             if case let .twist(by) = m.kind, abs(m.time - at) < half { return by } else { return nil }
         }.first ?? 0
-        // Three rings, as Blender's turn handle: green round the handle (the strings spin, the head stays),
-        // red and blue (the racket swung about the hand, across its strings or along them).
+    }
+
+    private func fixRing(_ clip: Clip, index: Int) -> StageGizmo? {
+        guard let (pivot, placed, pose, character, side, t) = fixPivot(clip, index: index) else { return nil }
+        let yaw = fixYaw(clip), was = fixTwistHere(clip)
+        // The turn handle as in Adjust (red, green, blue arcs: across the strings, round the handle, along
+        // the strings), each turning about its own axis only; the size set in the stage's settings.
         return StageGizmo(origin: pivot.grip, axes: [pivot.across, pivot.along, pivot.face], moves: false, turns: true,
-                          rings: [0, 1, 2], size: 70) { change, ended in
+                          size: CGFloat(gizmoSize)) { change, ended in
             guard case let .turn(axis, by) = change else { return }
             let q = simd_quatf(angle: by, axis: simd_normalize(axis))
             // How much of the turn is about the handle (the strings' spin), and where the handle goes.
@@ -2736,6 +2745,59 @@ struct StagePane: View {
         fixKey(clip, along: Self.unturned(pivot.along, by: fixYaw(clip)), twist: twist)
     }
 
+    /// The racket at the frame shown in three angles, each to type or step a degree at a time: how far
+    /// above level its head points (Up), which way round the body seen from above (Round: 0° towards the
+    /// Front view), and its strings turned about the handle (Strings). Each keys the frame.
+    @ViewBuilder private func fixAngles(_ clip: Clip, index: Int) -> some View {
+        if let (pivot, placed, pose, character, _, t) = fixPivot(clip, index: index) {
+            let along = simd_normalize(pivot.along)
+            let up = Double(asin(max(-1, min(1, along.y)))) * 180 / .pi
+            let round = Double(atan2(along.x, along.z)) * 180 / .pi
+            let strings = Double(fixTwistHere(clip)) * 180 / .pi
+            let yaw = fixYaw(clip)
+            // Shown turned at once (as the gizmo does), worked out again after.
+            let preview = { (axis: SIMD3<Float>, by: Float) in
+                guard abs(by) > 1e-5, simd_length(axis) > 1e-6,
+                      let turned = character.racketTurned(placed, pose, side: grips[index] ?? .right, hold: clip.hold, edits: clip.edits(at: t),
+                                                          about: simd_normalize(axis), by: by) else { return }
+                fixPreview = (t, turned)
+            }
+            let aim = { (up: Double, round: Double) in
+                let u = up * .pi / 180, r = round * .pi / 180
+                let way = SIMD3<Float>(Float(cos(u) * sin(r)), Float(sin(u)), Float(cos(u) * cos(r)))
+                preview(simd_cross(along, way), acos(max(-1, min(1, simd_dot(along, way)))))
+                fixKey(clip, along: Self.unturned(way, by: yaw), twist: fixTwistHere(clip))
+            }
+            HStack(spacing: 6) {
+                fixAngle("Up", value: up, range: -90...90, help: "How far above level the head points (below: less than 0°). Type a value or use the arrows: 1° a step.") {
+                    aim($0, round)
+                }
+                fixAngle("Round", value: round, range: -180...180, help: "Which way round the body it points, seen from above: 0° towards the Front view. Type a value or use the arrows.") {
+                    aim(up, $0)
+                }
+                fixAngle("Strings", value: strings, range: -180...180, help: "The strings turned about the handle (the head stays where it points). Type a value or use the arrows.") {
+                    preview(along, Float(($0 - strings) * .pi / 180))
+                    fixKey(clip, along: nil, twist: Float($0 * .pi / 180))
+                }
+            }
+        }
+    }
+
+    private func fixAngle(_ name: String, value: Double, range: ClosedRange<Double>, help: String, set: @escaping (Double) -> Void) -> some View {
+        let binding = Binding<Double>(get: { (value * 10).rounded() / 10 }, set: { set(min(range.upperBound, max(range.lowerBound, $0))) })
+        return HStack(spacing: 2) {
+            Text(name).font(.caption).foregroundStyle(Theme.secondary)
+            TextField(name, value: binding, format: .number.precision(.fractionLength(0...1)))
+                .textFieldStyle(.roundedBorder)
+                .font(.caption.monospacedDigit())
+                .frame(width: 46)
+                .help(help)
+            Stepper(name, value: binding, in: range, step: 1)
+                .labelsHidden()
+                .help(help)
+        }
+    }
+
     /// A point of the racket's path taken away: what was set by hand at that frame (and the smoothing to
     /// it), else what was found there left out (the path goes by it).
     private func fixDeletePoint(_ clip: Clip, at t: Double) {
@@ -3024,6 +3086,7 @@ struct StagePane: View {
                         .help("Take the turn of the strings at this frame away.")
                 }
             }
+            fixAngles(clip, index: index)
             fixKeys(clip)
             Text("Marks and the frames the solver's unsure of are on the timeline below: diamonds (yours), orange ticks (unsure). Drag a ring round the hand to key the racket here: green spins the strings, red and blue swing it.")
                 .font(.caption2).foregroundStyle(Theme.secondary)

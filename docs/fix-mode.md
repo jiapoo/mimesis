@@ -135,6 +135,19 @@ The handle stays across the palm as the grip holds it. The wrist bends only as f
 (80° back or forward, 40° to the sides, 90° turned with the forearm); any more of the turn comes
 from the shoulder, the whole arm turning, so the racket still goes where it's set.
 
+### Turning the racket: the gizmo and three angles
+
+The handle at the hand is the one from Adjust: red, green and blue arcs, each turning the racket
+about one axis only (across the strings, round the handle, along the strings), as big as the
+stage's gizmo size setting. Below Wrong / Clear / Draw, three angles give the racket at the frame
+shown exactly; type a value or step a degree with the arrows. Each keys the frame:
+
+- **Up**: how far above level the head points (below level: less than 0°).
+- **Round**: which way round the body, seen from above (0° towards the Front view).
+- **Strings**: the strings turned about the handle; the head stays where it points.
+
+The change shows at once; the frames round it are worked out again after (10–15 s).
+
 ### Path points
 
 Click a dot of the path to go to that frame; right-click it to delete it. At the frame shown, **+**
