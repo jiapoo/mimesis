@@ -55,15 +55,27 @@ mark at contact puts right the frames around it too. You only mark where it's st
 
 A strip along the timeline shows each frame: found, filled in, unsure, marked by you, wrong.
 
-## 3. Drawing the racket's path (next)
+## 3. Drawing the racket's path and movement in 3D (next)
 
-For a swing that's mostly blur, clicking frame by frame is slow. Instead:
+For a swing that's mostly blur, clicking frame by frame is slow. Instead you draw it, in the 3D:
 
-1. StroMotion shows the swing as a row of frozen frames.
-2. You draw **one stroke** along the racket head through them.
-3. Each point of the stroke is matched to its frame by where it lies between the frozen frames, and
-   becomes an added head for that frame.
-4. The solver does the rest, as above.
+1. The 3D shows the swing as a trail: the body at a few frames, faint, and where the racket head
+   goes now (like StroMotion, in 3D).
+2. Turn the view to wherever the swing shows best (from the side, from above, from behind), and
+   draw **one stroke** along the racket head.
+3. A stroke drawn on the screen is flat, but the racket's head can't be anywhere: it's always a racket's
+   length from the hand. So each point of the stroke is placed where it meets that **reach sphere**
+   round the hand, at its frame (the side of the sphere facing you). That gives the head a real 3D
+   place, depth included, which the video alone can't.
+4. Each point of the stroke goes to its frame by where it lies along the trail (the frames in order),
+   and becomes a head set by hand there: the racket points from the hand to it.
+5. Draw again from another angle to put a stretch right; the newer stroke wins where they overlap.
+6. **The face**: at a few frames (contact, the drop), turn the racket about its handle with a ring
+   round it, to set which way the strings face. The solver turns it smoothly between.
+7. The solver does the rest, as above: the choices nearest your stroke and keys are taken, the wrong
+   ones dropped, the missing ones filled.
+
+The video stays beside it, the frame shown matching, so you draw what you see.
 
 ## 4. The ball (later)
 
@@ -119,7 +131,7 @@ through the same camera, the body's rig, the racket as a solid in the hand.
 | 1 | Racket marks: choose, wrong, add a head; the solver with marks; unsure frames | now |
 | 2 | Fix panel: the frame big with what was seen, keys, the status strip | now |
 | 3 | Marks kept with the video | now |
-| 4 | Drawing the path over StroMotion | next |
+| 4 | Drawing the path and the face in 3D (on the reach sphere), with a 3D trail | next |
 | 5 | Export labels; test clips | next |
 | 6 | The ball | later |
 | 7 | Wrist, forearm, custom grips, fingers as labels | later |

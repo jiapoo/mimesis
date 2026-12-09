@@ -291,7 +291,7 @@ struct StagePane: View {
                     .overlay(alignment: .top) { controls.padding(10) }
                     .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                     .overlay { status }
-                    .overlay(alignment: .leading) { fixPanel.padding(.leading, 12) }
+                    .overlay(alignment: .topLeading) { fixPanel.padding(.leading, 12).padding(.top, 96) }
                 } else {
                     HStack(spacing: 1) {
                         // The videos themselves, small: what the 3D was made from.
@@ -328,7 +328,7 @@ struct StagePane: View {
                             .overlay(alignment: .top) { controls.padding(10) }
                             .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                             .overlay { status }
-                            .overlay(alignment: .leading) { fixPanel.padding(.leading, 12) }
+                            .overlay(alignment: .topLeading) { fixPanel.padding(.leading, 12).padding(.top, 96) }
                     }
                 }
             }
@@ -2007,7 +2007,7 @@ struct StagePane: View {
         guard let index = fixing, comparison.clips.indices.contains(index) else { return }
         let clip = comparison.clips[index]
         guard let character = BodyCharacter.mannequin, let motion = clip.motion?.motion, !clip.racketSeen.isEmpty,
-              let side = grips[index] ?? clip.racketHand else { return }
+              let side = grips[index] ?? clip.racketHand ?? seenHand(clip.racketSeen) else { return }
         let seen = clip.racketSeen, marks = clip.racketMarks, hold = clip.hold, layers = clip.layers
         fixWorking = true
         Task { @MainActor in
@@ -2021,6 +2021,17 @@ struct StagePane: View {
             fixSolve = solve
             fixWorking = false
         }
+    }
+
+    /// The hand the racket was seen in: the wrist its head stays nearer, frame by frame.
+    private func seenHand(_ seen: [RacketFinder.Seen]) -> BodySide? {
+        var left = 0, right = 0
+        for moment in seen where !moment.filled {
+            guard let head = moment.head, let l = moment.body?[BodyJoint.leftWrist.rawValue],
+                  let r = moment.body?[BodyJoint.rightWrist.rawValue] else { continue }
+            if simd_distance(head, l) < simd_distance(head, r) { left += 1 } else { right += 1 }
+        }
+        return left + right == 0 ? nil : left > right ? .left : .right
     }
 
     /// Half a frame of what was seen: a mark is on the frame nearest it, within that.
@@ -2144,8 +2155,6 @@ struct StagePane: View {
                     .help("To the next frame the solver's unsure of: another choice was nearly as good (U).")
             }
             fixStrip(clip)
-            Text("Click the racket's head on the picture where it's a blur and nothing was found. , and . step a frame.")
-                .font(.caption2).foregroundStyle(Theme.secondary)
         }
         .padding(10)
         .frame(width: 356)
@@ -2225,7 +2234,7 @@ struct StagePane: View {
                 // (Back into the picture's pixels as the finder had them: y up, from the top.)
                 fixMark(.head(x: Float(p.x * scale), y: Float(-p.y * scale)), clip: clip)
             }
-            .help("The frame as the finder saw it: the body's joints (white), the racket's head and the hand to it (yellow; grey where it was filled in), the head you showed (green). Click the racket's head to show it here.")
+            .help("The frame as the finder saw it: the body's joints (white), the racket's head and the hand to it (yellow; grey where it was filled in), the head you showed (green). Click the racket's head to show it here (where it's a blur and nothing was found). , and . step a frame.")
             .frame(width: w)
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -4231,6 +4240,23 @@ struct StagePane: View {
                 .disabled(loaded.contains { if case .preparing = $0.clip.motion?.state { true } else { false } })
                 .help("Make the bodies in 3D again from the videos, as from new (with GEM-X, a few minutes for a few seconds of video). What was there before is replaced when the project is saved.")
             #endif
+            #if DEBUG
+            let fixable = loaded.filter { !$0.clip.racketSeen.isEmpty }
+            if !fixable.isEmpty && reelClip == nil {
+                Button {
+                    if fixing != nil {
+                        fixing = nil
+                        fixSolve = nil
+                    } else if let last = fixable.last {
+                        fixing = last.index
+                        resolveRacket()
+                    }
+                } label: { Label(named ? "Fix" : "", systemImage: "checkmark.seal") }
+                    .buttonStyle(ChipStyle(active: fixing != nil))
+                    .fixedSize()
+                    .help("Fix mode (debug builds only): put the racket found right by hand, frame by frame. Take the right one of each frame's choices, leave out what isn't the racket, show its head where it's a blur. Each mark is kept with the video as a label to train on.")
+            }
+            #endif
             if RacketFinder.available {
                 if finding != nil {
                     Button { findTask?.cancel() } label: { Label(named ? "Stop" : "", systemImage: "stop.circle") }
@@ -4238,23 +4264,6 @@ struct StagePane: View {
                         .fixedSize()
                         .help("Stop finding the racket in the video: what was found before stays.")
                 } else {
-                    #if DEBUG
-                    let fixable = loaded.filter { !$0.clip.racketSeen.isEmpty }
-                    if !fixable.isEmpty && reelClip == nil {
-                        Button {
-                            if fixing != nil {
-                                fixing = nil
-                                fixSolve = nil
-                            } else if let last = fixable.last {
-                                fixing = last.index
-                                resolveRacket()
-                            }
-                        } label: { Label(named ? "Fix" : "", systemImage: "checkmark.seal") }
-                            .buttonStyle(ChipStyle(active: fixing != nil))
-                            .fixedSize()
-                            .help("Fix mode (debug builds only): put the racket found right by hand, frame by frame. Take the right one of each frame's choices, leave out what isn't the racket, show its head where it's a blur. Each mark is kept with the video as a label to train on.")
-                    }
-                    #endif
                     Button(action: findRacket) { Label(named ? "Find racket" : "", systemImage: "viewfinder") }
                         .buttonStyle(ChipStyle(active: false))
                         .fixedSize()
