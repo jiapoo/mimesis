@@ -82,12 +82,16 @@ Fix is the only panel for setting things by hand (Adjust's panel is gone). The j
 Fix opens (Settings › Show the body's joints when Fix opens turns them on); Body › Show joints (J)
 shows them for now. Drag any edge of the floating video to change its shape (double-click an edge for
 the picture's own shape); any corner sizes it, its shape kept (the opposite corner stays put). Like the reel panel, it's
-in sections, all folded to start; each shows a word on what's in it while folded:
+in sections, all folded to start; each shows a word on what's in it while folded. The app remembers
+which sections are open, the View settings (Path, what shows, the eye) and the floating videos' places
+and sizes, from one run to the next.
 
 - **Player and grip**: Lefty/Righty, the grip, the hand on the handle.
 - **View**: how much of the path shows, the swing's start and end, what shows on the stage.
-- **Detected**: the frame as the AI saw it, its choices, Wrong, Clear, Draw, the unsure frames, and
-  your corrections.
+- **Detected**: the frame as the AI saw it, its choices, Wrong, Clear, Draw, the unsure frames,
+  your corrections, and **Points**: every detected point along the path shown (detected, unsure,
+  corrected, left out). Click one to go to it with the racket's gizmo; ↶ takes a correction away; the
+  bin leaves the point out (↺ puts it back).
 - **At this frame**: the racket (or the joint chosen in Body), the handle, and its exact fields (a finger of the
   racket hand: Bend and Spread).
 - **Keys**: every frame with a racket key or joints set (◆ racket, ◇ joints alone), both also on the
@@ -130,7 +134,9 @@ The racket comes in two layers.
   before: pick a choice (1–4), **Wrong** (W) to leave a frame out, **Draw** (D), or turn the racket at
   a frame that isn't a key (rings, angles, spot). Each correction is worked out again round it and is
   listed under **Corrected**, not among the keys. ⌫ or the × by the head takes a correction away, or
-  leaves a detected point out.
+  leaves a detected point out. With **View › Show › Detected** ticked, the detected points show on
+  the stage as grey dots (red: left out) even where keys bend the path: click one for its gizmo, drag
+  one to put the head there (that makes a key), right-click to leave it out.
 - **Keys**: frames you pick from the path yourself. **Add key** (K), the ◆ by the head, or
   right-click a dot → **Add to keys** copies the racket as the path has it there. Adjust it after:
   the rings, Up / Round / Strings, the spot X / Y / Z, or drag its diamond on the stage (the head goes

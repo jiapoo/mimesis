@@ -66,12 +66,20 @@ struct StagePane: View {
     @State private var fixDrawing = false
     /// The strings' turn while the ring's being dragged (radians), shown as it goes.
     @State private var fixTwistDrag: Float?
-    @State private var fixPath = FixPath.near
+    /// How much of the path shows (kept between runs, as the rest of the Fix panel's view).
+    @AppStorage("fixPathShown") private var fixPath = FixPath.near
     @State private var fixSolveCount = 0
     /// The editing shown over the stage (handles, path, ghosts); off, only the 3D as worked out.
-    @State private var fixHandles = true
-    /// Which of the editing to show.
-    @State private var fixShows: Set<FixShow> = Set(FixShow.allCases)
+    @AppStorage("fixShowsEditing") private var fixHandles = true
+    /// Which of the editing to show (kept: "" all of it, "-" none, else their names).
+    @AppStorage("fixShownParts") private var fixShowsSaved = ""
+    private var fixShows: Set<FixShow> {
+        get {
+            if fixShowsSaved.isEmpty { return Set(FixShow.allCases) }
+            return Set(fixShowsSaved.split(separator: ",").compactMap { FixShow(rawValue: String($0)) })
+        }
+        nonmutating set { fixShowsSaved = newValue.isEmpty ? "-" : FixShow.allCases.filter(newValue.contains).map(\.rawValue).joined(separator: ",") }
+    }
     /// The racket as the rings turn it, while they're dragged (shown at once, before it's worked out again).
     @State private var fixPreview: (time: Double, placed: RacketPlacement)?
     /// What's worked out once and kept while scrubbing: the frame grabber, the ghosts at each frame.
@@ -85,7 +93,12 @@ struct StagePane: View {
     /// A key being dragged on the stage: its frame, where it was when the drag started.
     @State private var fixKeyDrag: (time: Double, placed: RacketPlacement)?
     /// The Fix panel's sections opened (all start folded, as the reel panel's).
-    @State private var fixOpened: Set<String> = []
+    /// (Kept between runs: the sections' titles.)
+    @AppStorage("fixOpenedSections") private var fixOpenedSaved = ""
+    private var fixOpened: Set<String> {
+        get { Set(fixOpenedSaved.split(separator: "|").map(String.init)) }
+        nonmutating set { fixOpenedSaved = newValue.sorted().joined(separator: "|") }
+    }
     /// What's chosen to put right: the racket (`StageEditing.racket`), or a joint's point on the body.
     @State private var fixPick: String = StageEditing.racket
     /// The racket as it was when the gizmo's drag began.
@@ -113,6 +126,9 @@ struct StagePane: View {
     @State private var videoEdgeFrom: [CGRect?] = [nil, nil]
     @State private var videoZoomFrom: [CGFloat?] = [nil, nil]
     @State private var videoPanFrom: [CGSize?] = [nil, nil]
+    /// The floating videos' places and sizes, kept between runs (each `[x, y, width, height]`, a height
+    /// below 0 the picture's shape, [] no place yet; "" none kept yet).
+    @AppStorage("stageVideoFrames") private var videoFramesSaved = ""
     /// The dots on the joints while setting the body by hand: shown or not, their colour and size.
     @AppStorage("stageShowsDots") private var showsDots = true
     /// The joints shown on the body in Fix (their dots, and the marks of what's set): all, or none.
@@ -212,6 +228,7 @@ struct StagePane: View {
         }
         .background(Color.black)
         .onAppear(perform: track)
+        .modifier(KeptFrames(state: videoFrameState, restore: restoreVideoFrames, keep: keepVideoFrames))
         .onChange(of: stretches) { _, _ in track() }
         // The hand that grips keeps its speed; the other arm is steadied more.
         .onChange(of: grips) { _, _ in steadyForGrips() }
@@ -1261,7 +1278,7 @@ struct StagePane: View {
     enum FixPath: String, CaseIterable { case near = "Near", swing = "Swing", whole = "Whole" }
 
     /// What can be shown over the stage while fixing.
-    enum FixShow: String, CaseIterable { case head = "Head", path = "Path", rackets = "Rackets", bodies = "Bodies", choices = "Choices", rings = "Rings", video = "On video" }
+    enum FixShow: String, CaseIterable { case head = "Head", path = "Path", detected = "Detected", rackets = "Rackets", bodies = "Bodies", choices = "Choices", rings = "Rings", video = "On video" }
 
     private func showing(_ what: FixShow) -> Bool { fixHandles && fixShows.contains(what) }
 
@@ -1590,7 +1607,14 @@ struct StagePane: View {
         let marked = clip.racketMarks.filter { !$0.kind.isBeside }.map(\.time)
         let keyTimes = clip.racketKeys.map(\.time)
         // (What was detected, faint, where the keys bend it away.)
-        let faint = fixDetectedTrail.filter { range.contains($0.time) }.map { $0.head + fixOffset(clip, at: $0.time) }
+        let faintTimed = fixDetectedTrail.filter { range.contains($0.time) }.map { ($0.time, $0.head + fixOffset(clip, at: $0.time)) }
+        let faint = faintTimed.map(\.1)
+        // (The detected points: as detected where keys bend the path; with no keys, the path is what was detected.)
+        let keyless = clip.racketKeys.isEmpty
+        let detectedTimed: [(Double, SIMD3<Float>)] = !shows.contains(.detected) ? []
+            : keyless ? (shows.contains(.head) ? [] : near.map { ($0.time, $0.head) }) : faintTimed
+        let leftOut = clip.racketMarks.filter { Self.isOut($0.kind) }.map(\.time)
+        let detectedPath = keyless ? clip.foundRacket : clip.detectedRacket
         // The other choices at the frame shown: where each would put the hand and the head.
         var ghosts: [(number: Int, choice: RacketSolve.Choice, head: SIMD3<Float>, grip: SIMD3<Float>)] = []
         if !fixDrawing, shows.contains(.choices), let frame = fixFrame(clip), let character = BodyCharacter.mannequin, let side = grips[index] {
@@ -1615,6 +1639,7 @@ struct StagePane: View {
             let screen = { (own: SIMD3<Float>) -> CGPoint? in projection.world(own: own, of: figure).flatMap { projection.screen($0) } }
             let points: [(time: Double, at: CGPoint)] = near.compactMap { frame in screen(frame.head).map { (frame.time, $0) } }
             let detectedLine = faint.compactMap(screen)
+            let detectedDots: [(time: Double, at: CGPoint)] = detectedTimed.compactMap { f in screen(f.1).map { (f.0, $0) } }
             // The racket every few frames: from the hand past the head's middle (its whole length), the head round.
             let every = max(3, near.count / 24)
             let swing: [(grip: CGPoint, head: CGPoint)] = !shows.contains(.rackets) ? [] : near.enumerated().filter { $0.offset % every == 0 }.compactMap { _, frame in
@@ -1643,6 +1668,30 @@ struct StagePane: View {
                     Path { p in p.addLines(points.map(\.at)) }
                         .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                         .allowsHitTesting(false)
+                }
+                ForEach(detectedDots.indices, id: \.self) { k in
+                    let dot = detectedDots[k]
+                    let here = abs(dot.time - t) < half
+                    let out = leftOut.contains { abs($0 - dot.time) < half }
+                    Circle()
+                        .fill(out ? Color.red.opacity(0.8) : here ? Color.white : Color.gray.opacity(0.9))
+                        .overlay(Circle().stroke(here ? Theme.accent : Color.black.opacity(0.5), lineWidth: here ? 1.5 : 0.5))
+                        .frame(width: here ? 9 : 5, height: here ? 9 : 5)
+                        .frame(width: 12, height: 12)
+                        .contentShape(Circle())
+                        .onTapGesture { fixPickDetected(clip, at: dot.time) }
+                        .gesture(DragGesture(minimumDistance: 3).onChanged { drag in
+                            fixDragKey(clip, at: dot.time, to: projection.ray(at: drag.location, of: figure), ended: false, from: detectedPath)
+                        }.onEnded { drag in
+                            fixDragKey(clip, at: dot.time, to: projection.ray(at: drag.location, of: figure), ended: true, from: detectedPath)
+                        })
+                        .contextMenu {
+                            Button("Edit this point") { fixPickDetected(clip, at: dot.time) }
+                            Button(out ? "Put this point back" : "Leave this point out") { fixLeaveOut(clip, at: dot.time) }
+                        }
+                        .allowsHitTesting(!fixDrawing)
+                        .position(dot.at)
+                        .help(String(format: "Detected at %.3f s%@: click to edit it with the gizmo, drag to move the head there (that makes a key), right-click to leave it out", dot.time, out ? " (left out)" : ""))
                 }
                 ForEach(shows.contains(.head) ? Array(points.indices) : [], id: \.self) { k in
                     let here = abs(points[k].time - t) < half
@@ -2185,11 +2234,15 @@ struct StagePane: View {
 
     /// A key's dot dragged on the stage: the racket aimed so its head goes under the pointer (shown at
     /// once at the frame shown), the key set when let go.
-    private func fixDragKey(_ clip: Clip, at t: Double, to ray: StageRay?, ended: Bool) {
+    private func fixDragKey(_ clip: Clip, at t: Double, to ray: StageRay?, ended: Bool, from path: [RacketKey]? = nil) {
         guard let index = fixing, let character = BodyCharacter.mannequin, let side = grips[index] else { return }
         if fixKeyDrag?.time != t {
-            guard let key = fixKeyAt(clip, t) else { return }
-            fixKeyDrag = (t, RacketPlacement(turn: key.quaternion, size: key.size, lift: key.offset))
+            // (The key there; else, dragging a point of a path, the racket as that path has it.)
+            if let key = fixKeyAt(clip, t) {
+                fixKeyDrag = (t, RacketPlacement(turn: key.quaternion, size: key.size, lift: key.offset))
+            } else if let path, let placed = RacketPlacement.at(t, keys: path) {
+                fixKeyDrag = (t, placed)
+            } else { return }
             if abs(now(clip) - t) > halfFrame(clip) { fixSeek(clip, to: t) }
         }
         defer { if ended { fixKeyDrag = nil } }
@@ -2316,6 +2369,93 @@ struct StagePane: View {
             clip.racketMarks.removeAll { abs($0.time - t) < half && !$0.kind.isBeside }
             clip.racketMarks.append(RacketMark(time: t, kind: .wrong))
             clip.racketMarks.sort { $0.time < $1.time }
+        }
+    }
+
+    /// A detected point chosen to put right: the timeline goes to its frame, the racket's chosen with its
+    /// gizmo shown, and At this frame opened.
+    private func fixPickDetected(_ clip: Clip, at t: Double) {
+        fixSeek(clip, to: t)
+        fixChoose(StageEditing.racket)
+        var shows = fixShows
+        if !shows.contains(.rings) { shows.insert(.rings); fixShows = shows }
+        if !fixOpened.contains("At this frame") { fixOpened.insert("At this frame") }
+    }
+
+    /// A detected point left out (the path goes by it; what was put right there goes too), or, left out
+    /// already, put back.
+    private func fixLeaveOut(_ clip: Clip, at t: Double) {
+        let half = halfFrame(clip)
+        let wasOut = clip.racketMarks.contains { abs($0.time - t) < half && Self.isOut($0.kind) }
+        clip.racketMarks.removeAll { abs($0.time - t) < half && !$0.kind.isBeside }
+        if !wasOut { clip.racketMarks.append(RacketMark(time: t, kind: .wrong)) }
+        clip.racketMarks.sort { $0.time < $1.time }
+    }
+
+    /// What was put right by hand at a detected point taken away (it's as detected again).
+    private func fixUncorrect(_ clip: Clip, at t: Double) {
+        let half = halfFrame(clip)
+        clip.racketMarks.removeAll { abs($0.time - t) < half && !$0.kind.isBeside && !Self.isOut($0.kind) }
+    }
+
+    /// A mark leaving the frame out.
+    private static func isOut(_ kind: RacketMark.Kind?) -> Bool { if case .wrong = kind { return true } else { return false } }
+
+    /// The detected points along the path shown, each to click (its gizmo), put right or leave out.
+    @ViewBuilder private func fixDetectedList(_ clip: Clip) -> some View {
+        let t = now(clip), half = halfFrame(clip), range = fixRange(clip)
+        let times = (clip.racketKeys.isEmpty ? fixTrail : fixDetectedTrail).map(\.time).filter { range.contains($0) }
+        let unsure = clip.fixUnsure
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Points (\(times.count), along the path shown: View sets how much)").font(.caption).foregroundStyle(Theme.secondary)
+            if times.isEmpty {
+                Text("None along the path shown.").font(.caption2).foregroundStyle(Theme.secondary)
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(times, id: \.self) { time in
+                                let here = abs(time - t) < half
+                                let mark = clip.racketMarks.first { abs($0.time - time) < half && !$0.kind.isBeside }?.kind
+                                let out = Self.isOut(mark)
+                                let corrected = mark != nil && !out
+                                let keyed = fixKeyAt(clip, time) != nil
+                                let words = out ? "left out" : corrected ? "corrected" : unsure.contains(where: { abs($0 - time) < half }) ? "unsure" : "detected"
+                                HStack(spacing: 6) {
+                                    Button { fixPickDetected(clip, at: time) } label: {
+                                        HStack(spacing: 6) {
+                                            Circle().fill(out ? Color.red : corrected ? Theme.accent : words == "unsure" ? Color.orange : Color.gray).frame(width: 6, height: 6)
+                                            Text(String(format: "%.3f s", time)).font(.caption.monospacedDigit())
+                                            Text(words + (keyed ? " · key" : "")).font(.caption2).foregroundStyle(Theme.secondary)
+                                            Spacer(minLength: 0)
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Go to this frame and edit the racket there with the gizmo.")
+                                    if corrected {
+                                        Button { fixUncorrect(clip, at: time) } label: { Image(systemName: "arrow.uturn.backward").font(.caption2) }
+                                            .buttonStyle(.plain)
+                                            .help("Take what was put right here away: the point as detected again.")
+                                    }
+                                    Button { fixLeaveOut(clip, at: time) } label: {
+                                        Image(systemName: out ? "arrow.counterclockwise" : "trash").font(.caption2)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(out ? "Put this point back: what was detected here is used again." : "Delete this point: what was detected here isn't the racket; the path goes by it.")
+                                }
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(here ? Theme.accent.opacity(0.25) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                                .id(time)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 180)
+                    .onChange(of: times.first(where: { abs($0 - t) < half })) { _, now in
+                        if let now { withAnimation(.snappy) { reader.scrollTo(now, anchor: .center) } }
+                    }
+                }
+            }
         }
     }
 
@@ -2510,6 +2650,7 @@ struct StagePane: View {
                             switch what {
                             case .head: return "The racket's head at each frame (dots: white the frame shown, orange unsure, red yours)."
                             case .path: return "The dashed line through the racket's head."
+                            case .detected: return "The racket's head as detected, frame by frame (grey dots; red: left out). Click one to edit it with the gizmo, drag it to move the head there (that makes a key), right-click to leave it out. They're listed in Detected too."
                             case .rackets: return "The racket faint every few frames along the path."
                             case .bodies: return "The body faint along the swing (Swing and Whole)."
                             case .choices: return "The other ways the racket could lie at this frame, numbered to click."
@@ -2611,6 +2752,7 @@ struct StagePane: View {
                 }
             }
             fixCorrections(clip)
+            if !fixDrawing { fixDetectedList(clip) }
             }
             fixSection("At this frame", summary: fixPick == StageEditing.racket ? "racket" : Self.label(BodyCharacter.mannequin?.parent(of: fixPick) ?? fixPick).lowercased()) {
             let keyHere = fixKeyAt(clip, fixTime(clip)) != nil
@@ -4152,8 +4294,39 @@ struct StagePane: View {
 
     /// The docked videos float over the 3D, each where it stood (the top left, one under the other).
     private func float() {
-        videoOrigins = [CGPoint(x: 10, y: 52), CGPoint(x: 10, y: 52 + videoWidths[0] * 0.6 + 40)]
+        // (Where they were last, if they've floated before.)
+        if videoFramesSaved.isEmpty || videoOrigins.allSatisfy({ $0 == nil }) {
+            videoOrigins = [CGPoint(x: 10, y: 52), CGPoint(x: 10, y: 52 + videoWidths[0] * 0.6 + 40)]
+        }
         withAnimation(.easeOut(duration: 0.2)) { videoFloats = true }
+    }
+
+    /// The floating videos' places and sizes, to keep as they change.
+    private var videoFrameState: [CGFloat] {
+        (0..<2).flatMap { [videoOrigins[$0]?.x ?? -1, videoOrigins[$0]?.y ?? -1, videoWidths[$0], videoHeights[$0] ?? -1] }
+    }
+
+    /// The floating videos' places and sizes as they were last (kept between runs).
+    private func restoreVideoFrames() {
+        guard let data = videoFramesSaved.data(using: .utf8),
+              let frames = try? JSONDecoder().decode([[Double]].self, from: data), frames.count == 2 else { return }
+        for i in 0..<2 where frames[i].count == 4 {
+            videoOrigins[i] = CGPoint(x: frames[i][0], y: frames[i][1])
+            videoWidths[i] = max(140, frames[i][2])
+            videoHeights[i] = frames[i][3] < 0 ? nil : max(80, frames[i][3])
+        }
+    }
+
+    /// The floating videos' places and sizes kept (each once it has a place).
+    private func keepVideoFrames() {
+        guard videoOrigins.contains(where: { $0 != nil }) else { return }
+        let frames = (0..<2).map { i -> [Double] in
+            guard let o = videoOrigins[i] else { return [] }
+            return [Double(o.x), Double(o.y), Double(videoWidths[i]), Double(videoHeights[i] ?? -1)]
+        }
+        if let data = try? JSONEncoder().encode(frames), let text = String(data: data, encoding: .utf8), text != videoFramesSaved {
+            videoFramesSaved = text
+        }
     }
 
     /// A clip's video floating over the stage (a space `size` big): dragged by its bar or by the picture
@@ -4677,3 +4850,15 @@ final class FixCache {
     var pivots: [String: (grip: SIMD3<Float>, along: SIMD3<Float>, face: SIMD3<Float>, across: SIMD3<Float>)] = [:]
 }
 #endif
+
+/// Restores the floating videos' places and sizes when the stage appears, and keeps them as they change.
+private struct KeptFrames: ViewModifier {
+    let state: [CGFloat]
+    let restore: () -> Void
+    let keep: () -> Void
+    func body(content: Content) -> some View {
+        content
+            .onAppear(perform: restore)
+            .onChange(of: state) { _, _ in keep() }
+    }
+}
