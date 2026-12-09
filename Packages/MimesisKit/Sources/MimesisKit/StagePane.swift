@@ -2945,7 +2945,7 @@ struct StagePane: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text("Keys").font(.caption.weight(.bold))
-                Text("\(keys.count)").font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                Text("\(fixKeyRows(clip).count)").font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                 Spacer()
                 Button { fixKeyHere(clip) } label: { Label(keyed ? "Keyed" : "Add key", systemImage: keyed ? "diamond.fill" : "plus") }
                     .buttonStyle(ChipStyle(active: keyed))
@@ -2960,19 +2960,22 @@ struct StagePane: View {
                     .disabled(clip.foundRacket.isEmpty)
                     .help(keyed ? "Delete the key at the frame shown (⌫): the racket there follows the path between the other keys." : "Delete the point at the frame shown (⌫): what you set here, else what was detected here left out.")
             }
-            if keys.isEmpty {
+            if fixKeyRows(clip).isEmpty {
                 Text("No keys yet: the racket is as detected. Pick a frame of the path and Add key, then adjust it.")
                     .font(.caption2).foregroundStyle(Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(keys.indices, id: \.self) { k in
-                let key = keys[k], here = abs(key.time - t) < half
+            ForEach(fixKeyRows(clip), id: \.time) { row in
+                let here = abs(row.time - t) < half
+                if let k = row.racket {
+                let key = keys[k]
                 let smooth = clip.racketSmoothFrom.contains { abs($0 - key.time) < half }
                 Button { fixSeek(clip, to: key.time) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "diamond.fill").font(.system(size: 8)).foregroundStyle(Theme.accent)
                         Text(String(format: "%.3f s", key.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
-                        Spacer()
+                        Text(fixKeyWords(row.joints, racket: true)).font(.caption2).foregroundStyle(here ? .white : Theme.secondary).lineLimit(2)
+                        Spacer(minLength: 18)
                     }
                     .contentShape(Rectangle())
                 }
@@ -2981,10 +2984,11 @@ struct StagePane: View {
                     Button {
                         clip.racketKeys.removeAll { abs($0.time - key.time) < half }
                         clip.racketSmoothFrom.removeAll { abs($0 - key.time) < half }
+                        fixDeleteJoints(clip, at: key.time)
                     } label: { Image(systemName: "xmark.circle") }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.secondary)
-                        .help("Delete this key: the racket there goes back to what was detected.")
+                        .help("Delete this key: the racket there goes back to what was detected, and the joints set here to as found.")
                 }
                 .padding(.vertical, 2)
                 .padding(.horizontal, 6)
@@ -3012,8 +3016,77 @@ struct StagePane: View {
                     .padding(.leading, 14)
                     .padding(.trailing, 6)
                 }
+                } else {
+                    // A frame where only joints are set.
+                    Button { fixSeek(clip, to: row.time) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "diamond").font(.system(size: 8)).foregroundStyle(Self.color(editedHex))
+                            Text(String(format: "%.3f s", row.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
+                            Text(fixKeyWords(row.joints, racket: false)).font(.caption2).foregroundStyle(here ? .white : Theme.secondary).lineLimit(2)
+                            Spacer(minLength: 18)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .overlay(alignment: .trailing) {
+                        Button { fixDeleteJoints(clip, at: row.time) } label: { Image(systemName: "xmark.circle") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.secondary)
+                            .help("Take the joints set at this frame away: they're as found here again.")
+                    }
+                    .padding(.vertical, 2)
+                    .padding(.horizontal, 6)
+                    .background(here ? Theme.accent.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+                    .help("Joints set by hand at this frame (no racket key): click to go there.")
+                }
             }
         }
+    }
+
+    /// The Keys list's rows: each frame with a racket key or joints set by hand (any layer that's on), in
+    /// order: the racket key's index there, and the joints set there.
+    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, joints: [String])] {
+        let half = halfFrame(clip)
+        var rows: [(time: Double, racket: Int?, joints: [String])] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, []) }
+        func add(_ time: Double, _ name: String) {
+            if let k = rows.firstIndex(where: { abs($0.time - time) < half }) {
+                if !rows[k].joints.contains(name) { rows[k].joints.append(name) }
+            } else {
+                rows.append((time, nil, [name]))
+            }
+        }
+        for layer in clip.layers where layer.on {
+            for span in layer.spans where !isHand(span, clip) {
+                for (joint, moments) in span.joints { for m in moments { add(m.time, joint) } }
+                for (finger, moments) in span.fingers { for m in moments { add(m.time, "Finger " + finger) } }
+            }
+        }
+        return rows.sorted { $0.time < $1.time }
+    }
+
+    /// What a key row says: the racket, and the joints set there by name.
+    private func fixKeyWords(_ joints: [String], racket: Bool) -> String {
+        let names = joints.map { $0.hasPrefix("Finger ") ? $0.lowercased() : Self.label($0).lowercased() }.sorted()
+        return ((racket ? ["racket"] : []) + names).joined(separator: ", ")
+    }
+
+    /// The joints set by hand at a frame taken away, in every layer's stretches (not the hand's).
+    private func fixDeleteJoints(_ clip: Clip, at time: Double) {
+        let half = halfFrame(clip)
+        var layers = clip.layers
+        for l in layers.indices {
+            for i in layers[l].spans.indices where !isHand(layers[l].spans[i], clip) {
+                for name in Array(layers[l].spans[i].joints.keys) {
+                    layers[l].spans[i].joints[name]?.removeAll { abs($0.time - time) < half }
+                    if layers[l].spans[i].joints[name]?.isEmpty == true { layers[l].spans[i].joints[name] = nil }
+                }
+                for name in Array(layers[l].spans[i].fingers.keys) {
+                    layers[l].spans[i].fingers[name]?.removeAll { abs($0.time - time) < half }
+                    if layers[l].spans[i].fingers[name]?.isEmpty == true { layers[l].spans[i].fingers[name] = nil }
+                }
+            }
+        }
+        clip.layers = layers
     }
 
     /// A key at the frame shown, from the racket as it is now (kept as it is).
@@ -3164,7 +3237,7 @@ struct StagePane: View {
     /// its path drawn with the same fit, and the head the finder saw, to see what to put right.
     @ViewBuilder private func fixVideoOverlay(_ item: (index: Int, clip: Clip)) -> some View {
         let clip = item.clip
-        if fixing == item.index, showing(.video), let side = grips[item.index], let character = BodyCharacter.mannequin,
+        if fixing == item.index, showing(.video), grips[item.index] != nil,
            let size = clip.engine.player?.currentItem?.presentationSize, size.width > 0, size.height > 0 {
             let t = now(clip)
             // (The body as Vision saw it over ±0.75 s, each where it had travelled: the camera taken as still.)
@@ -3177,17 +3250,12 @@ struct StagePane: View {
             }
             let here = shifted(t)
             if let pose = pose(clip, at: t), let fit = Self.fitPicture(samples) {
-                let placed = fixPreview.flatMap { abs($0.time - t) < 0.02 ? $0.placed : nil } ?? RacketPlacement.at(t, keys: clip.foundRacket)
-                let racket = placed.flatMap {
-                    character.racketHead(pose, side: side, hold: clip.hold, placed: $0, edits: clip.edits(at: t), clear: true, around: fixAround(clip, at: t))
-                }
+                // (No racket on the video, nor its choices: only the body and the path of its head.)
                 let range = fixRange(clip)
                 let path = fixTrail.filter { range.contains($0.time) }.map { f -> SIMD3<Float> in
                     let by = shifted(f.time) - here
                     return f.head + SIMD3(Float(by.x), Float(by.y), Float(by.z))
                 }
-                let seenHead = clip.racketSeen.filter { $0.head != nil }.min { abs($0.time - t) < abs($1.time - t) }
-                    .flatMap { abs($0.time - t) <= 0.02 ? $0.head : nil }
                 Canvas { context, box in
                     // Picture pixels (y up from the top edge: below it, negative) to the view (the picture fitted in it).
                     let scale = min(box.width / size.width, box.height / size.height)
@@ -3203,15 +3271,6 @@ struct StagePane: View {
                         var line = Path()
                         line.addLines(path.map(at))
                         context.stroke(line, with: .color(.yellow.opacity(0.8)), style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
-                    }
-                    if let racket {
-                        let g = at(racket.grip), h = at(racket.head)
-                        context.stroke(Self.racketShape(grip: g, head: h), with: .color(Theme.accent), lineWidth: 2)
-                        context.fill(Path(ellipseIn: CGRect(x: h.x - 3, y: h.y - 3, width: 6, height: 6)), with: .color(.white))
-                    }
-                    if let seenHead {
-                        let p = view(SIMD2(Double(seenHead.x), Double(seenHead.y)))
-                        context.stroke(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(.cyan), lineWidth: 1.5)
                     }
                 }
                 .allowsHitTesting(false)
@@ -3336,7 +3395,7 @@ struct StagePane: View {
                             case .bodies: return "The body faint along the swing (Swing and Whole)."
                             case .choices: return "The other ways the racket could lie at this frame, numbered to click."
                             case .rings: return "The rings round the hand, to key the racket."
-                            case .video: return "The 3D drawn over the video on the stage: the body (white), the racket (accent), its path (yellow), and the head the finder saw (cyan)."
+                            case .video: return "The 3D drawn over the floating video: the body (white) and the path of the racket's head (yellow). No racket is drawn there."
                             }
                         }())
                     }

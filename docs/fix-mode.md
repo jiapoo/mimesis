@@ -92,6 +92,9 @@ the slider its size.
   axes (the handle's red, blue and green rings on Own). Type or step 1°. **As found here** takes
   that frame's turn away. Joints set by hand go in the body's stretches (as in Adjust), worked out
   smoothly between the frames set. Esc goes back to the racket.
+- The **Keys** list shows every frame with something set: a racket key (◆, with "racket" and any
+  joints set there) or joints alone (◇, their names). × on a row takes all of it away.
+- The floating video shows only the body and the racket head's path: no racket, choices or ghosts.
 
 ### Detected and keys: two layers (as in Blender)
 
