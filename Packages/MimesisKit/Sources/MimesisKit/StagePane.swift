@@ -478,8 +478,8 @@ struct StagePane: View {
     /// hand (`BodyCharacter.holding`), on top of `edits` (the clip's at this moment unless given).
     private func shownEdits(_ clip: Clip, side: BodySide?, edits: JointEdits? = nil) -> JointEdits {
         let edits = edits ?? clip.edits(at: now(clip))
-        guard let side, let placed = clip.racket(at: now(clip)), let character = BodyCharacter.mannequin else { return edits }
-        return character.holding(placed, side: side, hold: held(clip), edits: edits)
+        guard let side, let placed = clip.racket(at: now(clip)), let character = BodyCharacter.mannequin, let pose = pose(clip) else { return edits }
+        return character.holding(placed, side: side, hold: held(clip), edits: edits, pose: pose)
     }
 
     /// A joint's turn worked out on the joints as shown (`shownEdits`), as one to keep: without the
@@ -2333,16 +2333,44 @@ struct StagePane: View {
                     let here = abs(points[k].time - t) < half
                     let byHand = marked.contains { abs($0 - points[k].time) < half }
                     let unsure = clip.fixUnsure.contains { abs($0 - points[k].time) < half }
-                    Circle()
-                        .fill(here ? Color.white : byHand ? Theme.accent : unsure ? Color.orange : Color.yellow.opacity(0.8))
-                        .frame(width: here ? 9 : 5, height: here ? 9 : 5)
-                        // (A bigger spot to click than to see.)
-                        .frame(width: 11, height: 11)
-                        .contentShape(Circle())
-                        .onTapGesture { if !fixDrawing { fixSeek(clip, to: points[k].time) } }
-                        .allowsHitTesting(!fixDrawing)
-                        .position(points[k].at)
-                        .help(String(format: "%.3f s: click to go to this frame", points[k].time))
+                    Button { fixSeek(clip, to: points[k].time) } label: {
+                        Circle()
+                            .fill(here ? Color.white : byHand ? Theme.accent : unsure ? Color.orange : Color.yellow.opacity(0.8))
+                            .frame(width: here ? 9 : 5, height: here ? 9 : 5)
+                            // (A bigger spot to click than to see.)
+                            .frame(width: 13, height: 13)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Go to this frame") { fixSeek(clip, to: points[k].time) }
+                        Button(byHand ? "Delete this point" : "Leave this point out") { fixDeletePoint(clip, at: points[k].time) }
+                    }
+                    .allowsHitTesting(!fixDrawing)
+                    .position(points[k].at)
+                    .help(String(format: "%.3f s: click to go to this frame (right-click to delete it)", points[k].time))
+                }
+                // At the frame shown: add a point here (the racket as it is, kept), or delete it.
+                if !fixDrawing, shows.contains(.head), let here = points.first(where: { abs($0.time - t) < half }) {
+                    let byHand = marked.contains { abs($0 - t) < half }
+                    HStack(spacing: 3) {
+                        if !byHand {
+                            Button { fixKeyHere(clip) } label: {
+                                Image(systemName: "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
+                                    .frame(width: 16, height: 16).background(Color.white, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Add a point here: the racket as it is at this frame, kept (K).")
+                        }
+                        Button { fixDeletePoint(clip, at: t) } label: {
+                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                                .frame(width: 16, height: 16).background(Theme.accent, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(byHand ? "Delete this point: what you set here is taken away (⌫)." : "Leave this point out: what was found here isn't the racket; the path goes by it (⌫).")
+                    }
+                    .fixedSize()
+                    .position(x: here.at.x + (byHand ? 16 : 26), y: here.at.y - 16)
                 }
                 ForEach(others.indices, id: \.self) { k in
                     let ghost = others[k]
@@ -2623,6 +2651,12 @@ struct StagePane: View {
                     .keyboardShortcut("k", modifiers: [])
                     .disabled(clip.foundRacket.isEmpty)
                     .help("Key the racket at the frame shown, as it is now (K): it stays so, and the frames round it are worked out to fit. Turn it with the rings to change it.")
+                Button { fixDeletePoint(clip, at: fixTime(clip)) } label: { Image(systemName: "minus") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .fixedSize()
+                    .keyboardShortcut(.delete, modifiers: [])
+                    .disabled(clip.foundRacket.isEmpty)
+                    .help("Delete the point at the frame shown (⌫): what you set here, else what was found here left out.")
             }
             if rows.count > 1, rows.indices.dropLast().contains(where: { !smoothed(from: rows[$0].time) }) {
                 Button {
@@ -2700,6 +2734,23 @@ struct StagePane: View {
             if case let .twist(by) = m.kind, abs(m.time - t) < half { return by } else { return nil }
         }.first ?? 0
         fixKey(clip, along: Self.unturned(pivot.along, by: fixYaw(clip)), twist: twist)
+    }
+
+    /// A point of the racket's path taken away: what was set by hand at that frame (and the smoothing to
+    /// it), else what was found there left out (the path goes by it).
+    private func fixDeletePoint(_ clip: Clip, at t: Double) {
+        let half = halfFrame(clip)
+        let set = clip.racketMarks.contains { abs($0.time - t) < half && !$0.kind.isBeside }
+        if set {
+            clip.racketMarks.removeAll { m in
+                if abs(m.time - t) < half { return true }
+                if case let .smooth(to) = m.kind { return abs(to - t) < half }
+                return false
+            }
+        } else {
+            clip.racketMarks.append(RacketMark(time: t, kind: .wrong))
+            clip.racketMarks.sort { $0.time < $1.time }
+        }
     }
 
     /// The 3D as it is now drawn over the clip's video (Fix mode): the body fitted to where Vision saw it

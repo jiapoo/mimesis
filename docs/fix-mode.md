@@ -129,11 +129,22 @@ The **eye** in the panel's header (H) hides all the editing: only the 3D as work
 choose what's drawn: Head (dots), Path (the dashed line), Rackets (faint every few frames), Bodies
 (faint, Swing and Whole), Choices (the numbered ghosts), Rings.
 
-### The hand always holds the handle
+### The hand always holds the handle, within what a body does
 
-However far a key turns the racket, and when it's turned to keep it out of the body, the hand turns at
-the wrist with it, so the handle stays across the palm as the grip holds it (before, past about 75°
-the racket turned inside the hand and went through the palm).
+The handle stays across the palm as the grip holds it. The wrist bends only as far as a real one
+(80° back or forward, 40° to the sides, 90° turned with the forearm); any more of the turn comes
+from the shoulder, the whole arm turning, so the racket still goes where it's set.
+
+### Path points
+
+Click a dot of the path to go to that frame; right-click it to delete it. At the frame shown, **+**
+adds a point (the racket as it is, kept, like K) and **×** deletes it (⌫): what you set there is
+taken away, else what was found there is left out and the path goes by it.
+
+### Closing and quitting
+
+With changes not saved, closing the window or quitting asks Save / Don't Save / Cancel first, over
+the window, before anything closes.
 
 ### The racket set by hand in Adjust
 
