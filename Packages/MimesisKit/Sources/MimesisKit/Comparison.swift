@@ -45,9 +45,20 @@ public final class Clip {
     /// The reel made from this clip's 3D (`ReelPlan`): nil until one's begun. Kept in a file of its own (`StoredReel`).
     var reel: ReelPlan?
 
-    /// The racket found in the video (`RacketFinder`), moment by moment: kept apart from what's set by
-    /// hand (in a file of its own), shown under it, and only while `showsFoundRacket`.
-    var foundRacket: [RacketKey] = []
+    /// The racket detected in the video (`RacketFinder`, put right by the marks), moment by moment:
+    /// kept apart from what's set by hand (in a file of its own).
+    var detectedRacket: [RacketKey] = [] { didSet { combineRacket() } }
+    /// The racket's keys set by hand (Fix mode), as in an animation: the frames between computed from
+    /// what was detected (`RacketKey.combined`).
+    var racketKeys: [RacketKey] = [] { didSet { combineRacket() } }
+    /// The keys whose stretch to the next goes smoothly through the keys alone (not following what was detected).
+    var racketSmoothFrom: [Double] = [] { didSet { combineRacket() } }
+    /// The racket as shown: what was detected, through the keys; shown under what's set in layers, and
+    /// only while `showsFoundRacket`.
+    private(set) var foundRacket: [RacketKey] = []
+    private func combineRacket() {
+        foundRacket = racketKeys.isEmpty ? detectedRacket : RacketKey.combined(detected: detectedRacket, keys: racketKeys, smoothFrom: racketSmoothFrom)
+    }
     var showsFoundRacket = true
     /// What the finder saw, frame by frame: to work the racket out again round the marks set by hand.
     var racketSeen: [RacketFinder.Seen] = []

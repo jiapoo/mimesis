@@ -1116,11 +1116,13 @@ public struct ComparisonView: View {
                 motion: StoredMotion(start: track.range.lowerBound, end: track.range.upperBound, mirrored: track.mirrored,
                                      motion: found, racketHand: clip.racketHand),
                 adjustments: StoredAdjustments(hold: clip.hold, layers: clip.layers, look: clip.racketLook, smooth: clip.bodySmooth),
-                racket: clip.foundRacket.isEmpty && clip.racketMarks.isEmpty && clip.fixSpan == nil ? nil
-                    : StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket,
+                racket: clip.detectedRacket.isEmpty && clip.racketKeys.isEmpty && clip.racketMarks.isEmpty && clip.fixSpan == nil ? nil
+                    : StoredRacket(keys: clip.detectedRacket, shown: clip.showsFoundRacket,
                                    seen: clip.racketSeen.isEmpty ? nil : clip.racketSeen,
                                    marks: clip.racketMarks.isEmpty ? nil : clip.racketMarks,
-                                   span: clip.fixSpan.map { [$0.lowerBound, $0.upperBound] }))
+                                   span: clip.fixSpan.map { [$0.lowerBound, $0.upperBound] },
+                                   userKeys: clip.racketKeys.isEmpty ? nil : clip.racketKeys,
+                                   smoothFrom: clip.racketSmoothFrom.isEmpty ? nil : clip.racketSmoothFrom))
             try file.sealed().write(to: url, options: .atomic)
             var saved = url.lastPathComponent
             if includeVideo {
@@ -1171,7 +1173,9 @@ public struct ComparisonView: View {
                 clip.layer = max(0, clip.layers.count - 1)
             }
             if let racket = file.racket {
-                clip.foundRacket = racket.keys
+                clip.detectedRacket = racket.keys
+                clip.racketKeys = racket.userKeys ?? []
+                clip.racketSmoothFrom = racket.smoothFrom ?? []
                 clip.showsFoundRacket = racket.shown
                 clip.racketSeen = racket.seen ?? []
                 clip.racketMarks = racket.marks ?? []
@@ -1268,7 +1272,7 @@ public struct ComparisonView: View {
     /// Everything a saved comparison keeps, so a change to any of it is remembered.
     private var snapshot: String {
         let clips = comparison.clips.map { clip in
-            "\(clip.url?.path ?? "-")|\(clip.trimStart)|\(clip.trimEnd ?? -1)|\(clip.syncs)|\(clip.speed ?? -1)|\(clip.engine.mirroredHorizontally)|\(clip.drawings.hashValue)|\(clip.notes.map { "\($0.time)\($0.text)" })|\(clip.cutout?.state == .ready)|\(clip.cutout?.boxed == true)|\(clip.cutout?.pickedAt.map { "\($0.time),\($0.point.x)" } ?? "-")|\(clip.layers.hashValue)|\(clip.hold.hashValue)|\(clip.racketLook.hashValue)|\(clip.bodySmooth)|\(clip.reel?.hashValue ?? 0)|\(clip.racketMarks.hashValue)|\(clip.fixSpan.map { "\($0)" } ?? "-")|\(clip.racketHand?.rawValue ?? "-")"
+            "\(clip.url?.path ?? "-")|\(clip.trimStart)|\(clip.trimEnd ?? -1)|\(clip.syncs)|\(clip.speed ?? -1)|\(clip.engine.mirroredHorizontally)|\(clip.drawings.hashValue)|\(clip.notes.map { "\($0.time)\($0.text)" })|\(clip.cutout?.state == .ready)|\(clip.cutout?.boxed == true)|\(clip.cutout?.pickedAt.map { "\($0.time),\($0.point.x)" } ?? "-")|\(clip.layers.hashValue)|\(clip.hold.hashValue)|\(clip.racketLook.hashValue)|\(clip.bodySmooth)|\(clip.reel?.hashValue ?? 0)|\(clip.racketMarks.hashValue)|\(clip.racketKeys.hashValue)|\(clip.racketSmoothFrom)|\(clip.fixSpan.map { "\($0)" } ?? "-")|\(clip.racketHand?.rawValue ?? "-")"
         }
         return clips.joined(separator: ";") + "|\(comparison.layout)|\(comparison.linked)|\(comparison.linkedSpeed)"
             + "|\(comparison.takes.map { $0.map(\.url.lastPathComponent) })\(comparison.takeIndex)"

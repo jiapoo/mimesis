@@ -206,12 +206,14 @@ public final class ComparisonStore {
                 kept.insert(StoredMotion.fileName(for: name))
             }
             // The racket found in the video, in a file of its own (not among what was set by hand).
-            if !clip.foundRacket.isEmpty || !clip.racketMarks.isEmpty || clip.fixSpan != nil {
+            if !clip.detectedRacket.isEmpty || !clip.racketKeys.isEmpty || !clip.racketMarks.isEmpty || clip.fixSpan != nil {
                 let file = StoredRacket.fileName(for: name)
-                let stored = StoredRacket(keys: clip.foundRacket, shown: clip.showsFoundRacket,
+                let stored = StoredRacket(keys: clip.detectedRacket, shown: clip.showsFoundRacket,
                                           seen: clip.racketSeen.isEmpty ? nil : clip.racketSeen,
                                           marks: clip.racketMarks.isEmpty ? nil : clip.racketMarks,
-                                          span: clip.fixSpan.map { [$0.lowerBound, $0.upperBound] })
+                                          span: clip.fixSpan.map { [$0.lowerBound, $0.upperBound] },
+                                          userKeys: clip.racketKeys.isEmpty ? nil : clip.racketKeys,
+                                          smoothFrom: clip.racketSmoothFrom.isEmpty ? nil : clip.racketSmoothFrom)
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
                    (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
@@ -579,7 +581,7 @@ extension Clip {
             bodySmooth = adjusted.smooth
             // (Found in the video before it had a file of its own: a layer by that name, moved out.)
             if let at = layers.firstIndex(where: { $0.name == StoredRacket.oldLayer }) {
-                if foundRacket.isEmpty { foundRacket = layers[at].racket }
+                if detectedRacket.isEmpty { detectedRacket = layers[at].racket }
                 layers.remove(at: at)
             }
             layer = max(0, layers.count - 1)
@@ -588,7 +590,9 @@ extension Clip {
         if let videos, let file = projectFile,
            let sealed = try? Data(contentsOf: videos.appendingPathComponent(StoredRacket.fileName(for: file))),
            let data = ProjectSeal.open(sealed), let stored = try? JSONDecoder().decode(StoredRacket.self, from: data) {
-            foundRacket = stored.keys
+            detectedRacket = stored.keys
+            racketKeys = stored.userKeys ?? []
+            racketSmoothFrom = stored.smoothFrom ?? []
             showsFoundRacket = stored.shown
             racketSeen = stored.seen ?? []
             racketMarks = stored.marks ?? []
@@ -671,6 +675,9 @@ struct StoredRacket: Codable {
     var marks: [RacketMark]? = nil
     /// Where the swing being put right starts and ends (Fix mode).
     var span: [Double]? = nil
+    /// The keys set by hand (Fix mode), and the keys whose stretch to the next is smooth.
+    var userKeys: [RacketKey]? = nil
+    var smoothFrom: [Double]? = nil
 
     static func fileName(for video: String) -> String { video + ".racket.json" }
     /// The layer it went into before it had a file of its own.

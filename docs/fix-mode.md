@@ -76,21 +76,33 @@ smoothly from one key to the next. The spin also fades out over 0.15 s past the 
 While you drag, the racket turns with the ring at once (the hand with it); it's worked out again
 across the swing when you let go.
 
-### Keys
+### Detected and keys: two layers (as in Blender)
 
-The **Keys** list in the panel shows every frame you've put right, in order: its time and what was
-set (keyed, towards/away, wrong, strings N°). Click a time to go there; ✕ takes that key away.
-**Key this frame** (K) keys the racket as it is now at the frame shown, so it stays like that and the
-frames round it are worked out to fit it.
+The racket comes in two layers.
 
-Click a key's row to go there: the main timeline moves to it (both clips, when they're linked; a key
-before or after the stretch both clips share moves that clip alone).
+- **Detected**: what the AI found in the video, frame by frame, with your corrections. You edit it as
+  before: pick a choice (1–4), **Wrong** (W) to leave a frame out, **Draw** (D), or turn the racket at
+  a frame that isn't a key (rings, angles, spot). Each correction is worked out again round it and is
+  listed under **Corrected**, not among the keys. ⌫ or the × by the head takes a correction away, or
+  leaves a detected point out.
+- **Keys**: frames you pick from the path yourself. **Add key** (K), the ◆ by the head, or
+  right-click a dot → **Add to keys** copies the racket as the path has it there. Adjust it after:
+  the rings, Up / Round / Strings, the spot X / Y / Z, or drag its diamond on the stage (the head goes
+  under the pointer, a racket's length from the hand). Changes show at once; nothing is worked out
+  again.
 
-Computing smooths the racket over a stretch you choose (see **Compute: a start and an end**): the
-frames the solver's unsure of are left out and filled in from the frames round them, and every other
-frame's racket in the hand is evened out with its neighbours' (over about 0.06 s), so the path, the
-head and the swing come out fluid. Only the start and end stay exactly as they were. It's a mark like the others,
-so ⌘Z undoes it and it's kept with the clip.
+**At this frame** says which one the tools change: *editing the key* at a key, *editing the detected
+point* anywhere else.
+
+Between two keys the racket is computed. Each stretch in the Keys list has two ways:
+
+- **Follow detected** (the default): what was detected, bent so it passes exactly through both keys.
+  The swing's speed and detail are kept.
+- **Smooth**: a smooth curve through the keys alone, the detected let go (where it's wrong or lost).
+
+Before the first key and after the last, the bend fades out over 0.2 s. Keys are diamonds on the
+timeline and the stage; the grey dashes on the stage are the detected path where keys bend it away.
+Click a key's row to go there; × deletes it. All of it is undoable (⌘Z) and kept with the clip.
 
 ### On the video
 
@@ -156,19 +168,18 @@ coordinates on the stage, in centimetres: X across, Y above the floor, Z towards
 centimetre: the racket's aimed from the hand towards the spot, its head a racket's length from the
 hand (as near the spot as it reaches), and the frame is keyed.
 
-### Compute: a start and an end
+### Smoothing from before keys
 
-Go to the frame to start at and press **From here**, then to the one to end at and press **To here**,
-then **Compute**: the racket's path, head and swing are made smooth through that stretch. The start
-and end stay as they are; every spot between is adjusted, keys you set there too (frames the solver's
-unsure of are left out). The stretches computed are listed under it: click one to go
-to its start, × to undo it.
+Stretches smoothed with the old Compute (From here / To here) stay as corrections to what was
+detected ("smoothed to …" under Corrected); × takes one away. New smoothing is the **Smooth** way
+between two keys.
 
 ### Path points
 
-Click a dot of the path to go to that frame; right-click it to delete it. At the frame shown, **+**
-adds a point (the racket as it is, kept, like K) and **×** deletes it (⌫): what you set there is
-taken away, else what was found there is left out and the path goes by it.
+Click a dot of the path to go to that frame; right-click it to add it to the keys or delete it. At
+the frame shown, **◆** adds it to the keys (K) and **×** deletes (⌫): the key there, else what you
+corrected there, else the detected point is left out and the path goes by it. A key's diamond can
+be dragged to move the racket's head.
 
 ### Closing and quitting
 

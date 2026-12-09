@@ -339,7 +339,7 @@ struct Transport: View {
                                 switch mark.kind {
                                 case .twist: Image(systemName: "circle").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.cyan)
                                 case .wrong: Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.red)
-                                default: Image(systemName: "diamond.fill").font(.system(size: 7)).foregroundStyle(Theme.accent)
+                                default: Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(Color.white.opacity(0.8))
                                 }
                             }
                             .position(x: x(on(mark.time)), y: 7)
@@ -353,6 +353,20 @@ struct Transport: View {
                                 case .smooth: return "The racket smoothed from here to the next key"
                                 }
                             }())
+                        }
+                    }
+                    // Fix mode: the racket's keys (bigger diamonds, the accent colour).
+                    if let fix = comparison.clips.first(where: \.fixShown) {
+                        let on = { (t: Double) -> Double in
+                            fix === clip || !comparison.linked ? t : comparison.clipTime(clip, at: comparison.linkedTime(of: fix, at: t))
+                        }
+                        ForEach(fix.racketKeys.map(\.time).filter { inside(on($0)) }, id: \.self) { t in
+                            markButton(at: t, clip: fix) {
+                                Image(systemName: "diamond.fill").font(.system(size: 10)).foregroundStyle(Theme.accent)
+                                    .overlay(Image(systemName: "diamond").font(.system(size: 10)).foregroundStyle(.white.opacity(0.6)))
+                            }
+                            .position(x: x(on(t)), y: 7)
+                            .help("A key of the racket: tap to go there")
                         }
                     }
                     ForEach(Array(clip.syncs.enumerated()).filter { inside($0.element) }, id: \.offset) { index, t in
