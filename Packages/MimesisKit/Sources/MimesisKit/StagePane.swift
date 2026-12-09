@@ -201,7 +201,7 @@ struct StagePane: View {
                                   exportTask?.cancel()
                                   withAnimation(.snappy) { reelClip = nil }
                               },
-                              export: Self.exportable ? { languages in exportReel(clip, index: index, languages: languages) } : nil,
+                              export: reelExport(clip, index: index),
                               exporting: exporting != nil,
                               chosenStep: $reelStep, chosenMark: $reelMark, look: $look)
                         .frame(width: wide ? 340 : nil, height: wide ? nil : outer.size.height * 0.45)
@@ -3815,6 +3815,15 @@ struct StagePane: View {
     }
 
     // MARK: The reel as a video
+
+    /// Making the reel a video, where it can be (the Mac): nil elsewhere.
+    private func reelExport(_ clip: Clip, index: Int) -> (([ReelLanguage]) -> Void)? {
+        #if os(macOS)
+        return { languages in exportReel(clip, index: index, languages: languages) }
+        #else
+        return nil
+        #endif
+    }
 
     #if os(macOS)
     private static let exportable = true
