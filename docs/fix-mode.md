@@ -81,7 +81,7 @@ across the swing when you let go.
 Fix is the only panel for setting things by hand (Adjust's panel is gone). The joints' dots and marks are hidden when
 Fix opens (Settings › Show the body's joints when Fix opens turns them on); Body › Show joints (J)
 shows them for now. Drag any edge of the floating video to change its shape (double-click an edge for
-the picture's own shape); the corner sizes it, its shape kept. Like the reel panel, it's
+the picture's own shape); any corner sizes it, its shape kept (the opposite corner stays put). Like the reel panel, it's
 in sections, all folded to start; each shows a word on what's in it while folded:
 
 - **Player and grip**: Lefty/Righty, the grip, the hand on the handle.

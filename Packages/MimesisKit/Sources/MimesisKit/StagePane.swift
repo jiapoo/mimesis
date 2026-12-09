@@ -4251,7 +4251,7 @@ struct StagePane: View {
                             videoPans[i] = clampedPan(videoPans[i], zoom: videoZooms[i], width: videoWidths[i], height: videoWidths[i] * shape)
                         }
                         .onEnded { _ in videoSizeFrom[i] = nil })
-                    .help("Drag this corner to make the video bigger or smaller (its shape kept). Drag an edge to change its shape.")
+                    .help("Drag this corner (or any other) to make the video bigger or smaller, its shape kept. Drag an edge to change its shape.")
             }
             // Its edges, to change its shape: each dragged moves that side alone.
             .overlay { videoEdges(i, origin: origin, w: w, h: h, in: size) }
@@ -4302,7 +4302,41 @@ struct StagePane: View {
                 .onTapGesture(count: 2) { videoHeights[i] = nil }
                 .help("Drag this edge to change the video's shape. Double-click it for the picture's own shape again.")
         }
+        // The other three corners (the bottom right has its own handle): dragged, the video's made bigger
+        // or smaller, its shape kept, the opposite corner staying put.
+        func corner(_ at: Alignment) -> some View {
+            let left = at == .topLeading || at == .bottomLeading, top = at == .topLeading || at == .topTrailing
+            return Color.clear
+                .frame(width: 26, height: 26)
+                .contentShape(Rectangle())
+                #if os(macOS)
+                .onHover { inside in if inside { NSCursor.crosshair.push() } else { NSCursor.pop() } }
+                #endif
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let start = videoEdgeFrom[i] ?? CGRect(x: origin.x, y: origin.y, width: w, height: h)
+                        videoEdgeFrom[i] = start
+                        let shape = start.height / start.width
+                        let dx = left ? -drag.translation.width : drag.translation.width
+                        let dy = top ? -drag.translation.height : drag.translation.height
+                        var width = max(140, start.width + max(dx, dy / shape))
+                        // (Kept on the stage, the opposite corner where it was.)
+                        width = min(width, left ? start.maxX : size.width - start.minX)
+                        width = min(width, (top ? start.maxY : size.height - 22 - start.minY) / shape)
+                        let height = width * shape
+                        videoWidths[i] = width
+                        if videoHeights[i] != nil { videoHeights[i] = height }
+                        videoOrigins[i] = CGPoint(x: left ? start.maxX - width : start.minX, y: top ? start.maxY - height : start.minY)
+                        videoPans[i] = clampedPan(videoPans[i], zoom: videoZooms[i], width: width, height: height)
+                    }
+                    .onEnded { _ in videoEdgeFrom[i] = nil })
+                .help("Drag this corner to make the video bigger or smaller (its shape kept).")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: at)
+        }
         return ZStack {
+            corner(.topLeading)
+            corner(.topTrailing)
+            corner(.bottomLeading)
             edge(.leading).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             edge(.trailing).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             edge(.top).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
