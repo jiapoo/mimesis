@@ -320,6 +320,37 @@ struct Transport: View {
                         .position(x: x(t), y: 7)
                         .help("This frame has drawings: tap to go there")
                     }
+                    // Fix mode: the frames the solver's unsure of (orange ticks), and the frames put right by
+                    // hand (diamonds: drawn or chosen, accent; wrong, red; the strings twisted, a ring).
+                    if let fix = comparison.clips.first(where: \.fixShown) {
+                        let on = { (t: Double) -> Double in
+                            fix === clip || !comparison.linked ? t : comparison.clipTime(clip, at: comparison.linkedTime(of: fix, at: t))
+                        }
+                        ForEach(fix.fixUnsure.map(on).filter(inside), id: \.self) { t in
+                            Rectangle().fill(Color.orange).frame(width: 1.5, height: 9)
+                                .position(x: x(t), y: 9)
+                                .allowsHitTesting(false)
+                        }
+                        ForEach(Array(fix.racketMarks.enumerated()).filter { inside(on($0.element.time)) }, id: \.offset) { _, mark in
+                            markButton(at: mark.time, clip: fix) {
+                                switch mark.kind {
+                                case .twist: Image(systemName: "circle").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.cyan)
+                                case .wrong: Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.red)
+                                default: Image(systemName: "diamond.fill").font(.system(size: 7)).foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .position(x: x(on(mark.time)), y: 7)
+                            .help({
+                                switch mark.kind {
+                                case .twist: return "The racket's strings turned here by hand: tap to go there"
+                                case .wrong: return "Marked not the racket here: tap to go there"
+                                case .aim: return "The racket drawn here: tap to go there"
+                                case .head: return "The racket's head shown here: tap to go there"
+                                case .choice: return "The racket's way chosen here: tap to go there"
+                                }
+                            }())
+                        }
+                    }
                     ForEach(Array(clip.syncs.enumerated()).filter { inside($0.element) }, id: \.offset) { index, t in
                         SyncDiamond(
                             clip: clip, index: index, width: space.size.width, movable: !comparison.linked,

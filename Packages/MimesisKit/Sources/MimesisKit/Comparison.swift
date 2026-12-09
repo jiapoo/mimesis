@@ -23,6 +23,10 @@ public final class Clip {
     var motion: MotionTrack?
     /// The hand that holds the racket, where the movement says (see `StoredMotion.racketHand`).
     var racketHand: BodySide?
+    /// While its racket is being put right (Fix mode): its marks shown on the timeline, with the frames
+    /// the solver's unsure of (not kept).
+    var fixShown = false
+    var fixUnsure: [Double] = []
     /// How the racket is held in 3D: the grip, how the hand holds on, and finger joints set by hand.
     /// Kept in the project apart from the movement (`StoredAdjustments`).
     var hold = HandGrip()
