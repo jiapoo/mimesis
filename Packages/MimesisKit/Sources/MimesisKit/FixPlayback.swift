@@ -1,0 +1,168 @@
+import AVFoundation
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
+
+/// What's drawn over the video while it plays in Fix (each frame's racket and body on the picture),
+/// timed by the video itself: a layer kept in step with the player item's clock by Core Animation
+/// (`AVSynchronizedLayer`), each frame's drawing switched in at its frame's time. Nothing's worked out
+/// or drawn by the app while it plays, so it can't fall behind the picture.
+struct FixPlayFrames: Equatable {
+    struct Frame: Equatable {
+        var time: Double
+        var racket: RacketRig2D?
+        var racketKey = false
+        var body: [String: SIMD2<Float>] = [:]
+        var bodyKey = false
+    }
+    var frames: [Frame] = []
+    /// The bones, by `BodyJoint` names.
+    var bones: [(String, String)] = []
+    var duration: Double = 1
+    var showsRacket = true
+    var showsBody = false
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.frames == b.frames && a.duration == b.duration && a.showsRacket == b.showsRacket && a.showsBody == b.showsBody
+            && a.bones.map { $0.0 + $0.1 } == b.bones.map { $0.0 + $0.1 }
+    }
+}
+
+final class FixPlayLayerHost {
+    let sync: AVSynchronizedLayer
+    private let racket = CAShapeLayer(), racketKey = CAShapeLayer(), bones = CAShapeLayer(), joints = CAShapeLayer(), jointKeys = CAShapeLayer()
+    private var drawn: (FixPlayFrames, CGSize, CGSize)?
+
+    init(item: AVPlayerItem) {
+        sync = AVSynchronizedLayer(playerItem: item)
+        #if !canImport(UIKit)
+        // (y down, as the picture's points are drawn on the screen.)
+        sync.isGeometryFlipped = true
+        #endif
+        for (layer, colour, fill) in [(racket, CGColor(gray: 1, alpha: 1), false), (racketKey, CGColor(red: 1, green: 0.6, blue: 0, alpha: 1), false),
+                                      (bones, CGColor(red: 0.3, green: 0.6, blue: 1, alpha: 0.85), false),
+                                      (joints, CGColor(red: 0.3, green: 0.6, blue: 1, alpha: 1), true),
+                                      (jointKeys, CGColor(gray: 1, alpha: 1), true)] {
+            layer.strokeColor = fill ? nil : colour
+            layer.fillColor = fill ? colour : nil
+            layer.lineWidth = 2
+            sync.addSublayer(layer)
+        }
+        bones.lineWidth = 1.5
+    }
+
+    func update(_ play: FixPlayFrames, picture: CGSize, box: CGSize) {
+        sync.frame = CGRect(origin: .zero, size: box)
+        for layer in [racket, racketKey, bones, joints, jointKeys] { layer.frame = sync.bounds }
+        if let drawn, drawn.0 == play, drawn.1 == picture, drawn.2 == box { return }
+        drawn = (play, picture, box)
+        let scale = min(box.width / picture.width, box.height / picture.height)
+        let ox = (box.width - picture.width * scale) / 2, oy = (box.height - picture.height * scale) / 2
+        let view = { (q: SIMD2<Float>) -> CGPoint in CGPoint(x: ox + CGFloat(q.x) * scale, y: oy - CGFloat(q.y) * scale) }
+        func paths(_ make: (FixPlayFrames.Frame) -> CGPath?) -> [CGPath] { play.frames.map { make($0) ?? CGMutablePath() } }
+        let racketPath = { (f: FixPlayFrames.Frame) -> CGPath? in
+            guard play.showsRacket, let rig = f.racket else { return nil }
+            let p = CGMutablePath()
+            p.addLines(between: rig.rim().map(view)); p.move(to: view(rig.grip)); p.addLine(to: view(rig.bottom))
+            return p
+        }
+        let bonePath = { (f: FixPlayFrames.Frame) -> CGPath? in
+            guard play.showsBody, !f.body.isEmpty else { return nil }
+            let p = CGMutablePath()
+            for (a, b) in play.bones { if let qa = f.body[a], let qb = f.body[b] { p.move(to: view(qa)); p.addLine(to: view(qb)) } }
+            return p
+        }
+        let jointPath = { (f: FixPlayFrames.Frame) -> CGPath? in
+            guard play.showsBody, !f.body.isEmpty else { return nil }
+            let p = CGMutablePath()
+            for q in f.body.values { let c = view(q); p.addEllipse(in: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)) }
+            return p
+        }
+        set(racket, paths { $0.racketKey ? nil : racketPath($0) })
+        set(racketKey, paths { $0.racketKey ? racketPath($0) : nil })
+        set(bones, paths(bonePath))
+        set(joints, paths { $0.bodyKey ? nil : jointPath($0) })
+        set(jointKeys, paths { $0.bodyKey ? jointPath($0) : nil })
+
+        func set(_ layer: CAShapeLayer, _ values: [CGPath]) {
+            layer.removeAllAnimations()
+            layer.path = nil
+            guard !play.frames.isEmpty, play.duration > 0 else { return }
+            // (Each frame's drawing from half a frame before it to half after: switched, not blended.)
+            var times: [NSNumber] = [0], shown: [CGPath] = [CGMutablePath()]
+            for (i, f) in play.frames.enumerated() {
+                let from = i == 0 ? f.time - 1.0 / 60 : (play.frames[i - 1].time + f.time) / 2
+                let at = max(0, min(1, from / play.duration))
+                if at <= times.last!.doubleValue { shown[shown.count - 1] = values[i]; continue }
+                times.append(NSNumber(value: at)); shown.append(values[i])
+            }
+            if let last = play.frames.last {
+                let end = max(0, min(1, (last.time + 1.0 / 60) / play.duration))
+                if end > times.last!.doubleValue { times.append(NSNumber(value: end)); shown.append(CGMutablePath()) }
+            }
+            times.append(1)
+            let animation = CAKeyframeAnimation(keyPath: "path")
+            animation.values = shown
+            animation.keyTimes = times
+            animation.calculationMode = .discrete
+            animation.beginTime = AVCoreAnimationBeginTimeAtZero
+            animation.duration = play.duration
+            animation.isRemovedOnCompletion = false
+            animation.fillMode = .both
+            layer.add(animation, forKey: "frames")
+        }
+    }
+}
+
+#if canImport(UIKit)
+struct FixPlayView: UIViewRepresentable {
+    let item: AVPlayerItem
+    let play: FixPlayFrames
+    let picture: CGSize
+    final class Holder: UIView {
+        var host: FixPlayLayerHost?
+        var update: (() -> Void)?
+        override func layoutSubviews() { super.layoutSubviews(); update?() }
+    }
+    func makeUIView(context: Context) -> Holder {
+        let view = Holder(); view.isUserInteractionEnabled = false; view.backgroundColor = .clear
+        return view
+    }
+    func updateUIView(_ view: Holder, context: Context) {
+        if view.host?.sync.playerItem !== item {
+            view.host?.sync.removeFromSuperlayer()
+            let host = FixPlayLayerHost(item: item); view.layer.addSublayer(host.sync); view.host = host
+        }
+        view.update = { [weak view] in guard let view, let host = view.host else { return }; host.update(play, picture: picture, box: view.bounds.size) }
+        view.update?()
+    }
+}
+#else
+struct FixPlayView: NSViewRepresentable {
+    let item: AVPlayerItem
+    let play: FixPlayFrames
+    let picture: CGSize
+    final class Holder: NSView {
+        var host: FixPlayLayerHost?
+        var update: (() -> Void)?
+        override var isFlipped: Bool { true }
+        override func layout() { super.layout(); update?() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    func makeNSView(context: Context) -> Holder {
+        let view = Holder(); view.wantsLayer = true
+        return view
+    }
+    func updateNSView(_ view: Holder, context: Context) {
+        if view.host?.sync.playerItem !== item {
+            view.host?.sync.removeFromSuperlayer()
+            let host = FixPlayLayerHost(item: item); view.layer?.addSublayer(host.sync); view.host = host
+        }
+        view.update = { [weak view] in guard let view, let host = view.host else { return }; host.update(play, picture: picture, box: view.bounds.size) }
+        view.update?()
+    }
+}
+#endif

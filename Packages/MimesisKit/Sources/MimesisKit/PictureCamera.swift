@@ -148,8 +148,9 @@ enum FixLens {
     static var mm35: [URL: Double?] = [:]
     static var chosen: [URL: Double] = [:]
     static var said: Set<URL> = []
-    /// Cameras fitted lately, by what they were fitted to (fitting takes a moment; the picture's drawn often).
-    static var fitted: [String: PictureCamera?] = [:]
+    /// Each video's camera, fitted once (nil inside: the far-off fit's kept), and those being fitted.
+    static var cameras: [URL: PictureCamera?] = [:]
+    static var working: Set<URL> = []
 
     /// What the video says its lens was (an iPhone writes it), read once.
     static func load(_ url: URL) async {

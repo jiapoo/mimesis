@@ -350,10 +350,20 @@ parts show bigger. Its lens comes from the video (an iPhone writes its 35 mm equ
 video doesn't say, the usual lens that fits best (chosen once per video). Where it doesn't fit better
 than the old far-off fit, that's kept. The log says which (category "Fix", "Camera for …").
 
-### Playing while editing on the video
+### Racket and Body on the video, and playing
 
-The racket's drawn from each frame worked out once (your keys, the in-betweens, the rest), at the frame
-the player shows, so it keeps up. (Not the body yet.)
+- **Racket** and **Body** on the floating panel switch each on or off by itself, while editing and
+  while playing. The tag button shows the joints' names.
+- Click a joint (or pick it in Body's list in the Fix panel) to choose it: its name shows, and a
+  yellow turning handle if something hangs from it. Turn a hip and the body above it turns. Turn a
+  shoulder, elbow or knee and the rest of that limb turns. What moves is marked where it ends up.
+  Where each joint goes: `docs/where-joints-go.md`.
+- Playing: each frame's racket and body are worked out once (your keys, Finish's in-betweens, the
+  3D), then a layer timed by the video's own clock (`AVSynchronizedLayer`) switches them in frame by
+  frame. The app draws nothing while it plays, so it can't fall behind.
+- The camera's fitted once per clip, off the main thread (it was fitted on every redraw, which made
+  dragging the timeline slow).
+- The floating panel has two rows, sized to what's in it, and drags from any empty part of it.
 
 ### The other hand
 
