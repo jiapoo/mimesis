@@ -176,6 +176,13 @@ struct StagePane: View {
     }
     /// Rows of Fix's Keys list chosen (their times), to delete together.
     @State private var fixKeysChosen: Set<Double> = []
+    /// The row chosen last (a click, or ⌘-click): Shift-click chooses from it to the row clicked.
+    @State private var fixKeysAnchor: Double?
+    /// The row of the Keys list opened (Edit): what was set there, to delete one by one.
+    @State private var fixKeyOpen: Double?
+    /// Asked before it's done: finding again (clears every edit) or deleting the chosen keys.
+    private enum FixAsk: Equatable { case findBody, findRacket, delete(Set<Double>) }
+    @State private var fixAsk: FixAsk?
     /// The body's layers as they were when last worked into the racket's path (Finish).
     @State private var fixBodyStamp = 0
     @AppStorage(MimesisSettings.fixShowsJointsKey) private var jointsByDefault = false
@@ -419,6 +426,26 @@ struct StagePane: View {
         // (The keys only change the frames between them: the path drawn again, nothing worked out again.)
         .onChange(of: fixKeysState) { _, _ in fixRetrail() }
         // Editing on the video: ⌘Z and ⇧⌘Z take its steps first (then the history's).
+        .alert(fixAskTitle, isPresented: Binding(get: { fixAsk != nil }, set: { if !$0 { fixAsk = nil } })) {
+            Button(fixAskButton, role: .destructive) {
+                let ask = fixAsk
+                fixAsk = nil
+                switch ask {
+                case .findBody: trackAgain()
+                case .findRacket: findRacket()
+                case let .delete(times):
+                    #if DEBUG
+                    if let index = fixing, comparison.clips.indices.contains(index) { fixDeleteRows(comparison.clips[index], times) }
+                    #else
+                    _ = times
+                    #endif
+                case nil: break
+                }
+            }
+            Button("Cancel", role: .cancel) { fixAsk = nil }
+        } message: {
+            Text(fixAskMessage)
+        }
         .onChange(of: fixHeadDrafts.keys.sorted()) { _, times in
             for (i, clip) in comparison.clips.enumerated() { clip.fixDrafts = i == fixing ? times : [] }
         }
@@ -439,6 +466,74 @@ struct StagePane: View {
         #endif
     }
 
+    private var fixAskTitle: String {
+        switch fixAsk {
+        case .findBody: "Find the body again?"
+        case .findRacket: "Find the racket again?"
+        case let .delete(times)?: "Delete \(times.count) key frame\(times.count == 1 ? "" : "s")?"
+        case nil: ""
+        }
+    }
+    private var fixAskButton: String {
+        switch fixAsk { case .delete?: "Delete"; case nil: "OK"; default: "Clear and find" }
+    }
+    private var fixAskMessage: String {
+        switch fixAsk {
+        case .findBody, .findRacket:
+            "Every edit is cleared: the racket set on the video and in 3D, and the joints set on the body. ⌘Z brings them back."
+        case .delete?: "Everything set at them goes: the racket on the video and in 3D, and the joints. ⌘Z brings it back."
+        case nil: ""
+        }
+    }
+
+    /// The mark for joints set by hand: a blue dot, in Body's list, the Keys list and on the timeline alike.
+    static let bodyMark = Color(red: 0.3, green: 0.6, blue: 1)
+
+    /// Whether anything's set by hand on the clip: racket keys (on the video or in 3D), hidden keys, marks,
+    /// joints set, or frames put right on the video and not finished.
+    private func hasEdits(_ clip: Clip) -> Bool {
+        !clip.racketKeys.isEmpty || !clip.racketHiddenKeys.isEmpty || !clip.racketMarks.isEmpty || !clip.hiddenJoints.isEmpty
+            || clip.layers.contains { !$0.racket.isEmpty || !$0.joints.isEmpty || !$0.fingers.isEmpty || $0.spans.contains { !isHand($0, clip) } }
+            || fixDraftsOn(clip)
+    }
+
+    /// Whether the clip has frames put right on the video and not finished (Fix mode, debug builds).
+    private func fixDraftsOn(_ clip: Clip) -> Bool {
+        #if DEBUG
+        return (fixing.map { comparison.clips.indices.contains($0) && comparison.clips[$0] === clip } ?? false) && !fixHeadDrafts.isEmpty
+        #else
+        return false
+        #endif
+    }
+
+    /// Everything set by hand on the clip taken away (finding again starts from nothing): the racket's
+    /// keys (on the video and in 3D), hidden keys, marks, the joints set, and what's on the video and not
+    /// finished. The grip and the other hand stay. (⌘Z brings it back.)
+    private func clearEdits(_ clip: Clip) {
+        clip.racketKeys = []
+        clip.racketSmoothFrom = []
+        clip.racketHiddenKeys = []
+        clip.racketVideoKeys = []
+        clip.racketMarks = []
+        clip.hiddenJoints = []
+        var layers = clip.layers
+        for i in layers.indices {
+            layers[i].racket = []
+            layers[i].joints = [:]
+            layers[i].fingers = [:]
+            layers[i].spans = layers[i].spans.filter { isHand($0, clip) }
+        }
+        if layers != clip.layers { clip.layers = layers }
+        #if DEBUG
+        if let index = fixing, comparison.clips.indices.contains(index), comparison.clips[index] === clip {
+            fixHeadDrafts = [:]
+            fixRigApplied = [:]
+            fixKeysChosen = []
+            fixKeyOpen = nil
+        }
+        #endif
+    }
+
     /// Each clip's body steadied for the hand chosen to grip (nil: the busier hand).
     private func steadyForGrips() {
         for item in loaded { item.clip.motion?.steady(gripping: grips[item.index], smoothing: item.clip.bodySmooth) }
@@ -450,6 +545,7 @@ struct StagePane: View {
         for item in loaded {
             let clip = item.clip
             guard let url = clip.url else { continue }
+            clearEdits(clip)
             clip.motion?.cancel()
             clip.motion = MotionTrack(url: url, range: clip.trimStart...max(clip.trimStart + 0.01, clip.end),
                                       fps: Double(clip.engine.fps > 0 ? clip.engine.fps : 30),
@@ -1178,6 +1274,7 @@ struct StagePane: View {
     private func findRacket() {
         guard let character = BodyCharacter.mannequin else { return }
         let clips = racketFindable
+        for item in clips { clearEdits(item.clip) }
         findNote = nil
         findTask = Task { @MainActor in
             defer { finding = nil; findTask = nil }
@@ -2198,10 +2295,10 @@ struct StagePane: View {
                     .disabled(clip.foundRacket.isEmpty || keyed)
                     .help("Add the frame shown to the keys, the racket as the path has it now (K). Then turn it with the rings, the angles or the spot, or drag its dot on the stage: the frames between keys follow.")
                 if !fixKeysChosen.isEmpty {
-                    Button { fixDeleteRows(clip, fixKeysChosen) } label: { Label("Delete \(fixKeysChosen.count)", systemImage: "trash").font(.caption2.weight(.semibold)) }
+                    Button { fixAsk = .delete(fixKeysChosen) } label: { Label("Delete \(fixKeysChosen.count)", systemImage: "trash").font(.caption2.weight(.semibold)) }
                         .buttonStyle(ChipStyle(active: true))
                         .fixedSize()
-                        .help("Delete the chosen rows (⌫): their racket keys, the joints set there, hidden keys, and what's set on the video there and not applied. ⌘Z brings them back.")
+                        .help("Delete the chosen key frames (⌫, asked first): everything set at them. ⌘Z brings them back.")
                     Button { fixKeysChosen = [] } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain)
                         .help("Choose none.")
@@ -2209,9 +2306,9 @@ struct StagePane: View {
                     Button { fixKeysChosen = Set(fixKeyRows(clip).map(\.time)) } label: { Image(systemName: "checklist") }
                         .buttonStyle(.plain)
                         .disabled(fixKeyRows(clip).isEmpty)
-                        .help("Choose every row, to delete them together.")
+                        .help("Choose every row, to delete them together (or ⌘-click rows, Shift-click for a run of them).")
                 }
-                Button { if fixKeysChosen.isEmpty { fixDeletePoint(clip, at: fixTime(clip)) } else { fixDeleteRows(clip, fixKeysChosen) } } label: { Image(systemName: "minus") }
+                Button { if fixKeysChosen.isEmpty { fixDeletePoint(clip, at: fixTime(clip)) } else { fixAsk = .delete(fixKeysChosen) } } label: { Image(systemName: "minus") }
                     .buttonStyle(ChipStyle(active: false))
                     .fixedSize()
                     .keyboardShortcut(.delete, modifiers: [])
@@ -2224,70 +2321,11 @@ struct StagePane: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(fixKeyRows(clip), id: \.time) { row in
-                let here = abs(row.time - t) < half
-                HStack(alignment: .top, spacing: 4) {
-                fixKeyChooser(row.time).padding(.top, 4)
-                VStack(alignment: .leading, spacing: 4) {
-                if row.video && row.racket == nil {
-                    // Put right on the video, not applied yet.
-                    Button { fixSeek(clip, to: row.time) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "diamond.fill").font(.system(size: 8)).foregroundStyle(.orange)
-                            Text(String(format: "%.3f s", row.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
-                            Text("racket on video · not applied").font(.caption2).foregroundStyle(.orange).lineLimit(1)
-                            Spacer(minLength: 18)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .overlay(alignment: .trailing) {
-                        Button { fixDeleteRows(clip, [row.time]) } label: { Image(systemName: "xmark.circle") }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Theme.secondary)
-                            .help("Forget what's set on the video at this frame (not applied yet).")
-                    }
-                    .padding(.vertical, 2)
-                    .padding(.horizontal, 6)
-                    .background(here ? Color.orange.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
-                    .help("The racket put right on the video here, not applied yet: Apply (by Edit on video) makes it a key. Click to go there.")
-                } else if let k = row.racket {
-                let key = keys[k]
-                let smooth = clip.racketSmoothFrom.contains { abs($0 - key.time) < half }
-                Button { fixSeek(clip, to: key.time) } label: {
-                    HStack(spacing: 6) {
-                        let fromVideo = clip.racketVideoKeys.contains { abs($0 - key.time) < half }
-                        Image(systemName: fromVideo ? "diamond.fill" : "triangle.fill").font(.system(size: fromVideo ? 8 : 7))
-                            .foregroundStyle(fromVideo ? Color.orange : Color.yellow)
-                            .help(fromVideo ? "A key made on the video." : "A key set in 3D.")
-                        Text(String(format: "%.3f s", key.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
-                        Text(fixKeyWords(row.joints, racket: true) + (row.video ? " · changed on video" : "")).font(.caption2).foregroundStyle(row.video ? .orange : here ? .white : Theme.secondary).lineLimit(2)
-                        Spacer(minLength: 18)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .overlay(alignment: .trailing) {
-                    HStack(spacing: 6) {
-                        Button { fixHideRow(clip, at: key.time) } label: { Image(systemName: "eye") }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Theme.secondary)
-                            .help("Hide this key (and the joints set here): the path goes from the key before it to the key after as if it weren't there. Click again to show it.")
-                        Button {
-                            clip.racketKeys.removeAll { abs($0.time - key.time) < half }
-                            clip.racketSmoothFrom.removeAll { abs($0 - key.time) < half }
-                            fixDeleteJoints(clip, at: key.time)
-                        } label: { Image(systemName: "xmark.circle") }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Theme.secondary)
-                            .help("Delete this key: the racket there goes back to what was detected, and the joints set here to as found.")
-                    }
-                }
-                .padding(.vertical, 2)
-                .padding(.horizontal, 6)
-                .background(here ? Theme.accent.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
-                .help("Go to this key's frame: the timeline moves there.")
+                fixKeyRow(clip, row, rows: fixKeyRows(clip))
                 // How the racket goes from this key to the next.
-                if k + 1 < keys.count {
+                if let k = row.racket, k + 1 < keys.count {
+                    let key = keys[k]
+                    let smooth = clip.racketSmoothFrom.contains { abs($0 - key.time) < half }
                     let inside = t > key.time + half && t < keys[k + 1].time - half
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.down").font(.system(size: 8)).foregroundStyle(Theme.secondary)
@@ -2308,72 +2346,145 @@ struct StagePane: View {
                     .padding(.leading, 14)
                     .padding(.trailing, 6)
                 }
-                } else if row.joints.isEmpty {
-                    // A hidden key: kept, left out of the path (the racket's, the joints', or both).
-                    let key = row
-                    Button { fixSeek(clip, to: key.time) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "diamond").font(.system(size: 8)).foregroundStyle(Theme.secondary)
-                            Text(String(format: "%.3f s", key.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
-                                .foregroundStyle(Theme.secondary)
-                            Text(fixKeyWords(row.shut, racket: row.hidden != nil) + " · hidden").font(.caption2).foregroundStyle(Theme.secondary).lineLimit(2)
-                            Spacer(minLength: 18)
-                        }
-                        .contentShape(Rectangle())
+            }
+        }
+    }
+
+    /// One row of the Keys list: its time, a shape for each kind of edit there (the racket on the video,
+    /// orange diamond; in 3D, yellow triangle; joints, blue dot; grey while hidden), the eye, and Edit
+    /// (what's set there below, each to delete). Click: go there; ⌘-click: choose it too; Shift-click:
+    /// choose from the last one chosen to it.
+    @ViewBuilder private func fixKeyRow(_ clip: Clip, _ row: (time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool),
+                                        rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool)]) -> some View {
+        let half = halfFrame(clip), t = now(clip)
+        let here = abs(row.time - t) < half
+        let chosen = fixKeysChosen.contains(row.time)
+        let open = fixKeyOpen.map { abs($0 - row.time) < half } ?? false
+        let videoKey = row.racket != nil && clip.racketVideoKeys.contains { abs($0 - row.time) < half }
+        let twoD = row.video || videoKey, threeD = row.racket != nil && !videoKey
+        let hiddenOnly = row.racket == nil && row.joints.isEmpty && !row.video
+        VStack(alignment: .leading, spacing: 3) {
+            Button { fixKeyClick(clip, row.time, rows: rows) } label: {
+                HStack(spacing: 6) {
+                    Text(String(format: "%.3f s", row.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
+                        .foregroundStyle(hiddenOnly ? Theme.secondary : .white)
+                    HStack(spacing: 3) {
+                        if twoD { Image(systemName: row.video ? "diamond" : "diamond.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.orange) }
+                        if threeD { Image(systemName: "triangle.fill").font(.system(size: 7)).foregroundStyle(.yellow) }
+                        if !row.joints.isEmpty { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Self.bodyMark) }
+                        if row.hidden != nil || !row.shut.isEmpty { Image(systemName: "eye.slash").font(.system(size: 7)).foregroundStyle(Theme.secondary) }
                     }
-                    .buttonStyle(.plain)
-                    .overlay(alignment: .trailing) {
-                        HStack(spacing: 6) {
-                            Button { fixHideRow(clip, at: key.time) } label: { Image(systemName: "eye.slash") }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Theme.accent)
-                                .help("Show this key again: the movement goes through it once more.")
-                            Button {
-                                clip.racketHiddenKeys.removeAll { abs($0.time - key.time) < half }
-                                clip.racketSmoothFrom.removeAll { abs($0 - key.time) < half }
-                                clip.hiddenJoints.removeAll { abs($0.time - key.time) < half }
-                            } label: { Image(systemName: "xmark.circle") }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Theme.secondary)
-                                .help("Delete this hidden key for good.")
-                        }
-                    }
-                    .padding(.vertical, 2)
-                    .padding(.horizontal, 6)
-                    .background(here ? Theme.accent.opacity(0.15) : Color.white.opacity(0.02), in: RoundedRectangle(cornerRadius: 5))
-                    .help("A hidden key: the movement leaves it out, from the key before to the key after. Click to go to its frame.")
-                } else {
-                    // A frame where only joints are set.
-                    Button { fixSeek(clip, to: row.time) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Self.bodyMark)
-                            Text(String(format: "%.3f s", row.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
-                            Text(fixKeyWords(row.joints, racket: false)).font(.caption2).foregroundStyle(here ? .white : Theme.secondary).lineLimit(2)
-                            Spacer(minLength: 18)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .overlay(alignment: .trailing) {
-                        HStack(spacing: 6) {
-                            Button { fixHideRow(clip, at: row.time) } label: { Image(systemName: "eye") }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Theme.secondary)
-                                .help("Hide this key: the joints go from their keys before to their keys after as if it weren't there. Click again to show it.")
-                            Button { fixDeleteJoints(clip, at: row.time) } label: { Image(systemName: "xmark.circle") }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Theme.secondary)
-                                .help("Take the joints set at this frame away: they're as found here again.")
-                        }
-                    }
-                    .padding(.vertical, 2)
-                    .padding(.horizontal, 6)
-                    .background(here ? Theme.accent.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
-                    .help("Joints set by hand at this frame (no racket key): click to go there.")
+                    Spacer(minLength: 40)
                 }
-                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 6) {
+                    if row.racket != nil || !row.joints.isEmpty || row.hidden != nil || !row.shut.isEmpty {
+                        let shut = row.racket == nil && row.joints.isEmpty
+                        Button { fixHideRow(clip, at: row.time) } label: { Image(systemName: shut ? "eye.slash" : "eye") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(shut ? Theme.accent : Theme.secondary)
+                            .help(shut ? "Show this key again: the movement goes through it once more."
+                                       : "Hide this key: the movement goes from the key before to the key after as if it weren't there. Click again to show it.")
+                    }
+                    Button { fixKeyOpen = open ? nil : row.time } label: { Image(systemName: open ? "pencil.circle.fill" : "pencil.circle") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(open ? Theme.accent : Theme.secondary)
+                        .help(open ? "Close what's set here." : "Edit: what's set at this frame (the racket on the video, in 3D, the body), each to delete, or the whole key frame.")
                 }
             }
+            .padding(.vertical, 2)
+            .padding(.horizontal, 6)
+            .background(chosen ? Theme.accent.opacity(0.45) : here ? Theme.accent.opacity(0.2) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+            .help("Click: go to this frame. ⌘-click: choose it too; Shift-click: choose the rows from the last chosen to it. Then ⌫ deletes them (asked first).")
+            if open { fixKeyDetails(clip, row, twoD: twoD, videoKey: videoKey, threeD: threeD) }
+        }
+    }
+
+    /// What's set at a row's frame, each to delete: the racket on the video, the racket in 3D, the body's
+    /// joints, what's hidden; and the whole key frame.
+    private func fixKeyDetails(_ clip: Clip, _ row: (time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool),
+                                            twoD: Bool, videoKey: Bool, threeD: Bool) -> some View {
+        let half = halfFrame(clip), time = row.time
+        let near = { (x: Double) in abs(x - time) < half }
+        func line(_ shape: String, _ color: Color, _ words: String, help: String, delete: @escaping () -> Void) -> some View {
+            HStack(spacing: 6) {
+                Image(systemName: shape).font(.system(size: 8, weight: .bold)).foregroundStyle(color).frame(width: 10)
+                Text(words).font(.caption2).foregroundStyle(.white).lineLimit(2)
+                Spacer()
+                Button(action: delete) { Image(systemName: "trash") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.secondary)
+                    .help(help)
+            }
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            if twoD {
+                line(row.video ? "diamond" : "diamond.fill", .orange,
+                     row.video ? "Racket on video · not finished" : "Racket on video (a key)",
+                     help: row.video ? "Delete what's set on the video here (not finished yet)." : "Delete this 2D racket edit: its key goes, the racket there follows the path between the other keys.") {
+                    if fixHeadDrafts.keys.contains(where: near) {
+                        fixDraftStep()
+                        for key in fixHeadDrafts.keys where near(key) { fixHeadDrafts[key] = nil }
+                    }
+                    if videoKey {
+                        clip.racketKeys.removeAll { near($0.time) }
+                        clip.racketSmoothFrom.removeAll(where: near)
+                        clip.racketVideoKeys.removeAll(where: near)
+                    }
+                }
+            }
+            if threeD {
+                line("triangle.fill", .yellow, "Racket in 3D (a key)",
+                     help: "Delete this 3D racket edit: its key goes, the racket there follows the path between the other keys.") {
+                    clip.racketKeys.removeAll { near($0.time) }
+                    clip.racketSmoothFrom.removeAll(where: near)
+                }
+            }
+            if !row.joints.isEmpty {
+                line("circle.fill", Self.bodyMark, "Body: " + row.joints.joined(separator: ", "),
+                     help: "Delete the body edit here: the joints set at this frame are as found again.") {
+                    fixDeleteJoints(clip, at: time)
+                }
+            }
+            if row.hidden != nil || !row.shut.isEmpty {
+                line("eye.slash", Theme.secondary, "Hidden: " + fixKeyWords(row.shut, racket: row.hidden != nil),
+                     help: "Delete what's hidden here for good.") {
+                    clip.racketHiddenKeys.removeAll { near($0.time) }
+                    clip.hiddenJoints.removeAll { near($0.time) }
+                }
+            }
+            Button { fixDeleteRows(clip, [time]); fixKeyOpen = nil } label: { Label("Delete key frame", systemImage: "trash").font(.caption2.weight(.semibold)) }
+                .buttonStyle(ChipStyle(active: false))
+                .fixedSize()
+                .help("Delete the whole key frame: everything set here (the racket on the video and in 3D, the body). ⌘Z brings it back.")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 3)
+    }
+
+    /// A click on a row of the Keys list: go there (and choose it alone); ⌘: choose it too or leave it out;
+    /// Shift: choose every row from the last chosen to it.
+    private func fixKeyClick(_ clip: Clip, _ time: Double, rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool)]) {
+        #if os(macOS)
+        let flags = NSEvent.modifierFlags
+        let command = flags.contains(.command), shift = flags.contains(.shift)
+        #else
+        let command = false, shift = false
+        #endif
+        if shift, let anchor = fixKeysAnchor {
+            let (a, b) = (min(anchor, time), max(anchor, time))
+            fixKeysChosen.formUnion(rows.map(\.time).filter { $0 >= a && $0 <= b })
+        } else if command {
+            if fixKeysChosen.contains(time) { fixKeysChosen.remove(time) } else { fixKeysChosen.insert(time) }
+            fixKeysAnchor = time
+        } else {
+            fixKeysChosen = []
+            fixKeysAnchor = time
+            fixSeek(clip, to: time)
         }
     }
 
@@ -2427,17 +2538,6 @@ struct StagePane: View {
             for key in fixHeadDrafts.keys where near(key) { fixHeadDrafts[key] = nil }
         }
         fixKeysChosen = []
-    }
-
-    /// A row's circle: chosen with others, to delete them together.
-    private func fixKeyChooser(_ time: Double) -> some View {
-        let on = fixKeysChosen.contains(time)
-        return Button { if on { fixKeysChosen.remove(time) } else { fixKeysChosen.insert(time) } } label: {
-            Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 11))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(on ? Theme.accent : Theme.secondary.opacity(0.6))
-        .help(on ? "Chosen: click to leave it out." : "Choose this row, with others, to delete them together (Delete chosen, or ⌫).")
     }
 
     /// What a key row says: the racket, and the joints set there by name.
@@ -3016,8 +3116,6 @@ struct StagePane: View {
         .padding(.vertical, 4)
     }
 
-    /// The mark for joints set by hand: a blue dot, in Body's list, the Keys list and on the timeline alike.
-    static let bodyMark = Color(red: 0.3, green: 0.6, blue: 1)
 
     /// The frames with joints set by hand (any layer that's on, not the hands' own stretches).
     private func fixBodyTimes(_ clip: Clip) -> [Double] {
@@ -5850,11 +5948,11 @@ struct StagePane: View {
                 .fixedSize()
                 .help("Turn each body to face the front as its stretch starts, so clips filmed from different sides compare. Off: as the camera saw them.")
             #if os(macOS)
-            Button(action: trackAgain) { Label(named ? "Again" : "", systemImage: "arrow.clockwise") }
+            Button { if loaded.contains(where: { hasEdits($0.clip) }) { fixAsk = .findBody } else { trackAgain() } } label: { Label(named ? "Again" : "", systemImage: "arrow.clockwise") }
                 .buttonStyle(ChipStyle(active: false))
                 .fixedSize()
                 .disabled(loaded.contains { if case .preparing = $0.clip.motion?.state { true } else { false } })
-                .help("Make the bodies in 3D again from the videos, as from new (with GEM-X, a few minutes for a few seconds of video). What was there before is replaced when the project is saved.")
+                .help("Make the bodies in 3D again from the videos, as from new (with GEM-X, a few minutes for a few seconds of video). Every edit is cleared (the racket's and the body's; ⌘Z brings them back). What was there before is replaced when the project is saved.")
             #endif
             #if DEBUG
             let fixable = loaded.filter { !$0.clip.racketSeen.isEmpty }
@@ -5897,13 +5995,13 @@ struct StagePane: View {
                         .fixedSize()
                         .help("Stop finding the racket in the video: what was found before stays.")
                 } else {
-                    Button(action: findRacket) { Label(named ? "Find racket" : "", systemImage: "viewfinder") }
+                    Button { if racketFindable.contains(where: { hasEdits($0.clip) }) { fixAsk = .findRacket } else { findRacket() } } label: { Label(named ? "Find racket" : "", systemImage: "viewfinder") }
                         .buttonStyle(ChipStyle(active: false))
                         .fixedSize()
                         .disabled(racketFindable.isEmpty)
                         .help(racketFindable.isEmpty
                               ? "Find the racket in the video: first find the body in 3D."
-                              : "Find the racket in the video and set it, every frame, as it's seen: the way it points, how far it leans towards or away from the camera and, where its strings show, which way they face. Kept apart from what you set by hand, which shows over it. About 10 seconds for each second of video.")
+                              : "Find the racket in the video and set it, every frame, as it's seen: the way it points, how far it leans towards or away from the camera and, where its strings show, which way they face. Every edit is cleared first (the racket's and the body's; ⌘Z brings them back); then it opens Edit on video. About 10 seconds for each second of video.")
                 }
                 let found = loaded.filter { !$0.clip.foundRacket.isEmpty }
                 if !found.isEmpty {

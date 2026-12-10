@@ -296,6 +296,22 @@ Only what was set by hand, no AI frames, no unsure ticks, one row each, stacked 
 - bottom: blue dot: joints set (hollow: changed since the last Finish). The same blue dot marks set
   joints in Body's list and the Keys list.
 
+### Finding again starts clean
+
+Find racket and Find body (Again) clear every edit first: the racket set on the video and in 3D, hidden
+keys and marks, the joints set. The grip and the other hand stay. If there are edits, it asks first;
+⌘Z brings them back.
+
+### Keys list: what's set, Edit, choose several
+
+- Each row: its time, then a shape for each kind set there: orange diamond (racket on video; hollow
+  while not finished), yellow triangle (racket in 3D), blue dot (body), an eye-slash for what's hidden.
+- No delete button on the row: the eye (hide) and **Edit** (pencil). Edit opens what's set there below
+  it: the 2D racket edit, the 3D racket edit, the body edit, what's hidden, each with its own trash, and
+  **Delete key frame**.
+- Click a row: go there. ⌘-click: choose it too; Shift-click: choose the rows from the last chosen to
+  it (or the list icon: all). ⌫ or **Delete N** deletes the chosen, after a warning; ⌘Z brings them back.
+
 ### Keys list: video edits, several at once (10 December 2026)
 
 - Frames put right on the video and not applied yet show in the Keys list (orange, "racket on video ·
