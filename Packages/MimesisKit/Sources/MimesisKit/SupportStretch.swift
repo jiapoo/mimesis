@@ -12,7 +12,7 @@ struct SupportStretch: Hashable, Codable, Sendable, Identifiable {
     /// Metres from where the racket hand holds it, towards the head; nil, where the wrist is at `start`.
     var along: Float?
     /// The fingers' shape (`HandGesture`'s raw value).
-    var shape: String = HandGesture.cupped.rawValue
+    var shape: String = HandGesture.wrap.rawValue
 
     /// How long the hand takes to come onto the racket, or to let go (seconds, either side of the stretch).
     static let ease = 0.12
@@ -26,7 +26,7 @@ struct SupportStretch: Hashable, Codable, Sendable, Identifiable {
         return Float(x * x * (3 - 2 * x))
     }
 
-    var gesture: HandGesture { HandGesture(rawValue: shape) ?? .cupped }
+    var gesture: HandGesture { HandGesture(rawValue: shape) ?? .wrap }
 }
 
 extension Array where Element == SupportStretch {

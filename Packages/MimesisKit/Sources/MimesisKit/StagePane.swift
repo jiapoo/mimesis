@@ -4478,7 +4478,7 @@ struct StagePane: View {
                 .buttonStyle(ChipStyle(active: false)).fixedSize()
                 .help(clip.supports.isEmpty ? "The other hand lets go at the frame shown: on the racket from the clip's start till here." : "The other hand lets go at the frame shown.")
         }
-        let shapes: [(HandGesture, String)] = [(.cupped, "Cupped"), (.open, "Flat"), (.pinch, "Pinch"), (.fist, "Fist"), (.spread, "Spread"),
+        let shapes: [(HandGesture, String)] = [(.wrap, "Round it"), (.cupped, "Cupped"), (.open, "Flat"), (.pinch, "Pinch"), (.fist, "Fist"), (.spread, "Spread"),
                                                (.point, "Point"), (.thumbUp, "Thumb up"), (.rest, "Rest")]
         // The hand's shapes, as Body's hand has them: on the racket (a stretch here), the stretch's
         // fingers; off it, the hand shaped at this frame.
@@ -4514,9 +4514,9 @@ struct StagePane: View {
                     ForEach(shapes, id: \.1) { shape, name in
                         Button(name) { if let index { clip.supports[index].shape = shape.rawValue } }
                     }
-                } label: { Text(shapes.first { $0.0 == stretch.gesture }?.1 ?? "Cupped").font(.caption) }
+                } label: { Text(shapes.first { $0.0 == stretch.gesture }?.1 ?? "Round it").font(.caption) }
                 .menuStyle(.borderlessButton).fixedSize()
-                .help("How the fingers sit on the racket the whole stretch (the hand's shapes for now; ones made for a racket later).")
+                .help("How the fingers sit on the racket the whole stretch: Round it (the usual: closed round the throat till they touch it), or one of the hand's shapes.")
                 Menu {
                     ForEach(places, id: \.1) { along, name in
                         Button(name) { if let index { clip.supports[index].along = along } }
