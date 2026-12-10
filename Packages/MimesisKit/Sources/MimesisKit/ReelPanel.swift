@@ -18,6 +18,8 @@ struct ReelPanel: View {
     var goToMoment: (Int, Bool) -> Void = { _, _ in }
     /// Where the reel's main view looks from now (to keep as a camera angle).
     var viewNow: () -> StageCamera = { StageCamera() }
+    /// Where the reel is now: which part, and how far into it.
+    var momentNow: () -> ReelTimeline.Moment? = { nil }
     /// Told when typing starts and stops in its fields (the timeline's plain keys wait meanwhile).
     var typing: (Bool) -> Void = { _ in }
     /// The field being typed in, if any.
@@ -601,15 +603,14 @@ struct ReelPanel: View {
                 Text("From \(Self.seconds(step.wrappedValue.start)) to \(Self.seconds(step.wrappedValue.end))")
                     .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                 Spacer()
-                Button("Start here") {
-                    step.wrappedValue.start = min(now, step.wrappedValue.end - 0.05)
-                    plan.wrappedValue.sort()
-                }
+                Button("Start here") { plan.wrappedValue.start(index, at: now) }
                 .buttonStyle(ChipStyle(active: false))
-                .help("The step starts at the moment shown.")
-                Button("End here") { step.wrappedValue.end = max(now, step.wrappedValue.start + 0.05) }
+                .help(plan.wrappedValue.stepBefore(index) == nil ? "The step starts at the moment shown."
+                      : "The step starts at the moment shown, and the step before ends there: this one starts where its camera ended, so the two run on as one.")
+                Button("End here") { plan.wrappedValue.end(index, at: now) }
                     .buttonStyle(ChipStyle(active: false))
-                    .help("The step ends at the moment shown.")
+                    .help(plan.wrappedValue.stepAfter(index) == nil ? "The step ends at the moment shown."
+                          : "The step ends at the moment shown, and the step after starts there, where this one's camera ends: the two run on as one.")
             }
             slider("Stops for", value: step.pause, in: 0...3, said: String(format: "%.1f s", step.wrappedValue.pause),
                    help: "How long the movement stops at the step's key moment, so the marks and the tip can be read. 0: it doesn't stop.")
@@ -832,10 +833,21 @@ struct ReelPanel: View {
             }
             HStack(spacing: 6) {
                 Text("Starts at").font(.caption.weight(.semibold))
-                if step.wrappedValue.camera == nil {
+                if step.wrappedValue.follows, let before = p.stepBefore(index) {
+                    Text("(where \(p.name(of: before)) ends)").font(.caption2).foregroundStyle(Theme.secondary)
+                } else if step.wrappedValue.camera == nil {
                     Text("(the reel's view)").font(.caption2).foregroundStyle(Theme.secondary)
                 }
                 Spacer()
+                if p.stepBefore(index) != nil {
+                    Button { step.wrappedValue.follows.toggle(); if step.wrappedValue.follows { step.wrappedValue.startAngle = nil } } label: {
+                        Image(systemName: step.wrappedValue.follows ? "link" : "link.badge.plus")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(step.wrappedValue.follows ? Theme.accent : Theme.secondary)
+                    .help(step.wrappedValue.follows ? "Joined to the step before: it starts where that one's camera ends. Click to give it a start of its own."
+                          : "Join to the step before: start where its camera ends, so the two run on as one.")
+                }
                 Button { goToMoment(index, false) } label: { Image(systemName: "eye") }
                     .buttonStyle(.plain)
                     .help("Go to the step's start: turning the view there sets where it starts.")
@@ -877,15 +889,54 @@ struct ReelPanel: View {
             }
             if moves {
                 HStack(spacing: 4) {
+                    Text("Way").font(.caption).foregroundStyle(Theme.secondary)
+                    Spacer()
+                    ForEach(ReelStep.Way.allCases) { way in
+                        Button(way.title) { step.wrappedValue.way = way }
+                            .buttonStyle(ChipStyle(active: step.wrappedValue.way == way))
+                            .help(way == .shorter ? "Round the body the shorter way from where it starts to where it ends."
+                                  : way == .left ? "Round the body to the left, from where it starts to where it ends (the same angle: all the way round)."
+                                  : "Round the body to the right, from where it starts to where it ends (the same angle: all the way round).")
+                    }
+                }
+                HStack(spacing: 4) {
                     Text("When").font(.caption).foregroundStyle(Theme.secondary)
                     Spacer()
-                    let whole = step.wrappedValue.endCamera == nil || step.wrappedValue.moveOver == .whole
+                    let over = step.wrappedValue.endCamera == nil ? ReelStep.MoveSpan.whole : step.wrappedValue.moveOver
                     Button("At the end") { plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].moveOver = .end }
-                        .buttonStyle(ChipStyle(active: !whole))
+                        .buttonStyle(ChipStyle(active: over == .end))
                         .help("The camera moves over the step's last seconds, after its stop.")
                     Button("All the step") { plan.wrappedValue.ownCamera(index); plan.wrappedValue.steps[index].moveOver = .whole }
-                        .buttonStyle(ChipStyle(active: whole))
+                        .buttonStyle(ChipStyle(active: over == .whole))
                         .help("The camera moves slowly over the whole step, from its start to its end.")
+                    Button("From–to") {
+                        plan.wrappedValue.ownCamera(index)
+                        if plan.wrappedValue.steps[index].moveOver != .between, let part = momentNow(), case .step(index) = part.part, part.length > 0 {
+                            // (Starting from what it does now.)
+                            let span = plan.wrappedValue.moveSpan(index, length: part.length)
+                            plan.wrappedValue.steps[index].moveFrom = span.from
+                            plan.wrappedValue.steps[index].moveTo = span.from + span.length
+                        }
+                        plan.wrappedValue.steps[index].moveOver = .between
+                    }
+                        .buttonStyle(ChipStyle(active: over == .between))
+                        .help("The camera moves between two moments of the step you set: play to where it should start moving and to where it should be there.")
+                }
+                if step.wrappedValue.endCamera != nil && step.wrappedValue.moveOver == .between {
+                    HStack(spacing: 6) {
+                        Text(String(format: "%.1f s to %.1f s into the step", step.wrappedValue.moveFrom, step.wrappedValue.moveTo))
+                            .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                        Spacer()
+                        let here: Double? = { if let m = momentNow(), case .step(index) = m.part { return m.local }; return nil }()
+                        Button("Moves from here") { if let here { step.wrappedValue.moveFrom = here; step.wrappedValue.moveTo = max(step.wrappedValue.moveTo, here + 0.1) } }
+                            .buttonStyle(ChipStyle(active: false))
+                            .disabled(here == nil)
+                            .help("The camera starts moving at the moment the reel's at now (in this step).")
+                        Button("There by here") { if let here { step.wrappedValue.moveTo = here; step.wrappedValue.moveFrom = min(step.wrappedValue.moveFrom, here - 0.1) } }
+                            .buttonStyle(ChipStyle(active: false))
+                            .disabled(here == nil)
+                            .help("The camera's at its end angle by the moment the reel's at now (in this step), and stays there.")
+                    }
                 }
                 if step.wrappedValue.endCamera != nil && step.wrappedValue.moveOver == .end {
                     slider("Takes", value: step.moveLength, in: 0.3...4, said: String(format: "%.1f s", step.wrappedValue.moveLength),

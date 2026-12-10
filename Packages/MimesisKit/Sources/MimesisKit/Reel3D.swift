@@ -183,9 +183,10 @@ struct ReelPlan: Codable, Hashable {
         return steps[i].tourLook(at: moment.local).apply(to: moved(i, at: moment))
     }
 
-    /// Where step `i`'s view looks from as it starts.
+    /// Where step `i`'s view looks from as it starts (following on: where the step before ends).
     func startCamera(of i: Int) -> StageCamera {
         guard steps.indices.contains(i) else { return camera.camera }
+        if steps[i].follows, let before = stepBefore(i) { return endCamera(of: before) ?? startCamera(of: before) }
         return saved(steps[i].startAngle)?.camera.camera ?? steps[i].camera?.camera ?? camera.camera
     }
 
@@ -204,6 +205,7 @@ struct ReelPlan: Codable, Hashable {
         } else {
             steps[i].camera = angle.camera
             steps[i].startAngle = id
+            steps[i].follows = false
         }
     }
 
@@ -232,21 +234,70 @@ struct ReelPlan: Codable, Hashable {
         return steps[i].move == .none ? nil : steps[i].move.apply(to: startCamera(of: i), at: 1)
     }
 
-    /// How far step `i`'s view has gone from its start towards its end at `moment` (0 to 1, not eased).
-    func moveShare(_ i: Int, at moment: ReelTimeline.Moment) -> Double {
-        guard steps.indices.contains(i) else { return 0 }
+    /// When step `i`'s view moves, in seconds into the step (in the reel), for a step `length` long.
+    func moveSpan(_ i: Int, length: Double) -> (from: Double, length: Double) {
+        guard steps.indices.contains(i) else { return (0, length) }
         let step = steps[i]
         // (Made before, with a `move`: over all of it.)
-        if step.endCamera == nil || step.moveOver == .whole { return moment.share }
-        let length = min(max(0.1, step.moveLength), max(0.1, moment.length))
-        return min(1, max(0, (moment.local - (moment.length - length)) / length))
+        if step.endCamera == nil || step.moveOver == .whole { return (0, max(0.01, length)) }
+        if step.moveOver == .between {
+            let from = min(max(0, step.moveFrom), max(0, length - 0.05))
+            return (from, max(0.05, min(length, step.moveTo) - from))
+        }
+        let span = min(max(0.1, step.moveLength), max(0.1, length))
+        return (length - span, span)
+    }
+
+    /// How far step `i`'s view has gone from its start towards its end at `moment` (0 to 1, not eased).
+    func moveShare(_ i: Int, at moment: ReelTimeline.Moment) -> Double {
+        let span = moveSpan(i, length: moment.length)
+        return min(1, max(0, (moment.local - span.from) / span.length))
+    }
+
+    /// The key step just before `i` (the one it can follow on from), if it's a key step too.
+    func stepBefore(_ i: Int) -> Int? {
+        guard steps.indices.contains(i), i > 0, steps[i].kind == .key, steps[i - 1].kind == .key else { return nil }
+        return i - 1
+    }
+
+    /// The key step just after `i`.
+    func stepAfter(_ i: Int) -> Int? {
+        guard steps.indices.contains(i), i + 1 < steps.count, steps[i].kind == .key, steps[i + 1].kind == .key else { return nil }
+        return i + 1
+    }
+
+    /// Step `i` starts at `t`: the step before now ends there, and this one starts where its camera
+    /// ended, so the two run on as one.
+    mutating func start(_ i: Int, at t: Double) {
+        guard steps.indices.contains(i) else { return }
+        steps[i].start = min(t, steps[i].end - 0.05)
+        if let before = stepBefore(i) {
+            steps[before].end = max(steps[before].start + 0.05, steps[i].start)
+            steps[i].follows = true
+            steps[i].startAngle = nil
+            steps[i].fade = false
+        }
+        sort()
+    }
+
+    /// Step `i` ends at `t`: the step after starts there, where this one's camera ends.
+    mutating func end(_ i: Int, at t: Double) {
+        guard steps.indices.contains(i) else { return }
+        steps[i].end = max(t, steps[i].start + 0.05)
+        if let after = stepAfter(i) {
+            steps[after].start = min(steps[i].end, steps[after].end - 0.05)
+            steps[after].follows = true
+            steps[after].startAngle = nil
+            steps[after].fade = false
+        }
+        sort()
     }
 
     /// Step `i`'s view at `moment`, as it moves from its start to its end (its tour not counted).
     func moved(_ i: Int, at moment: ReelTimeline.Moment) -> StageCamera {
         let start = startCamera(of: i)
         guard let end = endCamera(of: i) else { return start }
-        return ReelCamera.blend(start, end, Ease.inOut(moveShare(i, at: moment)))
+        return ReelCamera.blend(start, end, Ease.inOut(moveShare(i, at: moment)), way: steps[i].way)
     }
 
     /// Step `i`'s view set to look from `view` at `moment` (turned by hand there): its start, or its end
@@ -261,6 +312,7 @@ struct ReelPlan: Codable, Hashable {
         } else {
             steps[i].camera = ReelCamera(view)
             steps[i].startAngle = nil
+            steps[i].follows = false
         }
     }
 
@@ -285,6 +337,10 @@ struct ReelPlan: Codable, Hashable {
             steps[t].endCamera = end
             steps[t].moveOver = from.endCamera == nil && from.move != .none ? .whole : from.moveOver
             steps[t].moveLength = from.moveLength
+            steps[t].moveFrom = from.moveFrom
+            steps[t].moveTo = from.moveTo
+            steps[t].way = from.way
+            steps[t].follows = false
             steps[t].startAngle = saved(from.startAngle) == nil ? nil : from.startAngle
             steps[t].endAngle = end == nil || saved(from.endAngle) == nil ? nil : from.endAngle
             steps[t].move = .none
@@ -509,10 +565,16 @@ struct ReelCamera: Codable, Hashable {
         return String(format: "%.0f° · up %.0f° · %.1f m", round, c.pitch * 180 / .pi, c.distance)
     }
 
-    /// `t` of the way from `a` to `b` (0 to 1): round the shorter way, nearer by the same share each moment.
-    static func blend(_ a: StageCamera, _ b: StageCamera, _ t: Double) -> StageCamera {
+    /// `t` of the way from `a` to `b` (0 to 1): round the way asked (the shorter way, or round to the left
+    /// or the right, all the way round if they're the same), nearer by the same share each moment.
+    static func blend(_ a: StageCamera, _ b: StageCamera, _ t: Double, way: ReelStep.Way = .shorter) -> StageCamera {
         var turn = (b.yaw - a.yaw).truncatingRemainder(dividingBy: 2 * .pi)
-        if turn > .pi { turn -= 2 * .pi } else if turn < -.pi { turn += 2 * .pi }
+        switch way {
+        case .shorter: if turn > .pi { turn -= 2 * .pi } else if turn < -.pi { turn += 2 * .pi }
+        // (Round to the left: the yaw going down, as `ReelMove.orbitLeft`; the same angle, a whole turn.)
+        case .left: if turn > -0.001 { turn -= 2 * .pi }
+        case .right: if turn < 0.001 { turn += 2 * .pi }
+        }
         var c = a
         c.yaw = a.yaw + turn * t
         c.pitch = a.pitch + (b.pitch - a.pitch) * t
@@ -559,8 +621,27 @@ struct ReelStep: Codable, Hashable, Identifiable {
     /// nil, an angle of its own. (`camera` and `endCamera` keep a copy, should the angle be forgotten.)
     var startAngle: UUID?
     var endAngle: UUID?
+    /// Which way round the camera goes from its start to its end.
+    var way = Way.shorter
+    /// When it moves, set by hand (`MoveSpan.between`): seconds into the step, in the reel.
+    var moveFrom = 0.0
+    var moveTo = 1.0
+    /// Starts where the step before ends (its camera then too): the two run on as one.
+    var follows = false
 
-    enum MoveSpan: String, Codable, CaseIterable { case end, whole }
+    enum MoveSpan: String, Codable, CaseIterable { case end, whole, between }
+
+    enum Way: String, Codable, CaseIterable, Identifiable {
+        case shorter, left, right
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .shorter: "Shorter way"
+            case .left: "Round left"
+            case .right: "Round right"
+            }
+        }
+    }
 
     enum Kind: String, Codable { case key, opening, ending }
 
@@ -603,7 +684,7 @@ struct ReelStep: Codable, Hashable, Identifiable {
         return step
     }
 
-    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade, tour, kind, camera, endCamera, moveOver, moveLength, startAngle, endAngle }
+    private enum Keys: String, CodingKey { case id, start, end, title, subtitle, tip, marks, pause, pauseAt, speed, move, fade, tour, kind, camera, endCamera, moveOver, moveLength, startAngle, endAngle, way, moveFrom, moveTo, follows }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -627,6 +708,10 @@ struct ReelStep: Codable, Hashable, Identifiable {
         moveLength = try c.decodeIfPresent(Double.self, forKey: .moveLength) ?? 1.2
         startAngle = try c.decodeIfPresent(UUID.self, forKey: .startAngle)
         endAngle = try c.decodeIfPresent(UUID.self, forKey: .endAngle)
+        way = try c.decodeIfPresent(Way.self, forKey: .way) ?? .shorter
+        moveFrom = try c.decodeIfPresent(Double.self, forKey: .moveFrom) ?? 0
+        moveTo = try c.decodeIfPresent(Double.self, forKey: .moveTo) ?? 1
+        follows = try c.decodeIfPresent(Bool.self, forKey: .follows) ?? false
     }
 
     /// Where it stops, kept inside it.

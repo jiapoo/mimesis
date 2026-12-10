@@ -196,8 +196,10 @@ shown as an outline you fit onto the real one:
   unsure of. Nothing moves on by itself, and stepping isn't a step to undo.
 - **⌥ arrows** nudge the handle last taken a pixel.
 - The controls float in a panel over the picture (out of the timeline's way): drag it by its handle
-  (≡, on its left) wherever it's out of the way, and it stays there next time. In it: Racket, the frame steps, the eye (hide the racket at this frame: the path
-  goes by it), ↶ (back to what was detected), × (discard what's not applied), **Apply** (⌘↩), **Done**,
+  (≡, on its left) wherever it's out of the way, and it stays there next time. Frames set are kept as
+  you go from frame to frame (orange on the path; the panel says how many); **Apply** them all at once
+  from the Fix panel, by Edit on video (⌘↩), with × beside it to discard them. In the panel: Racket, the frame steps, the eye (hide the racket at this frame: the path
+  goes by it), ↶ (back to what was detected), **Done**,
   and zoom (or pinch; zoomed in, drag the empty picture to look round it).
 - ⌘Z / ⇧⌘Z undo and redo each drag or press here first; after Apply, ⌘Z takes the Apply back.
 - **Apply** makes a key at each frame set, just as drawn: pointed from the handle to the middle of the

@@ -240,6 +240,7 @@ struct StagePane: View {
                                   reelStep = plan.steps[step].id
                               },
                               viewNow: { reelCamera(clip, view: 0).wrappedValue },
+                              momentNow: { reelTimeline(clip).at(reelPlayer.time) },
                               typing: { comparison.typing = $0 },
                               close: {
                                   reelPlayer.stop()
@@ -3360,13 +3361,10 @@ struct StagePane: View {
                 .disabled(!edited && fixKeyAt(clip, t) == nil && !hidden)
                 .help(fixHeadDraft(clip, at: t) == nil ? "Restore this frame to what was detected (its key taken away, on Apply)." : "Undo what's been set at this frame and not applied yet.")
             Divider().frame(height: 14)
-            Button { fixDraftStep(); fixHeadDrafts = [:] } label: { Image(systemName: "xmark") }
-                .disabled(count == 0)
-                .help("Discard everything set and not applied yet (⌘Z brings it back).")
-            Button { fixApplyHeads(clip) } label: { Text(count == 0 ? "Apply" : "Apply \(count)").font(.caption.weight(.bold)) }
-                .disabled(count == 0)
-                .keyboardShortcut(.return, modifiers: [.command])
-                .help("Make the racket in 3D just as drawn at each frame set (a key each), and work the path again (⌘↩). The racket you drew then shows dashed by the 3D that came of it.")
+            if count > 0 {
+                Text("\(count) set").font(.caption2.weight(.bold)).foregroundStyle(.orange)
+                    .help("Frames set on the video and not applied yet: they're kept as you go from frame to frame (orange on the path). Apply them all at once from the Fix panel, by Edit on video (⌘↩).")
+            }
             Button { fixHeadEditing = false } label: { Text("Done").font(.caption.weight(.semibold)) }
                 .help("Back to the 3D (what's not applied stays till you Apply or Discard).")
         }
@@ -3561,7 +3559,14 @@ struct StagePane: View {
                     .help(fixHeadEditing ? "Back to the 3D (what's not applied stays till you Apply or Discard)."
                                          : "Put the racket right on the video, frame by frame: the video takes the stage, the racket's drawn over the picture with handles for where the hand holds it, the middle of its head and the edge of its head (its face). Nothing's worked out till Apply.")
                 if !fixHeadDrafts.isEmpty {
-                    Text("\(fixHeadDrafts.count) not applied").font(.caption2).foregroundStyle(.orange)
+                    Button { fixApplyHeads(clip) } label: { Text("Apply \(fixHeadDrafts.count)").font(.caption.weight(.bold)) }
+                        .buttonStyle(ChipStyle(active: true))
+                        .fixedSize()
+                        .keyboardShortcut(.return, modifiers: [.command])
+                        .help("Make the racket in 3D just as drawn at every frame set on the video (a key each), and work the path again (⌘↩). The racket you drew then shows dashed by the 3D that came of it.")
+                    Button { fixDraftStep(); fixHeadDrafts = [:] } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .help("Discard everything set on the video and not applied yet (⌘Z brings it back).")
                 }
             }
             fixPictureView(clip, mark: mark)
@@ -4228,8 +4233,8 @@ struct StagePane: View {
                     .fixedSize()
                 if case .step(let i) = timeline.at(reelPlayer.time)?.part, plan.steps.indices.contains(i) {
                     let moves = plan.endCamera(of: i) != nil
-                    let throughout = plan.steps[i].endCamera == nil || plan.steps[i].moveOver == .whole
-                    Label(moves ? (throughout ? "Moves throughout" : "Moves at the end") : "Still",
+                    let over = plan.steps[i].endCamera == nil ? ReelStep.MoveSpan.whole : plan.steps[i].moveOver
+                    Label(moves ? (over == .whole ? "Moves throughout" : over == .end ? "Moves at the end" : "Moves part way") : "Still",
                           systemImage: moves ? "video.badge.waveform" : "camera")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.8))
@@ -4339,9 +4344,8 @@ struct StagePane: View {
                                     }
                                     .help("\(plan.name(of: i))'s camera starts at \(ReelCamera.said(start))\(plan.steps[i].camera == nil ? String(localized: " (the reel's own view)") : ""). Click to go to its start: turning the view there sets it.")
                                     if let end = plan.endCamera(of: i) {
-                                        let whole = plan.steps[i].endCamera == nil || plan.steps[i].moveOver == .whole
-                                        let length = whole ? part.length : min(part.length, plan.steps[i].moveLength)
-                                        let from = part.start + part.length - length
+                                        let span = plan.moveSpan(i, length: part.length)
+                                        let length = span.length, from = part.start + span.from
                                         HStack(spacing: 3) {
                                             Image(systemName: "arrow.right").font(.system(size: 8, weight: .black))
                                             if w * length / total > 70 { Text(plan.saved(plan.steps[i].endAngle)?.name ?? ReelCamera.said(end)).font(.system(size: 8, weight: .semibold).monospacedDigit()).lineLimit(1) }
