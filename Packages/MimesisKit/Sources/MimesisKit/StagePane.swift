@@ -536,7 +536,7 @@ struct StagePane: View {
         case .findBody, .findRacket:
             "Every edit is cleared: the racket set on the video and in 3D, and the joints set on the body. ⌘Z brings them back."
         case .delete?: "Everything set at them goes: the racket on the video and in 3D, and the joints. ⌘Z brings it back."
-        case .clearMade?: "What Finish and Make 3D worked out goes: the body back to as the AI found it, the racket back to as detected. Your 2D keys (racket and body) and anything you set in 3D yourself stay. ⌘Z brings it back."
+        case .clearMade?: "What Finish and Make 3D worked out goes, and the racket's taken away: the 3D body back to as the AI found it, with your own edits. Make 3D brings the racket back. Your 2D keys (racket and body) and anything you set in 3D yourself stay. ⌘Z brings it back."
         case nil: ""
         }
     }
@@ -3213,6 +3213,21 @@ struct StagePane: View {
                                 .help("\(Self.jointWords(m.joint)): click to choose it, drag to where it really is in the picture" + (marked ? " (marked: double-click to unmark)." : "."))
                         }
                     }
+                    // (A joint's name, clicked: that joint chosen.)
+                    ForEach(Self.markable, id: \.joint) { m in
+                        if let q = points[m.joint.rawValue], fixBodyNames || m.joint == picked {
+                            let p = view(q), chosen = m.joint == picked
+                            let words = chosen ? Self.jointWords(m.joint) : Self.jointShort(m.joint)
+                            let right = !m.joint.rawValue.hasPrefix("left")
+                            let w = CGFloat(words.count) * (chosen ? 8.5 : 7.5) * unit + 6 * unit, h = 16 * unit
+                            Color.clear
+                                .frame(width: w, height: h)
+                                .contentShape(Rectangle())
+                                .position(x: p.x + (right ? 10 * unit + w / 2 - 3 * unit : -10 * unit - w / 2 + 3 * unit), y: p.y - 8 * unit)
+                                .onTapGesture { fixBodyPick = m.joint.rawValue }
+                                .help("Choose the \(Self.jointWords(m.joint).lowercased()).")
+                        }
+                    }
                     // The chosen joint's turning handle: turns what hangs from it round it.
                     if let picked, !Self.hangingFrom(picked).isEmpty, let q = still[picked.rawValue] {
                         let centre = view(q)
@@ -3310,6 +3325,7 @@ struct StagePane: View {
                 default:
                     if Self.isOut(clip.racketMarks.first { abs($0.time - t) < half && !$0.kind.isBeside }?.kind) { break }
                     if let r = fixInBetweenAt(clip, t) { frame.racket = r; break }
+                    if !clip.showsFoundRacket { break }
                     if let raw {
                         let fit = fixFit(raw, clip, at: t), v = travel(clip, at: t)
                         if fit.usable { frame.racket = fixRigBase(clip, at: t, fit: fit, shift: SIMD3(v.x, v.y, v.z))?.rig }
@@ -3803,7 +3819,7 @@ struct StagePane: View {
     /// key.)
     /// Whether Finish or Make 3D left anything worked out.
     private func fixHasMade(_ clip: Clip) -> Bool {
-        clip.layers.contains { $0.name == Clip.madeLayer } || !clip.racketVideoKeys.isEmpty || !fixInBetween.isEmpty || !fixBodyBetween.isEmpty
+        clip.layers.contains { $0.name == Clip.madeLayer } || !clip.racketVideoKeys.isEmpty || (clip.showsFoundRacket && !clip.foundRacket.isEmpty) || !fixInBetween.isEmpty || !fixBodyBetween.isEmpty
             || !clip.fix2DDone.isEmpty || !clip.fix2DBodyDone.isEmpty
     }
 
@@ -3827,9 +3843,12 @@ struct StagePane: View {
         clip.fix3DError = [:]; clip.fix3DBodyError = [:]
         fixInBetween = [:]; fixBodyBetween = [:]
         fixPlayStamp = ""
+        // (The racket taken away: the 3D's body as the AI found it with your own edits, the other hand not
+        // reaching for a racket; on the video only your 2D keys. Make 3D brings it back.)
+        clip.showsFoundRacket = false
         if !clip.racketSeen.isEmpty { resolveRacket() } else { fixRetrail() }
         Self.fixLog.notice("Clear results: Make 3D's layer and \(made.count) racket keys made from 2D gone; 2D keys kept")
-        say2D("Cleared what was worked out: the body as the AI found it, the racket as detected. Your 2D keys stay.")
+        say2D("Cleared what was worked out: the racket taken away, the body as the AI found it (with your own edits). Your 2D keys stay; Make 3D brings the racket back.")
     }
 
     private func fixMake3D(_ clip: Clip) {
@@ -3842,6 +3861,7 @@ struct StagePane: View {
             clip.layers.removeAll { $0.name == Clip.madeLayer }
             clip.layer = chosen.flatMap { id in clip.layers.firstIndex { $0.id == id } } ?? 0
         }
+        clip.showsFoundRacket = true
         let body = fixSolveBody(clip)
         clip.fix3DBodyDone = clip.bodyDrafts
         fixApplyHeads(clip)
@@ -3932,10 +3952,13 @@ struct StagePane: View {
             let hidden: Bool = { if case .hidden? = draft { return true }; return Self.isOut(clip.racketMarks.first { abs($0.time - t) < half && !$0.kind.isBeside }?.kind) && draft == nil }()
             let rig: RacketRig2D? = { if case let .rig(r, _)? = draft { return r }; return fixInBetweenAt(clip, t) ?? base?.rig }()
             let edited: Bool = { if case .rig? = draft { return true }; return false }()
+            // (Racket taken away (Clear results): where there's no key or in-between, the 3D's racket only
+            // faint, to start a key from.)
+            let ghost = !edited && !clip.showsFoundRacket && fixInBetweenAt(clip, t) == nil
             let others: [RacketRig2D] = near.compactMap { u in
                 if case let .rig(r, _)? = fixHeadDraft(clip, at: u) { return r }
                 if let r = fixInBetweenAt(clip, u) { return r }
-                return fixRigBase(clip, at: u, fit: fit, shift: shifted(u))?.rig
+                return clip.showsFoundRacket ? fixRigBase(clip, at: u, fit: fit, shift: shifted(u))?.rig : nil
             }
             // The path: the top of the head at each frame View shows (as set and not applied, where it is).
             let range = fixRange(clip), size3 = base?.size ?? 1
@@ -4020,7 +4043,7 @@ struct StagePane: View {
                         }
                         context.stroke(strings, with: .color(.white.opacity(0.35)), lineWidth: 0.6 * unit)
                         let off = solved.map { rig.handleOff(fit, solved: $0, reach: base.reach) } ?? true
-                        racket(rig, color: solved == nil ? .red : edited ? Theme.accent : .white, width: 2)
+                        racket(rig, color: ghost ? .white.opacity(0.3) : solved == nil ? .red : edited ? Theme.accent : .white, width: ghost ? 1 : 2)
                         // Where this head puts the handle, when the one drawn is far from it.
                         if off, let solved {
                             var dash = Path()
@@ -4689,7 +4712,7 @@ struct StagePane: View {
                     .buttonStyle(ChipStyle(active: false))
                     .fixedSize()
                     .disabled(!fixHasMade(clip))
-                    .help("Clear what Finish and Make 3D worked out: the body back to as the AI found it, the racket back to as detected. Your 2D keys on the video (racket and body) and what you set in 3D yourself stay. Asks first.")
+                    .help("Clear what Finish and Make 3D worked out and take the racket away: the 3D body back to as the AI found it (with your own edits), on the video only your 2D keys. Make 3D brings the racket back. Your 2D keys on the video (racket and body) and what you set in 3D yourself stay. Asks first.")
                 if !fixHeadDrafts.isEmpty {
                     Text("\(fixHeadDrafts.count) to update").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
                         .help("Frames put right on the video: Finish (at the top, by Fix) makes them keys.")
