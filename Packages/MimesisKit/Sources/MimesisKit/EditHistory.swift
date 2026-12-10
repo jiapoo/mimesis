@@ -38,6 +38,7 @@ final class EditHistory {
         var smoothFrom: [Double]
         var hiddenKeys: [RacketKey]
         var hiddenJoints: [HiddenJoints]
+        var supports: [SupportStretch]
         var span: ClosedRange<Double>?
         /// The hand that holds the racket, as chosen (Lefty or Righty).
         var hand: BodySide?
@@ -49,6 +50,7 @@ final class EditHistory {
             smoothFrom = clip.racketSmoothFrom
             hiddenKeys = clip.racketHiddenKeys
             hiddenJoints = clip.hiddenJoints
+            supports = clip.supports
             span = clip.fixSpan
             hold = clip.hold
             layers = clip.layers
@@ -60,7 +62,7 @@ final class EditHistory {
 
         func same(as other: Adjusted) -> Bool {
             hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
-                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && hiddenJoints == other.hiddenJoints && span == other.span && hand == other.hand
+                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
         }
 
         @MainActor func apply(to clip: Clip) {
@@ -69,6 +71,7 @@ final class EditHistory {
             if clip.racketSmoothFrom != smoothFrom { clip.racketSmoothFrom = smoothFrom }
             if clip.racketHiddenKeys != hiddenKeys { clip.racketHiddenKeys = hiddenKeys }
             if clip.hiddenJoints != hiddenJoints { clip.hiddenJoints = hiddenJoints }
+            if clip.supports != supports { clip.supports = supports }
             if clip.fixSpan != span { clip.fixSpan = span }
             if clip.racketHand != hand { clip.racketHand = hand }
             clip.hold = hold

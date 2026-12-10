@@ -58,6 +58,8 @@ public final class Clip {
     var racketHiddenKeys: [RacketKey] = []
     /// Joints' keys hidden (Fix mode's Keys list): kept to show again, out of their stretches meanwhile.
     var hiddenJoints: [HiddenJoints] = []
+    /// Where the other hand's on the racket (from when to when), its place and fingers set once for each.
+    var supports: [SupportStretch] = []
     /// The racket as shown: what was detected, through the keys; shown under what's set in layers, and
     /// only while `showsFoundRacket`.
     private(set) var foundRacket: [RacketKey] = []

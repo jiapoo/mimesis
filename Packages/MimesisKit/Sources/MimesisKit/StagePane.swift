@@ -3125,6 +3125,129 @@ struct StagePane: View {
             .position(p)
     }
 
+    // MARK: The other hand on the racket
+
+    /// The other hand comes onto the racket at the frame shown: the stretch it's in starts here, else a
+    /// new one from here to the next (or the clip's end).
+    private func fixSupportTakes(_ clip: Clip) {
+        let t = fixTime(clip), half = halfFrame(clip)
+        var all = clip.supports
+        if let at = all.firstIndex(where: { t >= $0.start - half && t <= $0.end }) {
+            all[at].start = t
+        } else {
+            let next = all.filter { $0.start > t }.map(\.start).min().map { $0 - 2 * half } ?? clip.end
+            all.append(SupportStretch(start: t, end: max(t, next)))
+        }
+        clip.supports = all.sorted { $0.start < $1.start }
+    }
+
+    /// The other hand lets go of the racket at the frame shown: the stretch it's in ends here; with none
+    /// yet, it's been on from the clip's start (as it mostly is); else the one before runs on to here.
+    private func fixSupportLetsGo(_ clip: Clip) {
+        let t = fixTime(clip), half = halfFrame(clip)
+        var all = clip.supports
+        if let at = all.firstIndex(where: { t >= $0.start && t <= $0.end + half }) {
+            all[at].end = t
+            if all[at].end - all[at].start < half { all.remove(at: at) }
+        } else if let at = all.lastIndex(where: { $0.end < t }) {
+            all[at].end = t
+        } else {
+            all.append(SupportStretch(start: clip.trimStart, end: t))
+        }
+        clip.supports = all.sorted { $0.start < $1.start }
+    }
+
+    /// Takes it here / Lets go here, for the frame shown.
+    @ViewBuilder private func fixSupportButtons(_ clip: Clip) -> some View {
+        let on = clip.supports.holding(fixTime(clip)) != nil
+        Button { fixSupportTakes(clip) } label: { Image(systemName: "hand.raised.fill") }
+            .help(on ? "The other hand takes the racket here: its stretch on the racket starts at this frame."
+                     : "The other hand takes the racket here (on till the next time it's marked, or the clip's end): where it holds and how its fingers sit are taken from this frame.")
+        Button { fixSupportLetsGo(clip) } label: { Image(systemName: "hand.raised.slash") }
+            .help(clip.supports.isEmpty ? "The other hand lets go of the racket here: on it from the clip's start till this frame."
+                  : on ? "The other hand lets go of the racket here: its stretch on the racket ends at this frame." : "The other hand lets go here: its last stretch on the racket runs on to this frame.")
+        Text(on ? "On" : "Off")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(on ? Theme.accent : .white.opacity(0.5))
+            .help(on ? "The other hand's on the racket at this frame." : "The other hand's off the racket at this frame.")
+    }
+
+    /// The clip along a strip: where the other hand's on the racket (the stretches), and the frame shown.
+    /// Click to go there.
+    private func fixSupportStrip(_ clip: Clip) -> some View {
+        let from = clip.trimStart, to = max(clip.end, from + 0.01), t = fixTime(clip)
+        return GeometryReader { geo in
+            let x = { (u: Double) -> CGFloat in CGFloat((u - from) / (to - from)) * geo.size.width }
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.black.opacity(0.6))
+                ForEach(clip.supports) { stretch in
+                    Capsule().fill(Theme.accent.opacity(0.85))
+                        .frame(width: max(3, x(stretch.end) - x(stretch.start)), height: 8)
+                        .offset(x: x(stretch.start))
+                }
+                Rectangle().fill(Color.white).frame(width: 2, height: geo.size.height).offset(x: x(t) - 1)
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                let u = from + Double(max(0, min(1, drag.location.x / max(1, geo.size.width)))) * (to - from)
+                fixSeek(clip, to: u)
+            })
+        }
+        .help("Where the other hand's on the racket (orange) over the clip, and the frame shown (white). Click or drag to go to a frame.")
+    }
+
+    /// The other hand's stretches on the racket: each from when to when (click to go there), its
+    /// fingers' shape, where on the racket it holds, and to take it away.
+    @ViewBuilder private func fixSupports(_ clip: Clip) -> some View {
+        Text("Where the hand that doesn't hold the racket is on it (at the throat, between strokes). Mark from when to when; where it holds and how it's turned are taken from the first frame and kept as the racket moves.")
+            .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 6) {
+            Button { fixSupportTakes(clip) } label: { Label("Takes it here", systemImage: "hand.raised.fill").font(.caption.weight(.semibold)) }
+                .buttonStyle(ChipStyle(active: false)).fixedSize()
+                .help("The other hand takes the racket at the frame shown.")
+            Button { fixSupportLetsGo(clip) } label: { Label("Lets go here", systemImage: "hand.raised.slash").font(.caption.weight(.semibold)) }
+                .buttonStyle(ChipStyle(active: false)).fixedSize()
+                .help(clip.supports.isEmpty ? "The other hand lets go at the frame shown: on the racket from the clip's start till here." : "The other hand lets go at the frame shown.")
+        }
+        let shapes: [(HandGesture, String)] = [(.cupped, "Cupped"), (.open, "Flat"), (.pinch, "Pinch"), (.fist, "Fist"), (.spread, "Spread"),
+                                               (.point, "Point"), (.thumbUp, "Thumb up"), (.rest, "Rest")]
+        let places: [(Float?, String)] = [(nil, "As at its start"), (0.24, "Throat"), (0.31, "Bottom of the head"), (0.14, "Top of the handle")]
+        ForEach(clip.supports) { stretch in
+            let index = clip.supports.firstIndex { $0.id == stretch.id }
+            HStack(spacing: 6) {
+                Button { fixSeek(clip, to: stretch.start) } label: {
+                    Text(String(format: "%.2f–%.2f s", stretch.start - clip.trimStart, stretch.end - clip.trimStart)).font(.caption.monospacedDigit())
+                }
+                .buttonStyle(.plain)
+                .help("Go to where the other hand takes the racket (its hold's taken from this frame).")
+                Spacer()
+                Menu {
+                    ForEach(shapes, id: \.1) { shape, name in
+                        Button(name) { if let index { clip.supports[index].shape = shape.rawValue } }
+                    }
+                } label: { Text(shapes.first { $0.0 == stretch.gesture }?.1 ?? "Cupped").font(.caption) }
+                .menuStyle(.borderlessButton).fixedSize()
+                .help("How the fingers sit on the racket the whole stretch (the hand's shapes for now; ones made for a racket later).")
+                Menu {
+                    ForEach(places, id: \.1) { along, name in
+                        Button(name) { if let index { clip.supports[index].along = along } }
+                    }
+                } label: { Text(places.first { $0.0 == stretch.along }?.1 ?? String(format: "%.0f cm up", (stretch.along ?? 0) * 100)).font(.caption) }
+                .menuStyle(.borderlessButton).fixedSize()
+                .help("Where on the racket it holds: as the wrist was at the stretch's first frame, or a usual place.")
+                Button { if let index { clip.supports[index].along = max(0.05, (stretch.along ?? 0.24) - 0.02) } } label: { Image(systemName: "arrow.down") }
+                    .buttonStyle(.plain)
+                    .help("Hold 2 cm further down the racket (towards the racket hand).")
+                Button { if let index { clip.supports[index].along = min(0.4, (stretch.along ?? 0.24) + 0.02) } } label: { Image(systemName: "arrow.up") }
+                    .buttonStyle(.plain)
+                    .help("Hold 2 cm further up the racket (towards the head).")
+                Button { clip.supports.removeAll { $0.id == stretch.id } } label: { Image(systemName: "trash") }
+                    .buttonStyle(.plain)
+                    .help("Take this stretch away: the other hand as the video has it here.")
+            }
+        }
+    }
+
     /// The bar over the video while editing on it: a frame back or on, the frame hidden or back to what
     /// was detected, and Discard, Apply or Done.
     private func fixHeadBar(_ clip: Clip) -> some View {
@@ -3152,6 +3275,9 @@ struct StagePane: View {
                 .help("The next frame (→).")
             Button { fixHeadStep(clip, by: 10) } label: { Image(systemName: "chevron.right.2") }
                 .help("Ten frames on, stopping at a key on the way (.).")
+            Divider().frame(height: 14)
+            fixSupportButtons(clip)
+            Divider().frame(height: 14)
             Button { fixJump(clip, forward: true) } label: { Image(systemName: "exclamationmark.triangle") }
                 .disabled(!(fixSolve?.frames ?? []).contains { $0.unsure })
                 .help("The next frame the solver's unsure of: the ones worth a look.")
@@ -3472,6 +3598,9 @@ struct StagePane: View {
             } else {
                 fixJointFields(clip, point: fixPick, side: grips[index])
             }
+            }
+            fixSection("Other hand", summary: clip.supports.isEmpty ? "off the racket" : "on the racket ×\(clip.supports.count)") {
+            fixSupports(clip)
             }
             fixSection("Keys", summary: "\(fixKeyRows(clip).count)") {
             fixKeys(clip)
@@ -5112,6 +5241,9 @@ struct StagePane: View {
             .overlay(alignment: .bottom) {
                 #if DEBUG
                 if big {
+                    VStack(spacing: 6) {
+                    fixSupportStrip(item.clip)
+                        .frame(width: min(w - 40, 560), height: 14)
                     HStack(spacing: 10) {
                         fixHeadBar(item.clip)
                         Divider().frame(height: 14)
@@ -5128,6 +5260,7 @@ struct StagePane: View {
                     .foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 7)
                         .background(Color.black.opacity(0.8), in: Capsule())
+                    }
                         .padding(.bottom, 12)
                 }
                 #endif
@@ -5271,6 +5404,21 @@ struct StagePane: View {
             .background(Color.black)
     }
 
+    /// Where the other hand holds the racket for a stretch, and how it's turned against it: taken once,
+    /// from the body at the stretch's start (kept till what it's taken from changes).
+    private func supportHold(_ clip: Clip, _ stretch: SupportStretch, side: BodySide, hold: HandGrip) -> SupportHold? {
+        let key = "\(ObjectIdentifier(clip))|\(stretch.id)|\(stretch.start)|\(stretch.along ?? -1)|\(side)|\(hold.hashValue)|\(clip.layers.hashValue)|\(clip.racketKeys.hashValue)|\(clip.foundRacket.count)|\(clip.trimStart)"
+        if let kept = SupportHolds.kept[key] { return kept }
+        guard let character = BodyCharacter.mannequin, let pose = pose(clip, at: stretch.start) else { return nil }
+        let t = stretch.start
+        let placed = clip.racket(at: t) ?? RacketPlacement.at(t, keys: clip.foundRacket)
+        let around = (1...Self.racketSteadying).flatMap { [-Double($0), Double($0)] }.compactMap { self.pose(clip, at: t + $0 / 30) }
+        let found = character.supportHold(pose, side: side, hold: hold, placed: placed, edits: clip.edits(at: t), around: around, along: stretch.along)
+        if SupportHolds.kept.count > 64 { SupportHolds.kept = [:] }
+        SupportHolds.kept[key] = found
+        return found
+    }
+
     private func figures(_ items: [(index: Int, clip: Clip)]) -> [StageFigure] {
         var shown: [StageFigure] = items.map { item in
             StageFigure(id: item.index == 0 ? "A" : "B", pose: pose(item.clip), color: Self.colors[item.index],
@@ -5304,6 +5452,13 @@ struct StagePane: View {
             if figure.racket != nil {
                 figure.around = (1...Self.racketSteadying).flatMap { [-Double($0), Double($0)] }
                     .compactMap { pose(clip, at: t + $0 / 30) }
+            }
+            // The other hand on the racket, as set for the stretch it's in (eased on and off at its ends).
+            if let side = figure.grip, let hold = figure.racket, let stretch = clip.supports.at(t),
+               let support = supportHold(clip, stretch, side: side, hold: hold), let character = figure.character {
+                figure.support = support
+                figure.supportWeight = stretch.weight(at: t)
+                figure.supportFingers = character.gesture(stretch.gesture, side: side == .left ? .right : .left, grip: side)
             }
             figure.look = clip.racketLook
             // (The same look everywhere: the 3D, a reel, its video.)
@@ -5592,4 +5747,9 @@ private struct KeptFrames: ViewModifier {
             .onAppear(perform: restore)
             .onChange(of: state) { _, _ in keep() }
     }
+}
+
+/// The other hand's holds on the racket, worked out once each (`StagePane.supportHold`).
+@MainActor private enum SupportHolds {
+    static var kept: [String: SupportHold?] = [:]
 }

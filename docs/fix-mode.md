@@ -397,12 +397,17 @@ an end.
   (the new grip). The app works out the change between them: the hand turning round the handle, the
   fingers opening a little and closing again. Nothing is marked in between. Shown as a bar on the
   timeline, coloured by grip, with the change as a fade between the two.
-- **The other hand on the racket (supporting it at the throat).** On the 2D video, mark only from when
-  to when it's on the racket (by default from the clip's start). Where it holds the throat and how its
-  fingers sit are set once for that stretch and stay so until it lets go; its arm is brought to it, and
-  eased on and off at each end. For the fingers, first the hand shapes the app has (Cupped, Flat,
-  Pinch suit the throat; Rest, Spread, Fist, Point, Thumb up too); later, a set of usual "hands on the
-  racket" to choose from, each to edit.
+- **The other hand on the racket (supporting it at the throat): built.** In Edit on video's bar,
+  ✋ *Takes it here* and ✋̸ *Lets go here* mark from when to when it's on the racket; a strip over the
+  bar shows the stretches (orange) and the frame (white), click or drag to go there. With nothing
+  marked yet, *Lets go here* means on from the clip's start till here. Where it holds and how the hand
+  is turned against the racket are taken once, from the body at the stretch's first frame, and kept as
+  the racket moves: the arm reaches, the hand rides with the racket, eased on and off over 0.12 s at
+  each end. Fix's **Other hand** section lists the stretches: click the times to go to the start; the
+  fingers' shape (Cupped by default; Flat, Pinch, Fist, Spread, Point, Thumb up, Rest: the hand shapes
+  the app has, ones made for a racket later); where on the racket (as the wrist was at the start,
+  Throat, Bottom of the head, Top of the handle, or 2 cm down/up); the bin to take a stretch away.
+  Saved with the clip, in exports, undoable. It shows everywhere the 3D does (stage, reels, exports).
 - **Two-handed backhand.** The other hand gets its own grip, and is slid along the handle above the
   racket hand, as the racket hand is set now. With both hands on the handle, the handle's line runs
   through both: a strong clue for the racket in the stroke that's hardest to find (later).
