@@ -4480,6 +4480,26 @@ struct StagePane: View {
         }
         let shapes: [(HandGesture, String)] = [(.cupped, "Cupped"), (.open, "Flat"), (.pinch, "Pinch"), (.fist, "Fist"), (.spread, "Spread"),
                                                (.point, "Point"), (.thumbUp, "Thumb up"), (.rest, "Rest")]
+        // The hand's shapes, as Body's hand has them: on the racket (a stretch here), the stretch's
+        // fingers; off it, the hand shaped at this frame.
+        if let index = fixing, let grip = grips[index] {
+            let other: BodySide = grip == .left ? .right : .left
+            let t = fixTime(clip)
+            let here = clip.supports.firstIndex { $0.start <= t && t <= $0.end }
+            let current = here.map { clip.supports[$0].gesture }
+            Text(here == nil ? "Shape the \(other == .left ? "left" : "right") hand at this frame:" : "Its fingers on the racket, this stretch:")
+                .font(.caption2).foregroundStyle(Theme.secondary)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
+                ForEach(shapes, id: \.1) { gesture, name in
+                    Button {
+                        if let here { clip.supports[here].shape = gesture.rawValue } else { applyGesture(gesture, clip: clip, hand: other, grip: grip) }
+                    } label: { Text(name).font(.caption).frame(maxWidth: .infinity) }
+                    .buttonStyle(ChipStyle(active: current == gesture))
+                    .help(here == nil ? "\(name): the \(other == .left ? "left" : "right") hand shaped so at this frame (Body's hand shapes)."
+                                      : "\(name): the fingers on the racket so for the whole stretch it's on it here.")
+                }
+            }
+        }
         let places: [(Float?, String)] = [(nil, "As at its start"), (0.24, "Throat"), (0.31, "Bottom of the head"), (0.14, "Top of the handle")]
         ForEach(clip.supports) { stretch in
             let index = clip.supports.firstIndex { $0.id == stretch.id }
