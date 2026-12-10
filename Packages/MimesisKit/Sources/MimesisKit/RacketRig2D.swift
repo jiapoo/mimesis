@@ -51,29 +51,44 @@ struct PictureFit {
     var usable: Bool { simd_length(simd_cross(rx, ry)) > 1e-9 }
 }
 
-/// A racket drawn over the picture to put it right: where the hand holds it, the middle of its strings,
-/// which way it leans (towards the camera or away: the picture can't tell), and its strings' turn about
-/// its length (`face`, radians: 0 its strings facing the camera, as near as its lean lets them).
+/// A racket drawn over the picture to put it right: where the hand holds it, the top of its head (easier
+/// to see than the middle of its strings, and further from the hand, so its way is surer), which way it
+/// leans (towards the camera or away: the picture can't tell), and its strings' turn about its length
+/// (`face`, radians: 0 its strings facing the camera, as near as its lean lets them).
 struct RacketRig2D: Equatable {
     var grip: SIMD2<Float>
-    var head: SIMD2<Float>
+    var tip: SIMD2<Float>
     var lean: Float
     var face: Float
 
     /// A racket's head: half its length along the racket and half its width across (metres, at size 1).
     static let headAlong: Float = 0.17, headAcross: Float = 0.13
 
-    /// The way the racket goes in 3D for this picture, the head `reach` from the hand: leaning out of the
-    /// picture as far as its length there says (flat, if it's drawn longer than it is).
+    /// The way the racket goes in 3D for this picture, the top of its head `reach` from the hand: leaning
+    /// out of the picture as far as its length there says (flat, if it's drawn longer than it is).
     func along(_ fit: PictureFit, reach: Float) -> SIMD3<Float> {
-        let flat = fit.lifted(head - grip), length = simd_length(flat)
+        let flat = fit.lifted(tip - grip), length = simd_length(flat)
         guard length > 1e-6 else { return fit.depth * (lean < 0 ? -1 : 1) }
         guard length < reach else { return flat / length }
         return simd_normalize(flat + fit.depth * (lean < 0 ? -1 : 1) * (reach * reach - length * length).squareRoot())
     }
 
     /// Drawn longer than the racket reaches (by its picture), so it can't lie there.
-    func tooLong(_ fit: PictureFit, reach: Float) -> Bool { simd_length(fit.lifted(head - grip)) > reach * 1.03 }
+    func tooLong(_ fit: PictureFit, reach: Float) -> Bool { simd_length(fit.lifted(tip - grip)) > reach * 1.03 }
+
+    /// The middle of the strings in the picture, for the racket going `along`.
+    func centre(_ fit: PictureFit, along: SIMD3<Float>, size: Float) -> SIMD2<Float> { tip - fit.way(along * Self.headAlong * size) }
+
+    /// The way the strings face as it shows in the picture (an arrow out of the strings): of the two
+    /// rackets that look alike (`flipped`), on opposite sides.
+    func faceArrow(_ fit: PictureFit, along: SIMD3<Float>, length: Float) -> (way: SIMD2<Float>, towards: Bool) {
+        let n = Self.faceWay(face, along: along, depth: fit.depth)
+        return (fit.way(n * length), simd_dot(n, fit.depth) >= 0)
+    }
+
+    /// The same racket in the picture, leaning the other way (towards the camera or away) with its strings
+    /// as they'd look then: its face arrow goes to the other side.
+    var flipped: RacketRig2D { var r = self; r.lean = -lean; r.face = -face; return r }
 
     /// The two ways square to the racket the face turns between: nearest the camera, and across.
     static func axes(along: SIMD3<Float>, depth: SIMD3<Float>) -> (toward: SIMD3<Float>, across: SIMD3<Float>) {
@@ -101,12 +116,13 @@ struct RacketRig2D: Equatable {
     /// The edge of the head across the strings (where the face's handle is), in the picture.
     func faceHandle(_ fit: PictureFit, along: SIMD3<Float>, size: Float) -> SIMD2<Float> {
         let n = Self.faceWay(face, along: along, depth: fit.depth)
-        return head + fit.way(simd_normalize(simd_cross(n, along)) * Self.headAcross * size)
+        return centre(fit, along: along, size: size) + fit.way(simd_normalize(simd_cross(n, along)) * Self.headAcross * size)
     }
 
     /// The head's rim in the picture (the frame its strings lie in, seen from the camera).
     func rim(_ fit: PictureFit, along: SIMD3<Float>, size: Float, count: Int = 40) -> [SIMD2<Float>] {
         let n = Self.faceWay(face, along: along, depth: fit.depth), across = simd_normalize(simd_cross(n, along))
+        let head = centre(fit, along: along, size: size)
         return (0...count).map { k in
             let a = Float(k) / Float(count) * 2 * .pi
             return head + fit.way(along * (cos(a) * Self.headAlong * size) + across * (sin(a) * Self.headAcross * size))

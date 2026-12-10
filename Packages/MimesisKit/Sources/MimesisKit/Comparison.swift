@@ -328,6 +328,8 @@ public final class Comparison {
     /// Undo and redo taken first by what's being edited apart from the history (Fix mode's edits on the
     /// video, before they're applied): true when it took it.
     @ObservationIgnored var localUndo: ((_ redo: Bool) -> Bool)?
+    /// The playing keys (space, , . and the arrows) taken by what's being edited (Fix mode's edits on the video).
+    var keysTaken = false
 
     /// Undo: what's being edited apart first, else the history's last step.
     func undo() { if localUndo?(false) != true { history.undo(self) } }

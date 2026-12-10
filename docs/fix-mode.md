@@ -170,24 +170,29 @@ as you turn the rings.
 
 ### Edit on video (the racket put right in 2D)
 
-**Detected › Edit on video**: the clip's video takes the stage (the other clip's put away, the 3D's
-not drawn on it), and the racket at the frame shown is drawn over the picture as an outline you fit
-onto the real one:
+**Detected › Edit on video**: the clip's video fills its stage (the other clip's put away, the 3D's not
+drawn on it). Over the picture: the path of the top of the racket's head, as much as View shows (Near,
+Swing, Whole: as in 3D; keys as diamonds; click a point to go to its frame), and the racket at the frame
+shown as an outline you fit onto the real one:
 
+- **Top of the head** (yellow dot): easier to see than the middle of the strings, and further from the
+  hand, so the racket's way comes out surer. Snaps to where the AI saw the head (yellow ring).
 - **Handle** (cyan dot): where the hand holds it. Snaps to the wrist the AI found (cyan ring).
-- **Head** (yellow dot): the middle of the strings. Snaps to the head the AI found (yellow ring).
-- **Face** (pink dot, on the head's edge): drag it onto the edge of the real head, so the outline is
-  as wide as the head looks: that's how its strings face.
+- **Face** (pink dot on the head's edge): drag it onto the edge of the real head, so the outline is as
+  wide as the head looks.
+- **The pink arrow** out of the strings: the side they face. The picture can't tell this racket from
+  the one leaning the other way, whose arrow is on the other side: click the arrow (or F) to flip it,
+  and check the 3D after Apply.
 - **Shaft**: drag it to move the whole racket.
-- **Leans towards / away ⇄** (by the handle, or L): the two look the same in a picture; check the 3D
-  after Apply.
-- Arrow keys nudge the handle last taken a pixel. Drawn longer than the racket reaches, it turns red.
-- The frames either side show faint. Dragging the empty picture slides it when zoomed (pinch or the
-  zoom buttons); nothing moves on to the next frame by itself: ‹ › or , . step a frame.
-- The bar at the top: ‹ ›, the eye (hide the racket at this frame: the path goes by it), ↶ (back to
-  what was detected, its key taken away), × (discard what's not applied), **Apply** (⌘↩), **Done**.
-- ⌘Z / ⇧⌘Z undo and redo each drag or press here first (stepping frames isn't a step); after Apply,
-  ⌘Z takes the Apply back.
+- **Racket / Path only** (in the bar): hide the racket to put the path right first (only the top of the
+  head to drag), then show it for the handle, face and lean.
+- Frames: **← →** one, **, .** ten (stopping at a key on the way), **⚠** the next frame the solver's
+  unsure of. Nothing moves on by itself, and stepping isn't a step to undo.
+- **⌥ arrows** nudge the handle last taken a pixel. Drawn longer than the racket reaches, it turns red.
+- The bar along the bottom: Racket, the frame steps, the eye (hide the racket at this frame: the path
+  goes by it), ↶ (back to what was detected), × (discard what's not applied), **Apply** (⌘↩), **Done**,
+  and zoom (or pinch; zoomed in, drag the empty picture to look round it).
+- ⌘Z / ⇧⌘Z undo and redo each drag or press here first; after Apply, ⌘Z takes the Apply back.
 - **Apply** makes a key at each frame set, just as drawn (turned to it, its strings faced so, moved
   from the hand as far as the handle was moved), then the path is worked out again. The racket you drew
   then shows dashed by the 3D that came of it.

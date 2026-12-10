@@ -105,6 +105,8 @@ struct StagePane: View {
     /// A drag of the racket on the video under way (one step to undo, however long), and its step taken.
     @State private var fixRigDragging = false
     @State private var fixRigStepTaken = false
+    /// The racket drawn on the video while editing there (off: the path alone, to put right first).
+    @AppStorage("fixRigShowsRacket") private var fixRigShowsRacket = true
     /// The handle last taken (the arrow keys nudge it).
     @State private var fixRigHandle = RigHandle.head
     /// The racket as it was when a drag of it began, and where.
@@ -398,6 +400,8 @@ struct StagePane: View {
         // Editing on the video: ⌘Z and ⇧⌘Z take its steps first (then the history's).
         .onChange(of: fixHeadEditing, initial: true) { _, on in
             comparison.localUndo = on ? { redo in fixDraftUndo(redo: redo) } : nil
+            // (Its own keys for the frames: ← → one, , . ten.)
+            comparison.keysTaken = on
         }
         #endif
     }
@@ -2742,9 +2746,10 @@ struct StagePane: View {
         guard let held = character.racketHead(pose, side: side, hold: clip.hold, placed: placed, edits: edits, clear: true, around: around),
               let r = character.racket(pose, side: side, hold: clip.hold, placed: placed, edits: edits, clear: true, around: around) else { return nil }
         let by = SIMD3<Float>(Float(shift.x), Float(shift.y), Float(shift.z)), depth = fit.depth
-        let rig = RacketRig2D(grip: fit.point(held.grip + by), head: fit.point(held.head + by), lean: simd_dot(r.along, depth) < 0 ? -1 : 1,
+        let tip = held.head + r.along * RacketRig2D.headAlong * r.size
+        let rig = RacketRig2D(grip: fit.point(held.grip + by), tip: fit.point(tip + by), lean: simd_dot(r.along, depth) < 0 ? -1 : 1,
                               face: RacketRig2D.faceTurn(r.face, along: r.along, depth: depth))
-        return RigBase(rig: rig, along: r.along, reach: simd_distance(held.head, held.grip), size: r.size)
+        return RigBase(rig: rig, along: r.along, reach: simd_distance(tip, held.grip), size: r.size)
     }
 
     /// The racket in the hand that sits as `rig` shows it on the picture: turned to it, its strings faced
@@ -2766,11 +2771,12 @@ struct StagePane: View {
             let p = RacketPlacement(turn: turn, size: base.size, lift: lift)
             placed = p
             guard let at = character.racketHead(pose, side: side, hold: hold, placed: p, edits: edits, clear: true, around: around) else { break }
-            let missGrip = rig.grip - fit.point(at.grip + by), missHead = rig.head - fit.point(at.head + by)
-            if simd_length(missGrip) < 0.5 && simd_length(missHead) < 0.5 { break }
+            let tip = at.head + simd_normalize(at.head - at.grip) * RacketRig2D.headAlong * base.size
+            let missGrip = rig.grip - fit.point(at.grip + by), missTip = rig.tip - fit.point(tip + by)
+            if simd_length(missGrip) < 0.5 && simd_length(missTip) < 0.5 { break }
             // (The hand's place put right by moving the racket from it; its way, by aiming past where it fell short.)
             lift += fit.lifted(missGrip)
-            aim.head += missHead - missGrip
+            aim.tip += missTip - missGrip
             placed = RacketPlacement(turn: turn, size: base.size, lift: lift)
         }
         return placed
@@ -2822,12 +2828,15 @@ struct StagePane: View {
         if !on { fixRigStepTaken = false }
     }
 
-    /// To the next frame along the path shown (or the one before).
-    private func fixHeadStep(_ clip: Clip, forward: Bool) {
+    /// On (or back) `by` frames: stopping at a key on the way.
+    private func fixHeadStep(_ clip: Clip, by: Int) {
         let t = fixTime(clip), half = halfFrame(clip)
         let times = fixTimes(clip)
-        guard let to = forward ? times.first(where: { $0 > t + half }) : times.last(where: { $0 < t - half }) else { return }
-        fixSeek(clip, to: to)
+        let ahead = by > 0 ? times.filter { $0 > t + half } : times.filter { $0 < t - half }.reversed()
+        guard !ahead.isEmpty else { return }
+        let n = min(abs(by), ahead.count)
+        let keyed = Array(ahead.prefix(n)).first { fixKeyAt(clip, $0) != nil }
+        fixSeek(clip, to: keyed ?? ahead[n - 1])
     }
 
     /// The rackets put right on the video taken: each a key just as drawn (hidden ones left out, those
@@ -2865,17 +2874,20 @@ struct StagePane: View {
         fixHeadApplied = true
     }
 
-    /// Edit on video: the racket drawn over the picture at the frame shown, to put right by hand: its
-    /// handle (cyan, where the hand holds it), the middle of its head (yellow), the edge of its head (pink:
-    /// how its strings face), or the whole of it (by its shaft). The frames either side faint; what the AI
-    /// found (the head, the wrist) as rings it snaps to. Nothing's worked out till Apply.
+    /// Edit on video: the path of the top of the racket's head over the picture (as much of it as View
+    /// shows), and the racket at the frame shown, to put right by hand: its handle (cyan, where the hand
+    /// holds it), the top of its head (yellow), the edge of its head (pink: how its strings face), the
+    /// arrow out of its strings (click: it leans the other way), or the whole of it (by its shaft). With
+    /// the racket hidden, the path alone (its point at this frame to drag). The frames either side faint;
+    /// what the AI found (the head, the wrist) as rings it snaps to. Nothing's worked out till Apply.
     @ViewBuilder private func fixHeadLayer(_ clip: Clip, size: CGSize, fit raw: ((SIMD3<Double>) -> SIMD2<Double>)?,
                                            shifted: @escaping (Double) -> SIMD3<Double>, zoom: CGFloat) -> some View {
         if let raw, case let fit = PictureFit(raw), fit.usable {
             let t = fixTime(clip), half = halfFrame(clip)
             let times = fixTimes(clip)
             let k = times.firstIndex { abs($0 - t) < half }
-            let near: [Double] = k.map { k in (max(0, k - 2)...min(times.count - 1, k + 2)).map { times[$0] }.filter { abs($0 - t) >= half } } ?? []
+            let showsRacket = fixRigShowsRacket
+            let near: [Double] = !showsRacket ? [] : k.map { k in (max(0, k - 2)...min(times.count - 1, k + 2)).map { times[$0] }.filter { abs($0 - t) >= half } } ?? []
             let base = fixRigBase(clip, at: t, fit: fit, shift: shifted(t))
             let draft = fixHeadDraft(clip, at: t)
             let hidden: Bool = { if case .hidden? = draft { return true }; return Self.isOut(clip.racketMarks.first { abs($0.time - t) < half && !$0.kind.isBeside }?.kind) && draft == nil }()
@@ -2886,9 +2898,24 @@ struct StagePane: View {
                 if case let .rig(r, _)? = fixHeadDraft(clip, at: u) { return (r, r.along(fit, reach: b.reach), b.size) }
                 return (b.rig, b.along, b.size)
             }
+            // The path: the top of the head at each frame View shows (as set and not applied, where it is).
+            let range = fixRange(clip), size3 = base?.size ?? 1
+            let path: [(time: Double, at: SIMD2<Float>?, edited: Bool, key: Bool)] = fixTrail.filter { range.contains($0.time) }.map { f in
+                let d = fixHeadDraft(clip, at: f.time)
+                if case let .rig(r, _)? = d { return (f.time, r.tip, true, false) }
+                if case .hidden? = d { return (f.time, nil, true, false) }
+                if Self.isOut(clip.racketMarks.first { abs($0.time - f.time) < half && !$0.kind.isBeside }?.kind) { return (f.time, nil, false, false) }
+                let tip = f.head + simd_normalize(f.head - f.grip) * RacketRig2D.headAlong * size3
+                let by = shifted(f.time)
+                return (f.time, fit.point(tip + SIMD3(Float(by.x), Float(by.y), Float(by.z))), false, fixKeyAt(clip, f.time) != nil)
+            }
             let side = grips[fixing ?? 0] ?? clip.racketHand
             let seen = clip.racketSeen.filter { abs($0.time - t) < half }.min { abs($0.time - t) < abs($1.time - t) }
-            let found = seen?.filled == true ? nil : seen?.head
+            // (What the AI found is the middle of the head: its top, by the racket's way now.)
+            let found: SIMD2<Float>? = (seen?.filled == true ? nil : seen?.head).map { c in
+                guard let base else { return c }
+                return c + fit.way(base.along * RacketRig2D.headAlong * base.size)
+            }
             let wrist = side.flatMap { seen?.body?[($0 == .left ? BodyJoint.leftWrist : .rightWrist).rawValue] }
             let applied = fixRigApplied.first { abs($0.key - t) < half }?.value
             GeometryReader { geo in
@@ -2911,135 +2938,167 @@ struct StagePane: View {
                             context.stroke(rim, with: .color(color), style: style)
                             var shaft = Path()
                             shaft.move(to: view(r.grip - fit.way(along * 0.1 * size)))
-                            shaft.addLine(to: view(r.head - fit.way(along * RacketRig2D.headAlong * size)))
+                            shaft.addLine(to: view(r.tip - fit.way(along * 2 * RacketRig2D.headAlong * size)))
                             context.stroke(shaft, with: .color(color), style: style)
+                        }
+                        func ring(_ p: CGPoint, _ r: CGFloat, _ color: Color, dashed: Bool = true) {
+                            context.stroke(Path(ellipseIn: CGRect(x: p.x - r * unit, y: p.y - r * unit, width: 2 * r * unit, height: 2 * r * unit)),
+                                           with: .color(color), style: StrokeStyle(lineWidth: 1 * unit, dash: dashed ? [2 * unit, 2 * unit] : []))
+                        }
+                        // The path: a dashed line through the top of the head, a dot each frame (keys: diamonds).
+                        let line = path.compactMap { $0.at.map(view) }
+                        if line.count > 1 {
+                            var p = Path(); p.addLines(line)
+                            context.stroke(p, with: .color(.yellow.opacity(0.55)), style: StrokeStyle(lineWidth: 1 * unit, dash: [3 * unit, 2 * unit]))
+                        }
+                        for f in path where abs(f.time - t) >= half {
+                            guard let at = f.at else { continue }
+                            let p = view(at), r: CGFloat = (f.key ? 4 : 2.6) * unit
+                            let color: Color = f.edited ? Theme.accent : f.key ? Theme.accent : .yellow
+                            if f.key {
+                                var d = Path()
+                                d.move(to: CGPoint(x: p.x, y: p.y - r)); d.addLine(to: CGPoint(x: p.x + r, y: p.y))
+                                d.addLine(to: CGPoint(x: p.x, y: p.y + r)); d.addLine(to: CGPoint(x: p.x - r, y: p.y)); d.closeSubpath()
+                                context.fill(d, with: .color(color))
+                            } else {
+                                context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)), with: .color(color.opacity(0.9)))
+                            }
                         }
                         // The frames either side, faint.
                         for o in others { racket(o.rig, along: o.along, size: o.size, color: .white.opacity(0.28), width: 1) }
-                        // What the AI found here: the head and the wrist, as rings.
-                        if let found {
-                            let p = view(found)
-                            context.stroke(Path(ellipseIn: CGRect(x: p.x - 7 * unit, y: p.y - 7 * unit, width: 14 * unit, height: 14 * unit)),
-                                           with: .color(.yellow.opacity(0.7)), style: StrokeStyle(lineWidth: 1 * unit, dash: [2 * unit, 2 * unit]))
-                        }
-                        if let wrist {
-                            let p = view(wrist)
-                            context.stroke(Path(ellipseIn: CGRect(x: p.x - 7 * unit, y: p.y - 7 * unit, width: 14 * unit, height: 14 * unit)),
-                                           with: .color(.cyan.opacity(0.7)), style: StrokeStyle(lineWidth: 1 * unit, dash: [2 * unit, 2 * unit]))
-                        }
-                        guard let rig, let base, !hidden else { return }
+                        // What the AI found here: the head (its top) and the wrist, as rings.
+                        if let found { ring(view(found), 7, .yellow.opacity(0.75)) }
+                        if let wrist, showsRacket { ring(view(wrist), 7, .cyan.opacity(0.75)) }
+                        guard let rig, let base, !hidden, showsRacket else { return }
                         let along = rig.along(fit, reach: base.reach)
                         let long = rig.tooLong(fit, reach: base.reach)
                         // As last applied, dashed, by the 3D that came of it.
                         if let applied, !edited { racket(applied, along: applied.along(fit, reach: base.reach), size: base.size, color: .white.opacity(0.7), width: 1, dash: [4, 3]) }
                         // The racket: its rim, its shaft, its strings faint.
+                        let centre = rig.centre(fit, along: along, size: base.size)
                         let n = RacketRig2D.faceWay(rig.face, along: along, depth: fit.depth), across = simd_normalize(simd_cross(n, along))
                         var strings = Path()
                         for f in stride(from: Float(-0.6), through: 0.6, by: 0.3) {
-                            strings.move(to: view(rig.head + fit.way(along * (f * RacketRig2D.headAlong * base.size) - across * ((1 - f * f).squareRoot() * RacketRig2D.headAcross * base.size))))
-                            strings.addLine(to: view(rig.head + fit.way(along * (f * RacketRig2D.headAlong * base.size) + across * ((1 - f * f).squareRoot() * RacketRig2D.headAcross * base.size))))
-                            strings.move(to: view(rig.head + fit.way(across * (f * RacketRig2D.headAcross * base.size) - along * ((1 - f * f).squareRoot() * RacketRig2D.headAlong * base.size))))
-                            strings.addLine(to: view(rig.head + fit.way(across * (f * RacketRig2D.headAcross * base.size) + along * ((1 - f * f).squareRoot() * RacketRig2D.headAlong * base.size))))
+                            let w = (1 - f * f).squareRoot()
+                            strings.move(to: view(centre + fit.way(along * (f * RacketRig2D.headAlong * base.size) - across * (w * RacketRig2D.headAcross * base.size))))
+                            strings.addLine(to: view(centre + fit.way(along * (f * RacketRig2D.headAlong * base.size) + across * (w * RacketRig2D.headAcross * base.size))))
+                            strings.move(to: view(centre + fit.way(across * (f * RacketRig2D.headAcross * base.size) - along * (w * RacketRig2D.headAlong * base.size))))
+                            strings.addLine(to: view(centre + fit.way(across * (f * RacketRig2D.headAcross * base.size) + along * (w * RacketRig2D.headAlong * base.size))))
                         }
                         context.stroke(strings, with: .color(.white.opacity(0.35)), lineWidth: 0.6 * unit)
                         racket(rig, along: along, size: base.size, color: long ? .red : edited ? Theme.accent : .white, width: 2)
+                        // The arrow out of the strings: which side they face, of the two the picture can't tell apart.
+                        let arrow = rig.faceArrow(fit, along: along, length: 0.14 * base.size)
+                        let from = view(centre), to = view(centre + arrow.way)
+                        var shaftLine = Path(); shaftLine.move(to: from); shaftLine.addLine(to: to)
+                        context.stroke(shaftLine, with: .color(.pink), lineWidth: 2 * unit)
+                        let dx = to.x - from.x, dy = to.y - from.y, l = max(1, hypot(dx, dy)), ux = dx / l, uy = dy / l
+                        var tri = Path()
+                        tri.move(to: CGPoint(x: to.x + ux * 7 * unit, y: to.y + uy * 7 * unit))
+                        tri.addLine(to: CGPoint(x: to.x - uy * 5 * unit, y: to.y + ux * 5 * unit))
+                        tri.addLine(to: CGPoint(x: to.x + uy * 5 * unit, y: to.y - ux * 5 * unit))
+                        tri.closeSubpath()
+                        context.fill(tri, with: .color(.pink))
                     }
                     .allowsHitTesting(false)
+                    // The other frames' path points: click to go there.
+                    ForEach(path.filter { $0.at != nil && abs($0.time - t) >= half }, id: \.time) { f in
+                        Color.clear
+                            .frame(width: 12 * unit, height: 12 * unit)
+                            .contentShape(Circle())
+                            .position(view(f.at!))
+                            .onTapGesture { fixSeek(clip, to: f.time) }
+                            .help(String(format: "%.3f s: click to go to this frame.", f.time))
+                    }
                     if let rig, let base, !hidden {
                         let along = rig.along(fit, reach: base.reach)
                         let set = { (r: RacketRig2D) in fixSetHeadDraft(clip, at: t, .rig(r, fit)) }
-                        // The whole racket, by its shaft: moved as one.
-                        Capsule()
-                            .fill(Color.white.opacity(0.001))
-                            .frame(width: max(10, CGFloat(simd_distance(rig.grip, rig.head)) * scale * 0.7), height: 14 * unit)
-                            .rotationEffect(.radians(Double(atan2(-(rig.head.y - rig.grip.y), rig.head.x - rig.grip.x))))
-                            .position(view((rig.grip + rig.head) / 2 - fit.way(along * RacketRig2D.headAlong * base.size) / 2))
-                            .gesture(DragGesture(minimumDistance: 1).onChanged { drag in
-                                if !fixRigDragging { fixRigDrag(true) }
-                                let from = fixRigDragFrom ?? (rig, drag.startLocation)
-                                fixRigDragFrom = from
-                                fixRigHandle = .whole
-                                let by = picture(drag.location) - picture(from.at)
-                                var r = from.rig; r.grip += by; r.head += by
-                                set(r)
-                            }.onEnded { _ in fixRigDragFrom = nil; fixRigDrag(false) })
-                            .help("The racket's shaft: drag to move the whole racket.")
-                        fixRigDot(.grip, at: view(rig.grip), color: .cyan, unit: unit)
-                            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                                if !fixRigDragging { fixRigDrag(true) }
-                                fixRigHandle = .grip
-                                var r = rig; r.grip = snap(picture(drag.location), wrist); set(r)
-                            }.onEnded { _ in fixRigDrag(false) })
-                            .help("The handle, where the hand holds it (cyan): drag it to where the hand holds the racket in the picture. It snaps to the wrist the AI found (the cyan ring).")
-                        fixRigDot(.head, at: view(rig.head), color: .yellow, unit: unit)
+                        if showsRacket {
+                            // The whole racket, by its shaft: moved as one.
+                            Capsule()
+                                .fill(Color.white.opacity(0.001))
+                                .frame(width: max(10, CGFloat(simd_distance(rig.grip, rig.tip)) * scale * 0.5), height: 14 * unit)
+                                .rotationEffect(.radians(Double(atan2(-(rig.tip.y - rig.grip.y), rig.tip.x - rig.grip.x))))
+                                .position(view(rig.grip + (rig.tip - rig.grip) * 0.35))
+                                .gesture(DragGesture(minimumDistance: 1).onChanged { drag in
+                                    if !fixRigDragging { fixRigDrag(true) }
+                                    let from = fixRigDragFrom ?? (rig, drag.startLocation)
+                                    fixRigDragFrom = from
+                                    fixRigHandle = .whole
+                                    let by = picture(drag.location) - picture(from.at)
+                                    var r = from.rig; r.grip += by; r.tip += by
+                                    set(r)
+                                }.onEnded { _ in fixRigDragFrom = nil; fixRigDrag(false) })
+                                .help("The racket's shaft: drag to move the whole racket.")
+                            fixRigDot(.grip, at: view(rig.grip), color: .cyan, unit: unit)
+                                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                                    if !fixRigDragging { fixRigDrag(true) }
+                                    fixRigHandle = .grip
+                                    var r = rig; r.grip = snap(picture(drag.location), wrist); set(r)
+                                }.onEnded { _ in fixRigDrag(false) })
+                                .help("The handle, where the hand holds it (cyan): drag it to where the hand holds the racket in the picture. It snaps to the wrist the AI found (the cyan ring).")
+                            fixRigDot(.face, at: view(rig.faceHandle(fit, along: along, size: base.size)), color: .pink, unit: unit)
+                                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                                    if !fixRigDragging { fixRigDrag(true) }
+                                    fixRigHandle = .face
+                                    var r = rig; r.face = rig.faceTurn(towards: picture(drag.location), fit, along: along, size: base.size); set(r)
+                                }.onEnded { _ in fixRigDrag(false) })
+                                .help("The edge of the head (pink): drag it onto the edge of the racket's head in the picture, so the outline's as wide as the head looks: that's how its strings face.")
+                            // The arrow's point: click, and the racket leans the other way (its arrow to the other side).
+                            let arrow = rig.faceArrow(fit, along: along, length: 0.14 * base.size)
+                            Circle()
+                                .fill(Color.white.opacity(0.001))
+                                .frame(width: 22 * unit, height: 22 * unit)
+                                .contentShape(Circle())
+                                .position(view(rig.centre(fit, along: along, size: base.size) + arrow.way))
+                                .onTapGesture { fixSetHeadDraft(clip, at: t, .rig(rig.flipped, fit)) }
+                                .help("Which way the strings face. The picture can't tell this from the racket leaning the other way, with its arrow on the other side: click (or F) to flip it, and check the 3D after Apply.")
+                        }
+                        fixRigDot(.head, at: view(rig.tip), color: .yellow, unit: unit)
                             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                                 if !fixRigDragging { fixRigDrag(true) }
                                 fixRigHandle = .head
-                                var r = rig; r.head = snap(picture(drag.location), found); set(r)
+                                var r = rig; r.tip = snap(picture(drag.location), found); set(r)
                             }.onEnded { _ in fixRigDrag(false) })
-                            .help("The middle of the strings (yellow): drag it onto the middle of the racket's head in the picture. It snaps to the head the AI found (the yellow ring).")
-                        fixRigDot(.face, at: view(rig.faceHandle(fit, along: along, size: base.size)), color: .pink, unit: unit)
-                            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                                if !fixRigDragging { fixRigDrag(true) }
-                                fixRigHandle = .face
-                                var r = rig; r.face = rig.faceTurn(towards: picture(drag.location), fit, along: along, size: base.size); set(r)
-                            }.onEnded { _ in fixRigDrag(false) })
-                            .help("The edge of the head (pink): drag it onto the edge of the racket's head in the picture, so the outline's as wide as the head looks: that's how its strings face.")
-                    }
-                    // The arrow keys nudge the handle last taken a pixel of the picture.
-                    if let rig, !hidden {
-                        let nudge = { (dx: Float, dy: Float) in
-                            var r = rig
-                            switch fixRigHandle {
-                            case .grip: r.grip += SIMD2(dx, dy)
-                            case .head: r.head += SIMD2(dx, dy)
-                            case .whole: r.grip += SIMD2(dx, dy); r.head += SIMD2(dx, dy)
-                            case .face:
-                                if let base { r.face += dx * .pi / 180; _ = base }
-                            }
-                            fixSetHeadDraft(clip, at: t, .rig(r, fit))
-                        }
-                        Group {
-                            Button("") { nudge(-1, 0) }.keyboardShortcut(.leftArrow, modifiers: [])
-                            Button("") { nudge(1, 0) }.keyboardShortcut(.rightArrow, modifiers: [])
-                            Button("") { nudge(0, 1) }.keyboardShortcut(.upArrow, modifiers: [])
-                            Button("") { nudge(0, -1) }.keyboardShortcut(.downArrow, modifiers: [])
-                            Button("") {
-                                var r = rig; r.lean = -r.lean; r.face = -r.face
-                                fixSetHeadDraft(clip, at: t, .rig(r, fit))
-                            }.keyboardShortcut("l", modifiers: [])
-                        }
-                        .opacity(0).allowsHitTesting(false)
-                        .help("Arrow keys nudge the handle last taken a pixel; L flips the lean.")
-                    }
-                    if let rig, let base, !hidden {
-                        // Drawn longer than the racket: said by its head.
-                        if rig.tooLong(fit, reach: base.reach) {
+                            .help("The top of the racket's head (yellow): drag it onto the top of the head in the picture. It snaps to where the AI saw the head (the yellow ring).")
+                        if showsRacket, rig.tooLong(fit, reach: base.reach) {
                             Text("Longer than the racket reaches")
                                 .font(.caption2.weight(.semibold)).foregroundStyle(.white)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(Color.red.opacity(0.85), in: Capsule())
                                 .fixedSize()
                                 .scaleEffect(unit)
-                                .position(x: view(rig.head).x, y: view(rig.head).y - 30 * unit)
+                                .position(x: view(rig.tip).x, y: view(rig.tip).y - 30 * unit)
                                 .allowsHitTesting(false)
                         }
-                        // Its lean, by the handle: towards the camera or away (the picture can't tell).
-                        Button {
-                            var r = rig; r.lean = -r.lean; r.face = -r.face
-                            fixSetHeadDraft(clip, at: t, .rig(r, fit))
-                        } label: {
-                            Text(rig.lean < 0 ? "Leans away ⇄" : "Leans towards ⇄")
-                                .font(.caption2.weight(.semibold)).foregroundStyle(.white)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.black.opacity(0.7), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .fixedSize()
-                        .scaleEffect(unit)
-                        .position(x: view(rig.grip).x, y: view(rig.grip).y + 26 * unit)
-                        .help("Flip the racket's lean (L): towards the camera or away. They look the same in the picture, so check which is right in the 3D after Apply.")
                     }
+                    // Keys: ← → a frame, , . ten (stopping at keys); ⌥ and the arrows nudge the handle last
+                    // taken a pixel; F flips the lean.
+                    Group {
+                        Button("") { fixHeadStep(clip, by: -1) }.keyboardShortcut(.leftArrow, modifiers: [])
+                        Button("") { fixHeadStep(clip, by: 1) }.keyboardShortcut(.rightArrow, modifiers: [])
+                        Button("") { fixHeadStep(clip, by: -10) }.keyboardShortcut(",", modifiers: [])
+                        Button("") { fixHeadStep(clip, by: 10) }.keyboardShortcut(".", modifiers: [])
+                        if let rig, !hidden {
+                            let nudge = { (dx: Float, dy: Float) in
+                                var r = rig
+                                switch fixRigHandle {
+                                case .grip: r.grip += SIMD2(dx, dy)
+                                case .head: r.tip += SIMD2(dx, dy)
+                                case .whole: r.grip += SIMD2(dx, dy); r.tip += SIMD2(dx, dy)
+                                case .face: r.face += (dx + dy) * .pi / 180
+                                }
+                                fixSetHeadDraft(clip, at: t, .rig(r, fit))
+                            }
+                            Button("") { nudge(-1, 0) }.keyboardShortcut(.leftArrow, modifiers: [.option])
+                            Button("") { nudge(1, 0) }.keyboardShortcut(.rightArrow, modifiers: [.option])
+                            Button("") { nudge(0, 1) }.keyboardShortcut(.upArrow, modifiers: [.option])
+                            Button("") { nudge(0, -1) }.keyboardShortcut(.downArrow, modifiers: [.option])
+                            Button("") { fixSetHeadDraft(clip, at: t, .rig(rig.flipped, fit)) }.keyboardShortcut("f", modifiers: [])
+                        }
+                    }
+                    .opacity(0).allowsHitTesting(false)
+                    .help("← → a frame, , . ten frames, ⌥ arrows nudge, F flips the lean.")
                 }
             }
         } else {
@@ -3078,11 +3137,24 @@ struct StagePane: View {
         let edited = draft != nil
         return HStack(spacing: 10) {
             Text("Edit on video").font(.caption.weight(.heavy)).foregroundStyle(Theme.accent)
-            Spacer()
-            Button { fixHeadStep(clip, forward: false) } label: { Image(systemName: "chevron.left") }
-                .help("The frame before (,).")
-            Button { fixHeadStep(clip, forward: true) } label: { Image(systemName: "chevron.right") }
-                .help("The next frame (.).")
+            Divider().frame(height: 14)
+            Button { fixRigShowsRacket.toggle() } label: {
+                Label(fixRigShowsRacket ? "Racket" : "Path only", systemImage: fixRigShowsRacket ? "tennis.racket" : "point.topleft.down.to.point.bottomright.curvepath")
+            }
+            .help(fixRigShowsRacket ? "Hide the racket: the path alone, to put the top of its head right frame by frame first."
+                                    : "Show the racket again: its handle, face and lean to put right.")
+            Divider().frame(height: 14)
+            Button { fixHeadStep(clip, by: -10) } label: { Image(systemName: "chevron.left.2") }
+                .help("Ten frames back, stopping at a key on the way (,).")
+            Button { fixHeadStep(clip, by: -1) } label: { Image(systemName: "chevron.left") }
+                .help("The frame before (←).")
+            Button { fixHeadStep(clip, by: 1) } label: { Image(systemName: "chevron.right") }
+                .help("The next frame (→).")
+            Button { fixHeadStep(clip, by: 10) } label: { Image(systemName: "chevron.right.2") }
+                .help("Ten frames on, stopping at a key on the way (.).")
+            Button { fixJump(clip, forward: true) } label: { Image(systemName: "exclamationmark.triangle") }
+                .disabled(!(fixSolve?.frames ?? []).contains { $0.unsure })
+                .help("The next frame the solver's unsure of: the ones worth a look.")
             Divider().frame(height: 14)
             Button { fixSetHeadDraft(clip, at: t, hidden ? .detected : .hidden) } label: { Image(systemName: hidden ? "eye.slash" : "eye") }
                 .help(hidden ? "Show the racket at this frame again: as detected." : "Hide the racket at this frame: what was found here isn't the racket; the path goes by it.")
@@ -4951,10 +5023,10 @@ struct StagePane: View {
         let i = item.index
         // (Editing on video: the clip being fixed takes the stage, the other's put away.)
         let big = fixHeadEditing && fixing == i, away = fixHeadEditing && fixing != nil && fixing != i
-        let w = big ? max(140, size.width - 20) : min(videoWidths[i], max(140, size.width - 20))
-        let h = big ? max(80, size.height - 96) : min(videoHeights[i] ?? w * 0.6, max(80, size.height - 40)), zoom = videoZooms[i]
-        // Where it is: as dragged, else in the top right, one under the other.
-        let origin = big ? CGPoint(x: 10, y: 50) : kept(videoOrigins[i] ?? CGPoint(x: size.width - w - 10, y: 52 + CGFloat(slot) * (h + 32)), width: w, height: h + 22, in: size)
+        let w = big ? size.width : min(videoWidths[i], max(140, size.width - 20))
+        let h = big ? max(80, size.height) : min(videoHeights[i] ?? w * 0.6, max(80, size.height - 40)), zoom = videoZooms[i]
+        // Where it is: as dragged, else in the top right, one under the other (editing on it: the whole stage).
+        let origin = big ? .zero : kept(videoOrigins[i] ?? CGPoint(x: size.width - w - 10, y: 52 + CGFloat(slot) * (h + 32)), width: w, height: h + 22, in: size)
         func zoomed(_ z: CGFloat) {
             let z = min(6, max(1, z))
             videoZooms[i] = z
@@ -4970,9 +5042,6 @@ struct StagePane: View {
             .onEnded { _ in videoDragFrom[i] = nil }
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                #if DEBUG
-                if big { fixHeadBar(item.clip) }
-                #endif
                 if !big {
                 Capsule().fill(Color.white.opacity(0.5)).frame(width: 28, height: 4)
                 Spacer()
@@ -4994,8 +5063,9 @@ struct StagePane: View {
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 8)
-            .frame(width: w, height: big ? 30 : 22)
-            .background(Color.black.opacity(big ? 0.85 : 0.75))
+            .frame(width: w, height: big ? 0 : 22)
+            .opacity(big ? 0 : 1)
+            .background(Color.black.opacity(0.75))
             .contentShape(Rectangle())
             .gesture(move)
             .help("Drag the video by this bar (or by the picture) to put it anywhere over the 3D.")
@@ -5038,6 +5108,30 @@ struct StagePane: View {
                 #endif
             }
             .frame(width: w, height: h)
+            // Editing on it: its bar along the bottom (the stage's own controls are along the top).
+            .overlay(alignment: .bottom) {
+                #if DEBUG
+                if big {
+                    HStack(spacing: 10) {
+                        fixHeadBar(item.clip)
+                        Divider().frame(height: 14)
+                        // (The video's own zoom, its bar put away while editing on it.)
+                        Button { zoomed(zoom / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }
+                            .disabled(zoom <= 1)
+                            .help("Zoom out of the video.")
+                        Button { zoomed(zoom * 1.5) } label: { Image(systemName: "plus.magnifyingglass") }
+                            .disabled(zoom >= 6)
+                            .help("Zoom into the video (or pinch it). Zoomed in, drag the empty picture to look round it.")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background(Color.black.opacity(0.8), in: Capsule())
+                        .padding(.bottom, 12)
+                }
+                #endif
+            }
             // The corner to make it bigger or smaller.
             .overlay(alignment: .bottomTrailing) {
                 if !big {
@@ -5066,8 +5160,9 @@ struct StagePane: View {
             .overlay { if !big { videoEdges(i, origin: origin, w: w, h: h, in: size) } }
         }
         .foregroundStyle(.white)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .shadow(radius: 6)
+        .background(big ? Color.black : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: big ? 0 : 6, style: .continuous))
+        .shadow(radius: big ? 0 : 6)
         .offset(x: origin.x, y: origin.y)
         .opacity(away ? 0 : 1)
         .allowsHitTesting(!away)

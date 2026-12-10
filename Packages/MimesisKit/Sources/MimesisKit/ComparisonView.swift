@@ -1386,7 +1386,7 @@ public struct ComparisonView: View {
                         : [comparison.clips[target == .clip(1) ? 1 : 0]],
                        pen: comparison.pen, enabled: !comparison.typing && snapBox == nil)
         }
-        if comparison.in3D && comparison.inReel {
+        if comparison.in3D && (comparison.inReel || comparison.keysTaken) {
             // (A reel's being made: the same keys drive the reel's own time instead: see `ReelKeys`.)
             EmptyView()
         } else if comparison.linked {
