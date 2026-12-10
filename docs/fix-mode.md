@@ -302,6 +302,24 @@ Only what was set by hand, no AI frames, no unsure ticks, one row each, stacked 
 - bottom: blue dot: joints set (hollow: changed since the last Finish). The same blue dot marks set
   joints in Body's list and the Keys list.
 
+### Two stages: 2D first, then Make 3D (10 December 2026)
+
+Your edits are the ground truth: nothing works them over.
+
+1. **2D pass** (repeat till it's right). Draw the racket on the video at the frames that matter: each is
+   a **2D key**, saved exactly as drawn. **Finish** (⌘↩) works out the racket on the video at every frame
+   between your keys and shows it there; the keys don't move, nothing in 3D changes, the stage stays on
+   the video. Between two 2D keys: **Smooth** (a curve through your keys alone, the default) or
+   **Follow detected** (the AI's racket bent through both keys), chosen in the Keys list. Editing an
+   in-between frame makes it a key. Keys changed since Finish show hollow.
+2. **Make 3D** (⇧⌘↩, by Finish at the top): the racket in 3D from your 2D keys, with the body as set,
+   then the 3D shown. The 2D keys stay as drawn; a key you set in 3D at a frame is kept, not replaced.
+   For now each 2D key becomes a racket key in the hand as before; next, the body and hands are solved
+   to the racket (the hand onto the handle) and each key shows how far the 3D lands from your marks.
+
+- No one-click "discard all" for 2D keys any more: delete them in the Keys list (Edit, or choose several
+  and ⌫, asked first).
+
 ### Everything's saved
 
 - Frames put right on the video and not finished yet are kept with the clip and saved in the racket's

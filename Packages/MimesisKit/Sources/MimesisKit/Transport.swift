@@ -328,8 +328,6 @@ struct Transport: View {
                             fix === clip || !comparison.linked ? t : comparison.clipTime(clip, at: comparison.linkedTime(of: fix, at: t))
                         }
                         let near = { (list: [Double], t: Double) in list.contains { abs($0 - t) < 0.017 } }
-                        let video = fix.racketKeys.map(\.time).filter { near(fix.racketVideoKeys, $0) }
-                        let pending = fix.fixDrafts.filter { !near(video, $0) }
                         let threeD = fix.racketKeys.map(\.time).filter { !near(fix.racketVideoKeys, $0) }
                         let bodyTimes: [Double] = {
                             var seen: [Double] = []
@@ -340,19 +338,14 @@ struct Transport: View {
                             }
                             return seen.sorted()
                         }()
-                        ForEach(video.filter { inside(on($0)) }, id: \.self) { t in
+                        // (2D keys: hollow while changed since Finish.)
+                        ForEach(fix.fixDrafts.filter { inside(on($0)) }, id: \.self) { t in
+                            let changed = fix.racketDrafts[t] != fix.fix2DDone[t]
                             markButton(at: t, clip: fix) {
-                                Image(systemName: near(fix.fixDrafts, t) ? "diamond" : "diamond.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.orange)
+                                Image(systemName: changed ? "diamond" : "diamond.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.orange)
                             }
                             .position(x: x(on(t)), y: 3)
-                            .help(near(fix.fixDrafts, t) ? "The racket put right on the video here, changed again and not updated: tap to go there" : "A key of the racket made on the video: tap to go there")
-                        }
-                        ForEach(pending.filter { inside(on($0)) }, id: \.self) { t in
-                            markButton(at: t, clip: fix) {
-                                Image(systemName: "diamond").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.orange)
-                            }
-                            .position(x: x(on(t)), y: 3)
-                            .help("The racket put right on the video here, not updated yet: tap to go there")
+                            .help(changed ? "A 2D key (the racket drawn on the video), changed since Finish: tap to go there" : "A 2D key (the racket drawn on the video): tap to go there")
                         }
                         ForEach(threeD.filter { inside(on($0)) }, id: \.self) { t in
                             markButton(at: t, clip: fix) {

@@ -216,7 +216,8 @@ public final class ComparisonStore {
                                           smoothFrom: clip.racketSmoothFrom.isEmpty ? nil : clip.racketSmoothFrom,
                                           hiddenKeys: clip.racketHiddenKeys.isEmpty ? nil : clip.racketHiddenKeys,
                                           videoKeys: clip.racketVideoKeys.isEmpty ? nil : clip.racketVideoKeys,
-                                          drafts: clip.racketDrafts.isEmpty ? nil : clip.racketDrafts.map { StoredDraft(time: $0.key, draft: $0.value) })
+                                          drafts: clip.racketDrafts.isEmpty ? nil : clip.racketDrafts.map { StoredDraft(time: $0.key, draft: $0.value) },
+                                          follow2D: clip.racket2DFollow.isEmpty ? nil : clip.racket2DFollow)
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
                    (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
@@ -601,6 +602,7 @@ extension Clip {
             racketHiddenKeys = stored.hiddenKeys ?? []
             racketVideoKeys = stored.videoKeys ?? []
             racketDrafts = Dictionary((stored.drafts ?? []).map { ($0.time, $0.draft) }, uniquingKeysWith: { a, _ in a })
+            racket2DFollow = stored.follow2D ?? []
             showsFoundRacket = stored.shown
             racketSeen = stored.seen ?? []
             racketMarks = stored.marks ?? []
@@ -705,6 +707,8 @@ struct StoredRacket: Codable {
     var videoKeys: [Double]? = nil
     /// Frames put right on the video and not finished yet.
     var drafts: [StoredDraft]? = nil
+    /// The 2D keys whose stretch follows what was detected.
+    var follow2D: [Double]? = nil
 
     static func fileName(for video: String) -> String { video + ".racket.json" }
     /// The layer it went into before it had a file of its own.

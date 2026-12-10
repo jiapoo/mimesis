@@ -202,6 +202,10 @@ struct StagePane: View {
     @State private var fixBodyStamp = 0
     /// The frames put right on the video that Finish couldn't make keys of (kept to put right again).
     @State private var fixMissed: [Double] = []
+    /// The 2D keys Make 3D left alone, a key set in 3D being there.
+    @State private var fixKept3D: [Double] = []
+    /// The racket on the picture at each frame between the 2D keys, as Finish last worked it out.
+    @State private var fixInBetween: [Double: RacketRig2D] = [:]
     @AppStorage(MimesisSettings.fixShowsJointsKey) private var jointsByDefault = false
     @AppStorage("stageDotColor") private var dotHex = "#33CCFF"
     @AppStorage("stageDotSize") private var dotSize = 9.0
@@ -531,6 +535,9 @@ struct StagePane: View {
         clip.racketMarks = []
         clip.hiddenJoints = []
         clip.racketDrafts = [:]
+        clip.racket2DFollow = []
+        clip.fix2DDone = [:]
+        clip.fix3DDone = [:]
         var layers = clip.layers
         for i in layers.indices {
             layers[i].racket = []
@@ -541,6 +548,7 @@ struct StagePane: View {
         if layers != clip.layers { clip.layers = layers }
         #if DEBUG
         if let index = fixing, comparison.clips.indices.contains(index), comparison.clips[index] === clip {
+            fixInBetween = [:]
             fixRigApplied = [:]
             fixKeysChosen = []
             fixKeyOpen = nil
@@ -2147,6 +2155,7 @@ struct StagePane: View {
         fixDrawing = false
         fixTrail = []
         fixHeadEditing = false
+        fixInBetween = [:]
         // (What's put right on the video and not finished stays with the clip, saved, for next time.)
         fixHeadApplied = false
         fixRigApplied = [:]
@@ -2337,8 +2346,30 @@ struct StagePane: View {
             }
             ForEach(fixKeyRows(clip), id: \.time) { row in
                 fixKeyRow(clip, row, rows: fixKeyRows(clip))
-                // How the racket goes from this key to the next.
-                if let k = row.racket, k + 1 < keys.count {
+                // How the racket goes on the video from this 2D key to the next.
+                let keys2D = fix2DKeys(clip)
+                if let i = keys2D.firstIndex(where: { abs($0.time - row.time) < half }), i + 1 < keys2D.count {
+                    let from = keys2D[i].time, follows = clip.racket2DFollow.contains { abs($0 - from) < half }
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down").font(.system(size: 8)).foregroundStyle(.orange)
+                        Text(String(format: "%.2f s on video", keys2D[i + 1].time - from)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
+                        Spacer()
+                        ForEach([false, true], id: \.self) { follow in
+                            Button {
+                                clip.racket2DFollow.removeAll { abs($0 - from) < half }
+                                if follow { clip.racket2DFollow.append(from); clip.racket2DFollow.sort() }
+                            } label: { Text(follow ? "Follow detected" : "Smooth").font(.caption2.weight(.semibold)) }
+                                .buttonStyle(ChipStyle(active: follows == follow))
+                                .fixedSize()
+                                .help(follow ? "On the video between these two 2D keys: the racket as the AI found it, bent to pass through both keys (its speed and detail kept). Finish to see it."
+                                             : "On the video between these two 2D keys: a smooth curve through your keys alone. Finish to see it.")
+                        }
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 6)
+                }
+                // How the racket goes in 3D from this key to the next (keys set in 3D).
+                if let k = row.racket, k + 1 < keys.count, !row.video {
                     let key = keys[k]
                     let smooth = clip.racketSmoothFrom.contains { abs($0 - key.time) < half }
                     let inside = t > key.time + half && t < keys[k + 1].time - half
@@ -2377,6 +2408,8 @@ struct StagePane: View {
         let open = fixKeyOpen.map { abs($0 - row.time) < half } ?? false
         let videoKey = row.racket != nil && clip.racketVideoKeys.contains { abs($0 - row.time) < half }
         let twoD = row.video || videoKey, threeD = row.racket != nil && !videoKey
+        let draftKey = clip.racketDrafts.keys.first { abs($0 - row.time) < half }
+        let changed2D = draftKey.map { clip.racketDrafts[$0] != clip.fix2DDone[$0] } ?? false
         let hiddenOnly = row.racket == nil && row.joints.isEmpty && !row.video
         VStack(alignment: .leading, spacing: 3) {
             Button { fixKeyClick(clip, row.time, rows: rows) } label: {
@@ -2384,7 +2417,7 @@ struct StagePane: View {
                     Text(String(format: "%.3f s", row.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
                         .foregroundStyle(hiddenOnly ? Theme.secondary : .white)
                     HStack(spacing: 3) {
-                        if twoD { Image(systemName: row.video ? "diamond" : "diamond.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.orange) }
+                        if twoD { Image(systemName: changed2D ? "diamond" : "diamond.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.orange) }
                         if threeD { Image(systemName: "triangle.fill").font(.system(size: 7)).foregroundStyle(.yellow) }
                         if !row.joints.isEmpty { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Self.bodyMark) }
                         if row.hidden != nil || !row.shut.isEmpty { Image(systemName: "eye.slash").font(.system(size: 7)).foregroundStyle(Theme.secondary) }
@@ -2414,14 +2447,14 @@ struct StagePane: View {
             .padding(.horizontal, 6)
             .background(chosen ? Theme.accent.opacity(0.45) : here ? Theme.accent.opacity(0.2) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
             .help("Click: go to this frame. ⌘-click: choose it too; Shift-click: choose the rows from the last chosen to it. Then ⌫ deletes them (asked first).")
-            if open { fixKeyDetails(clip, row, twoD: twoD, videoKey: videoKey, threeD: threeD) }
+            if open { fixKeyDetails(clip, row, twoD: twoD, videoKey: videoKey, threeD: threeD, changed2D: changed2D) }
         }
     }
 
     /// What's set at a row's frame, each to delete: the racket on the video, the racket in 3D, the body's
     /// joints, what's hidden; and the whole key frame.
     private func fixKeyDetails(_ clip: Clip, _ row: (time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool),
-                                            twoD: Bool, videoKey: Bool, threeD: Bool) -> some View {
+                                            twoD: Bool, videoKey: Bool, threeD: Bool, changed2D: Bool) -> some View {
         let half = halfFrame(clip), time = row.time
         let near = { (x: Double) in abs(x - time) < half }
         func line(_ shape: String, _ color: Color, _ words: String, help: String, delete: @escaping () -> Void) -> some View {
@@ -2437,9 +2470,9 @@ struct StagePane: View {
         }
         return VStack(alignment: .leading, spacing: 4) {
             if twoD {
-                line(row.video ? "diamond" : "diamond.fill", .orange,
-                     row.video ? "Racket on video · not finished" : "Racket on video (a key)",
-                     help: row.video ? "Delete what's set on the video here (not finished yet)." : "Delete this 2D racket edit: its key goes, the racket there follows the path between the other keys.") {
+                line(changed2D ? "diamond" : "diamond.fill", .orange,
+                     "Racket on video (2D key)" + (changed2D ? " · changed since Finish" : ""),
+                     help: "Delete this 2D key (and the 3D made from it): the racket there goes between the other keys.") {
                     if fixHeadDrafts.keys.contains(where: near) {
                         fixDraftStep()
                         for key in fixHeadDrafts.keys where near(key) { fixHeadDrafts[key] = nil }
@@ -3118,7 +3151,7 @@ struct StagePane: View {
     private func fixSteps(_ clip: Clip) -> some View {
         let body = clip.motion?.motion != nil, racket = !clip.racketSeen.isEmpty
         let set = clip.racketKeys.count + fixHeadDrafts.count + fixBodyTimes(clip).count
-        let waiting = fixWaiting(clip)
+        let waiting = fixWaiting(clip), waiting3D = fix3DWaiting(clip), keys2D = fix2DKeys(clip).count
         func step(_ n: Int, _ name: String, done: Bool, note: String = "", warn: Bool = false, help: String) -> some View {
             HStack(spacing: 3) {
                 Image(systemName: done ? "checkmark.circle.fill" : warn ? "exclamationmark.circle.fill" : "\(n).circle")
@@ -3133,13 +3166,15 @@ struct StagePane: View {
             Image(systemName: "chevron.right").font(.system(size: 7)).foregroundStyle(Theme.secondary)
             step(2, "Racket by AI", done: racket, help: "The racket found in the video by the AI (Find racket).")
             Image(systemName: "chevron.right").font(.system(size: 7)).foregroundStyle(Theme.secondary)
-            step(3, "By hand", done: set > 0 && waiting == 0, note: set > 0 ? " \(set)" : "", warn: waiting > 0,
-                 help: "What you've set by hand: racket keys (on the video or in 3D) and joints. Orange: some of it's not worked in yet.")
-            Image(systemName: "chevron.right").font(.system(size: 7)).foregroundStyle(Theme.secondary)
-            Button { fixUpdate(clip) } label: { step(4, "Finish", done: waiting == 0 && set > 0, note: waiting > 0 ? " \(waiting)" : "", warn: waiting > 0,
-                                                     help: "Work what's set by hand into the racket's path and go back to 3D (⌘↩, or Finish by Fix at the top).") }
+            Button { fixFinish2D(clip) } label: { step(3, "2D", done: keys2D > 0 && waiting == 0, note: keys2D > 0 ? " \(keys2D)" : "", warn: waiting > 0,
+                                                       help: "Your 2D keys (the racket drawn on the video), and Finish: the frames between them worked out on the video (⌘↩). Orange: some changed since. Repeat till it's right.") }
                 .buttonStyle(.plain)
-                .disabled(waiting == 0 && !fixHeadEditing)
+                .disabled(keys2D == 0)
+            Image(systemName: "chevron.right").font(.system(size: 7)).foregroundStyle(Theme.secondary)
+            Button { fixMake3D(clip) } label: { step(4, "3D", done: waiting3D == 0 && set > 0, note: waiting3D > 0 ? " \(waiting3D)" : "", warn: waiting3D > 0,
+                                                     help: "Make 3D: the racket in 3D from your 2D keys, with the body as set (the 2D keys stay as drawn). Orange: changed since it was made.") }
+                .buttonStyle(.plain)
+                .disabled(set == 0)
         }
         .padding(.vertical, 4)
     }
@@ -3162,35 +3197,85 @@ struct StagePane: View {
         fixBodyStamp = clip.layers.hashValue
     }
 
-    /// How much is set by hand and not worked in yet: frames put right on the video, and the body if
-    /// it's changed since (counted once).
-    private func fixWaiting(_ clip: Clip) -> Int {
-        fixHeadDrafts.count + (clip.layers.hashValue != fixBodyStamp ? 1 : 0)
+    /// The 2D keys (the racket drawn on the video), as drawn.
+    private func fix2DKeys(_ clip: Clip) -> [(time: Double, rig: RacketRig2D)] {
+        clip.racketDrafts.compactMap { if case let .rig(r, _) = $0.value { return ($0.key, r) } else { return nil } }.sorted { $0.time < $1.time }
     }
 
-    /// Everything set by hand worked in: the frames put right on the video made keys, and the racket's
-    /// path worked out again with the body as it's set now.
-    private func fixUpdate(_ clip: Clip) {
-        let frames = fixHeadDrafts.count, bodyChanged = clip.layers.hashValue != fixBodyStamp
-        let keysBefore = clip.racketKeys.count
-        fixMissed = []
-        fixApplyHeads(clip)
-        let missed = fixMissed
-        fixBodyWorkedIn(clip)
-        // The racket worked out again from what the finder saw, with the body as it's set now (its hand
-        // where the joints were put), then through the keys; or, with nothing seen, the path alone.
-        if !clip.racketSeen.isEmpty { resolveRacket() } else { fixRetrail() }
-        Self.fixLog.notice("Finish: \(frames) frames from the video, \(missed.count) not placed, keys \(keysBefore) → \(clip.racketKeys.count), body changed: \(bodyChanged), racket worked out again: \(!clip.racketSeen.isEmpty)")
-        var said = ["Finished: \(frames - missed.count) frame\(frames - missed.count == 1 ? "" : "s") from the video made keys (\(clip.racketKeys.count) in all)"]
-        if !missed.isEmpty { said.append("\(missed.count) couldn't be placed (" + missed.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + "): kept to put right again") }
-        said.append(bodyChanged ? "the racket worked out again with the body as set" : "the racket's path worked out again")
-        findNote = said.joined(separator: "; ") + "."
-        let note = findNote
+    /// How many 2D keys changed (or came, or went) since `done`.
+    private func fixChanged(_ clip: Clip, since done: [Double: RigDraft]) -> Int {
+        Set(clip.racketDrafts.keys).union(done.keys).filter { clip.racketDrafts[$0] != done[$0] }.count
+    }
+
+    /// Waiting for Finish (the 2D pass): the 2D keys changed since it was last done.
+    private func fixWaiting(_ clip: Clip) -> Int { fixChanged(clip, since: clip.fix2DDone) }
+
+    /// Waiting for Make 3D: the 2D keys changed since the 3D was last made, and the body if it's changed
+    /// (counted once).
+    private func fix3DWaiting(_ clip: Clip) -> Int {
+        fixChanged(clip, since: clip.fix3DDone) + (clip.layers.hashValue != fixBodyStamp ? 1 : 0)
+    }
+
+    /// The racket on the picture between the 2D keys, as last worked out (Finish), at the frame nearest `t`.
+    private func fixInBetweenAt(_ clip: Clip, _ t: Double) -> RacketRig2D? {
+        guard !fixInBetween.isEmpty else { return nil }
+        let half = halfFrame(clip)
+        return fixInBetween.first { abs($0.key - t) < half }?.value
+    }
+
+    /// Finish, the 2D pass: the racket on the picture worked out at every frame between the 2D keys (a
+    /// smooth curve through them, or what was detected bent through them, stretch by stretch). The keys
+    /// stay just as drawn; nothing in 3D changes; the stage stays on the video.
+    private func fixFinish2D(_ clip: Clip) {
+        let keys = fix2DKeys(clip)
+        let follow = Set(clip.racket2DFollow)
+        var fit: PictureFit?
+        for draft in clip.racketDrafts.values { if case let .rig(_, f) = draft { fit = f; break } }
+        var cache: [Double: RacketRig2D] = [:]
+        let base = { (u: Double) -> RacketRig2D? in
+            guard let fit else { return nil }
+            let t = travel(clip, at: u)
+            return fixRigBase(clip, at: u, fit: fit, shift: SIMD3(t.x, t.y, t.z))?.rig
+        }
+        if let first = keys.first?.time, let last = keys.last?.time {
+            for t in fixTimes(clip) where t >= first && t <= last {
+                if let r = RacketRig2D.between(keys, follow: follow, at: t, base: base) { cache[t] = r }
+            }
+        }
+        fixInBetween = cache
+        clip.fix2DDone = clip.racketDrafts
+        Self.fixLog.notice("Finish (2D): \(keys.count) keys, \(cache.count) frames worked out between them")
+        say2D(keys.count < 2 ? "Finished: \(keys.count) 2D key\(keys.count == 1 ? "" : "s") — two or more to work out the frames between."
+                             : "Finished in 2D: \(cache.count) frames between your \(keys.count) keys, the keys as you drew them. Step through to check; Make 3D when it's right.")
+    }
+
+    private func say2D(_ text: String) {
+        findNote = text
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(8))
-            if findNote == note { findNote = nil }
+            if findNote == text { findNote = nil }
         }
-        // (Then the 3D, to look at what came of it.)
+    }
+
+    /// Make 3D (for now: each 2D key turned into a racket key in the hand, then the racket worked out
+    /// again with the body as set). The 2D keys aren't touched; a key you set in 3D at a frame is kept, not
+    /// replaced. (To come: the body and hands solved to the racket, with how far the 3D lands from each 2D
+    /// key.)
+    private func fixMake3D(_ clip: Clip) {
+        let frames = fix2DKeys(clip).count, bodyChanged = clip.layers.hashValue != fixBodyStamp
+        fixMissed = []
+        fixKept3D = []
+        fixApplyHeads(clip)
+        let missed = fixMissed, kept = fixKept3D
+        fixBodyWorkedIn(clip)
+        clip.fix3DDone = clip.racketDrafts
+        if !clip.racketSeen.isEmpty { resolveRacket() } else { fixRetrail() }
+        Self.fixLog.notice("Make 3D: \(frames) 2D keys, \(missed.count) not placed, \(kept.count) 3D keys kept, body changed: \(bodyChanged)")
+        var said = ["Made 3D from \(frames - missed.count - kept.count) of your \(frames) 2D keys (they stay as drawn)"]
+        if !kept.isEmpty { said.append("your 3D key\(kept.count == 1 ? "" : "s") at " + kept.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + " kept") }
+        if !missed.isEmpty { said.append("\(missed.count) couldn't be placed in the hand (" + missed.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + ")") }
+        if bodyChanged { said.append("with the body as set") }
+        say2D(said.joined(separator: "; ") + ".")
         if fixHeadEditing { fixHeadEditing = false }
     }
 
@@ -3204,6 +3289,8 @@ struct StagePane: View {
         for (u, draft) in fixHeadDrafts.sorted(by: { $0.key < $1.key }) {
             switch draft {
             case let .rig(rig, fit):
+                // (A key you set in 3D here is yours: kept, not replaced.)
+                if keys.contains(where: { abs($0.time - u) < half }) && !clip.racketVideoKeys.contains(where: { abs($0 - u) < half }) { fixKept3D.append(u); continue }
                 guard let placed = fixRigPlacement(clip, rig, fit: fit, at: u) else { fixMissed.append(u); continue }
                 keys.removeAll { abs($0.time - u) < half }
                 keys.append(RacketKey(time: u, turn: placed.turn, size: placed.size, lift: placed.lift))
@@ -3226,11 +3313,13 @@ struct StagePane: View {
         video += applied.keys
         video.sort()
         if clip.racketVideoKeys != video { clip.racketVideoKeys = video }
-        // (What couldn't be placed stays, to put right again.)
-        fixHeadDrafts = fixHeadDrafts.filter { fixMissed.contains($0.key) }
-        // (Applied: ⌘Z now takes the Apply back, as one step of the history.)
-        fixDraftPast = []
-        fixDraftFuture = []
+        // (The stretches between keys made from the video go as the 2D ones do.)
+        let follow = clip.racket2DFollow
+        var smooth = clip.racketSmoothFrom.filter { t in !applied.keys.contains { abs($0 - t) < half } }
+        smooth += applied.keys.filter { t in !follow.contains { abs($0 - t) < half } }
+        smooth.sort()
+        if clip.racketSmoothFrom != smooth { clip.racketSmoothFrom = smooth }
+        // (The 2D keys stay just as drawn: the 3D's made from them, never over them.)
         fixRigApplied = applied
         fixHeadApplied = true
     }
@@ -3254,17 +3343,19 @@ struct StagePane: View {
             let base = fixRigBase(clip, at: t, fit: fit, shift: shifted(t))
             let draft = fixHeadDraft(clip, at: t)
             let hidden: Bool = { if case .hidden? = draft { return true }; return Self.isOut(clip.racketMarks.first { abs($0.time - t) < half && !$0.kind.isBeside }?.kind) && draft == nil }()
-            let rig: RacketRig2D? = { if case let .rig(r, _)? = draft { return r }; return base?.rig }()
+            let rig: RacketRig2D? = { if case let .rig(r, _)? = draft { return r }; return fixInBetweenAt(clip, t) ?? base?.rig }()
             let edited: Bool = { if case .rig? = draft { return true }; return false }()
             let others: [RacketRig2D] = near.compactMap { u in
                 if case let .rig(r, _)? = fixHeadDraft(clip, at: u) { return r }
+                if let r = fixInBetweenAt(clip, u) { return r }
                 return fixRigBase(clip, at: u, fit: fit, shift: shifted(u))?.rig
             }
             // The path: the top of the head at each frame View shows (as set and not applied, where it is).
             let range = fixRange(clip), size3 = base?.size ?? 1
             let path: [(time: Double, at: SIMD2<Float>?, edited: Bool, key: Bool)] = fixTrail.filter { range.contains($0.time) }.map { f in
                 let d = fixHeadDraft(clip, at: f.time)
-                if case let .rig(r, _)? = d { return (f.time, r.top, true, false) }
+                if case let .rig(r, _)? = d { return (f.time, r.top, true, true) }
+                if let r = fixInBetweenAt(clip, f.time) { return (f.time, r.top, false, false) }
                 if case .hidden? = d { return (f.time, nil, true, false) }
                 if Self.isOut(clip.racketMarks.first { abs($0.time - f.time) < half && !$0.kind.isBeside }?.kind) { return (f.time, nil, false, false) }
                 let tip = f.head + simd_normalize(f.head - f.grip) * RacketRig2D.headAlong * size3
@@ -3718,8 +3809,8 @@ struct StagePane: View {
                 Text("\(count) set").font(.caption2.weight(.bold)).foregroundStyle(.orange)
                     .help("Frames set on the video and not finished yet: they're kept as you go from frame to frame (orange on the path and the timeline). Finish works them all in at once (⌘↩).")
             }
-            Button { fixUpdate(clip) } label: { Text("Finish").font(.caption.weight(.semibold)) }
-                .help("Finish (⌘↩): the frames set on the video become keys, the path's worked out again with the body, and the stage goes back to 3D to look at it.")
+            Button { fixFinish2D(clip) } label: { Text("Finish").font(.caption.weight(.semibold)) }
+                .help("Finish (⌘↩): the frames between your 2D keys worked out on the video. Your keys stay just as drawn; nothing in 3D changes. Make 3D (at the top) when it's right.")
         }
         .buttonStyle(.plain)
         .font(.caption.weight(.semibold))
@@ -6017,20 +6108,20 @@ struct StagePane: View {
                     .help("Fix mode (debug builds only): put the racket found right by hand, frame by frame. Take the right one of each frame's choices, leave out what isn't the racket, show its head where it's a blur. Each mark is kept with the video as a label to train on.")
                 if let index = fixing, comparison.clips.indices.contains(index) {
                     let clip = comparison.clips[index]
-                    let waiting = fixWaiting(clip)
+                    let waiting = fixWaiting(clip), waiting3D = fix3DWaiting(clip)
                     if fixWorking { ProgressView().controlSize(.mini).help("Working the racket out…") }
-                    Button { fixUpdate(clip) } label: { Label(waiting == 0 ? "Finished" : "Finish \(waiting)", systemImage: "checkmark.circle") }
-                        .buttonStyle(ChipStyle(active: waiting > 0 || fixHeadEditing))
+                    Button { fixFinish2D(clip) } label: { Label(waiting == 0 ? "Finished" : "Finish \(waiting)", systemImage: "checkmark.circle") }
+                        .buttonStyle(ChipStyle(active: waiting > 0))
                         .fixedSize()
-                        .disabled(waiting == 0 && !fixHeadEditing)
+                        .disabled(fix2DKeys(clip).isEmpty)
                         .keyboardShortcut(.return, modifiers: [.command])
-                        .help(waiting == 0 && !fixHeadEditing ? "Everything set by hand is worked into the racket's path."
-                              : "Finish (⌘↩): the frames put right on the video become keys, the path's worked out again with the body as it's set now, and the stage goes back to 3D to look at it.")
-                    if !fixHeadDrafts.isEmpty {
-                        Button { fixDraftStep(); fixHeadDrafts = [:] } label: { Image(systemName: "xmark") }
-                            .buttonStyle(.plain)
-                            .help("Discard what's set on the video and not updated yet (⌘Z brings it back).")
-                    }
+                        .help("Finish (⌘↩), in 2D: the frames between your 2D keys worked out on the video. Your keys stay just as drawn; nothing in 3D changes. Repeat till it's right, then Make 3D.")
+                    Button { fixMake3D(clip) } label: { Label(waiting3D == 0 ? "3D made" : "Make 3D", systemImage: "cube") }
+                        .buttonStyle(ChipStyle(active: waiting3D > 0))
+                        .fixedSize()
+                        .disabled(fix2DKeys(clip).isEmpty && clip.layers.hashValue == fixBodyStamp)
+                        .keyboardShortcut(.return, modifiers: [.command, .shift])
+                        .help("Make 3D (⇧⌘↩): the racket in 3D from your 2D keys, with the body as set, then the 3D shown. Your 2D keys stay as drawn, and a key you set in 3D is kept.")
                 }
             }
             #endif

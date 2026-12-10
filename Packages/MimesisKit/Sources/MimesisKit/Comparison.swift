@@ -33,6 +33,13 @@ public final class Clip {
     /// racket's file.
     var racketDrafts: [Double: RigDraft] = [:]
     var fixDrafts: [Double] { racketDrafts.keys.sorted() }
+    /// The 2D keys whose stretch to the next follows what was detected (bent through both keys); the rest
+    /// go smoothly through the keys alone. Kept.
+    var racket2DFollow: [Double] = []
+    /// The 2D keys as they were when the in-betweens were last worked out (Fix's Finish), and when the 3D
+    /// was last made from them (Make 3D): those changed since are marked so (not kept).
+    var fix2DDone: [Double: RigDraft] = [:]
+    var fix3DDone: [Double: RigDraft] = [:]
     /// The frames with joints set by hand when the racket was last worked out with the body (Fix's
     /// Update): others are new since (not kept).
     var fixBodyDone: [Double] = []

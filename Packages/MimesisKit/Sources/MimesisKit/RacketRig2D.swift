@@ -152,3 +152,42 @@ struct RacketRig2D: Codable, Hashable {
 /// A frame's racket put right on the video and not finished yet (Fix's Edit on video): drawn (its rig and
 /// the picture's fit that frame), left out, or back to what was detected. Kept with the clip and saved.
 enum RigDraft: Codable, Hashable { case rig(RacketRig2D, PictureFit), hidden, detected }
+
+extension RacketRig2D {
+    /// The racket on the picture at `t`, between the keys drawn (Fix's 2D pass): the keys themselves just
+    /// as drawn; between two, either a smooth curve through the keys alone (each point on a Catmull-Rom
+    /// curve), or (`follow`, by the stretch's first key) the racket as detected there (`base`) bent so it
+    /// passes through both keys. Outside the keys: nil (what was detected, as it is). The lean is the
+    /// nearer key's.
+    static func between(_ keys: [(time: Double, rig: RacketRig2D)], follow: Set<Double> = [], at t: Double,
+                        base: (Double) -> RacketRig2D? = { _ in nil }) -> RacketRig2D? {
+        let keys = keys.sorted { $0.time < $1.time }
+        guard let first = keys.first, let last = keys.last, t >= first.time, t <= last.time else { return nil }
+        if let key = keys.first(where: { abs($0.time - t) < 1e-6 }) { return key.rig }
+        guard let after = keys.firstIndex(where: { $0.time > t }), after > 0 else { return nil }
+        let a = keys[after - 1], b = keys[after]
+        let s = Float((t - a.time) / max(1e-9, b.time - a.time))
+        let lean = s < 0.5 ? a.rig.lean : b.rig.lean
+        if follow.contains(where: { abs($0 - a.time) < 1e-6 }), let here = base(t), let atA = base(a.time), let atB = base(b.time) {
+            // (Each point moved as the keys move it from what was detected, eased from one key to the next.)
+            let w = s * s * (3 - 2 * s)
+            func bent(_ p: KeyPath<RacketRig2D, SIMD2<Float>>) -> SIMD2<Float> {
+                here[keyPath: p] + (a.rig[keyPath: p] - atA[keyPath: p]) * (1 - w) + (b.rig[keyPath: p] - atB[keyPath: p]) * w
+            }
+            return RacketRig2D(grip: bent(\.grip), top: bent(\.top), bottom: bent(\.bottom), side: bent(\.side), lean: lean)
+        }
+        // A smooth curve through the keys (Catmull-Rom; the ends' neighbours mirrored).
+        let p0 = after >= 2 ? keys[after - 2] : nil, p3 = after + 1 < keys.count ? keys[after + 1] : nil
+        func curve(_ p: KeyPath<RacketRig2D, SIMD2<Float>>) -> SIMD2<Float> {
+            let y1 = a.rig[keyPath: p], y2 = b.rig[keyPath: p]
+            let y0 = p0?.rig[keyPath: p] ?? (2 * y1 - y2), y3 = p3?.rig[keyPath: p] ?? (2 * y2 - y1)
+            // (Tangents scaled for keys unevenly apart.)
+            let d = Float(b.time - a.time)
+            let m1 = (y2 - y0) / Float(b.time - (p0?.time ?? (2 * a.time - b.time))) * d
+            let m2 = (y3 - y1) / Float((p3?.time ?? (2 * b.time - a.time)) - a.time) * d
+            let s2 = s * s, s3 = s2 * s
+            return (2 * s3 - 3 * s2 + 1) * y1 + (s3 - 2 * s2 + s) * m1 + (-2 * s3 + 3 * s2) * y2 + (s3 - s2) * m2
+        }
+        return RacketRig2D(grip: curve(\.grip), top: curve(\.top), bottom: curve(\.bottom), side: curve(\.side), lean: lean)
+    }
+}
