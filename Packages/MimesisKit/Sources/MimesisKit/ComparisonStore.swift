@@ -206,7 +206,7 @@ public final class ComparisonStore {
                 kept.insert(StoredMotion.fileName(for: name))
             }
             // The racket found in the video, in a file of its own (not among what was set by hand).
-            if !clip.detectedRacket.isEmpty || !clip.racketKeys.isEmpty || !clip.racketHiddenKeys.isEmpty || !clip.racketMarks.isEmpty || clip.fixSpan != nil || !clip.racketDrafts.isEmpty {
+            if !clip.detectedRacket.isEmpty || !clip.racketKeys.isEmpty || !clip.racketHiddenKeys.isEmpty || !clip.racketMarks.isEmpty || clip.fixSpan != nil || !clip.racketDrafts.isEmpty || !clip.bodyDrafts.isEmpty {
                 let file = StoredRacket.fileName(for: name)
                 let stored = StoredRacket(keys: clip.detectedRacket, shown: clip.showsFoundRacket,
                                           seen: clip.racketSeen.isEmpty ? nil : clip.racketSeen,
@@ -217,7 +217,8 @@ public final class ComparisonStore {
                                           hiddenKeys: clip.racketHiddenKeys.isEmpty ? nil : clip.racketHiddenKeys,
                                           videoKeys: clip.racketVideoKeys.isEmpty ? nil : clip.racketVideoKeys,
                                           drafts: clip.racketDrafts.isEmpty ? nil : clip.racketDrafts.map { StoredDraft(time: $0.key, draft: $0.value) },
-                                          follow2D: clip.racket2DFollow.isEmpty ? nil : clip.racket2DFollow)
+                                          follow2D: clip.racket2DFollow.isEmpty ? nil : clip.racket2DFollow,
+                                          body2D: clip.bodyDrafts.isEmpty ? nil : clip.bodyDrafts.map { StoredBodyKey(time: $0.key, joints: $0.value) })
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
                    (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
@@ -603,6 +604,7 @@ extension Clip {
             racketVideoKeys = stored.videoKeys ?? []
             racketDrafts = Dictionary((stored.drafts ?? []).map { ($0.time, $0.draft) }, uniquingKeysWith: { a, _ in a })
             racket2DFollow = stored.follow2D ?? []
+            bodyDrafts = Dictionary((stored.body2D ?? []).map { ($0.time, $0.joints) }, uniquingKeysWith: { a, _ in a })
             showsFoundRacket = stored.shown
             racketSeen = stored.seen ?? []
             racketMarks = stored.marks ?? []
@@ -688,6 +690,8 @@ enum StoredReel {
 
 /// A frame put right on the video and not finished, as kept.
 struct StoredDraft: Codable { var time: Double; var draft: RigDraft }
+/// The body's joints put right on the video at a frame, as kept.
+struct StoredBodyKey: Codable { var time: Double; var joints: [String: SIMD2<Float>] }
 
 struct StoredRacket: Codable {
     var keys: [RacketKey]
@@ -709,6 +713,8 @@ struct StoredRacket: Codable {
     var drafts: [StoredDraft]? = nil
     /// The 2D keys whose stretch follows what was detected.
     var follow2D: [Double]? = nil
+    /// The body's joints put right on the video.
+    var body2D: [StoredBodyKey]? = nil
 
     static func fileName(for video: String) -> String { video + ".racket.json" }
     /// The layer it went into before it had a file of its own.

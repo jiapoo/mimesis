@@ -323,7 +323,43 @@ Your edits are the ground truth: nothing works them over.
    Each key in the Keys list then says how far the 3D lands from your drawing (the most its handle, top
    or bottom is off, in the video's pixels) and how far the hand is from the handle; red past 8 px or
    2 cm: the drawing or the body may be off there.
-   (Still to come: the body's depth giving way when it and the racket disagree; the other hand.)
+
+### The body on the video (2D body keys), and what Make 3D does with them
+
+- **Body** on the floating panel (by Racket): the skeleton over the video (head, shoulders, elbows,
+  wrists, hips, knees, ankles). Drag a joint to where it really is: it snaps to the AI's joint (yellow
+  ring) when near. Each frame's marks are kept exactly as put (saved, undoable). Double-click a marked
+  joint to unmark it. The racket shows faint meanwhile.
+- **Finish** works the joints out between marks too: where the AI saw each, moved as the marks either
+  side move it (straight between marks where the AI saw nothing).
+- **Make 3D**, in order, all into the "Made from 2D" layer (yours untouched):
+  1. **Body to your marks**: from the body out, each joint swung onto its mark (bones keep their length;
+     each joint kept at its distance from the camera, moved across the picture only), a few passes.
+     Hips aren't moved yet (said so).
+  2. **Constraints**: an elbow or knee that would bend the other way than it did is left as it was (said
+     so); a planted foot (barely moving in the tracking) that isn't marked stays put.
+  3. The racket placed in the corrected hand, then the hand brought onto the handle. If you marked the
+     racket hand's wrist or elbow at that frame, your mark wins and the arm isn't moved to the handle.
+- Keys list: blue diamonds for frames with joints marked (hollow: changed since Finish), "body N px":
+  how far the 3D body lands from your marks (red past 10 px). Timeline: blue diamonds, bottom row.
+
+### The camera
+
+The 3D's put over the picture by a real (pinhole) camera fitted to where the AI saw the body: nearer
+parts show bigger. Its lens comes from the video (an iPhone writes its 35 mm equivalent) or, if the
+video doesn't say, the usual lens that fits best (chosen once per video). Where it doesn't fit better
+than the old far-off fit, that's kept. The log says which (category "Fix", "Camera for …").
+
+### Playing while editing on the video
+
+The racket's drawn from each frame worked out once (your keys, the in-betweens, the rest), at the frame
+the player shows, so it keeps up. (Not the body yet.)
+
+### The other hand
+
+If it doesn't go onto the racket, the log says why (category "Support"): no grip chosen, no racket
+shown there, no hold worked out at the stretch's start, or the racket out of the arm's reach.
+
 
 - No one-click "discard all" for 2D keys any more: delete them in the Keys list (Edit, or choose several
   and ⌫, asked first).

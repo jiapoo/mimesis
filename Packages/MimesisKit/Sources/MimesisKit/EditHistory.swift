@@ -40,6 +40,7 @@ final class EditHistory {
         var videoKeys: [Double]
         var drafts: [Double: RigDraft]
         var follow2D: [Double]
+        var body2D: [Double: [String: SIMD2<Float>]]
         var detected: [RacketKey]
         var seen: [RacketFinder.Seen]
         var showsFound: Bool
@@ -58,6 +59,7 @@ final class EditHistory {
             videoKeys = clip.racketVideoKeys
             drafts = clip.racketDrafts
             follow2D = clip.racket2DFollow
+            body2D = clip.bodyDrafts
             detected = clip.detectedRacket
             seen = clip.racketSeen
             showsFound = clip.showsFoundRacket
@@ -74,7 +76,7 @@ final class EditHistory {
 
         func same(as other: Adjusted) -> Bool {
             hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
-                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && videoKeys == other.videoKeys && drafts == other.drafts && follow2D == other.follow2D && detected == other.detected && seen == other.seen && showsFound == other.showsFound && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
+                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && videoKeys == other.videoKeys && drafts == other.drafts && follow2D == other.follow2D && body2D == other.body2D && detected == other.detected && seen == other.seen && showsFound == other.showsFound && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
         }
 
         @MainActor func apply(to clip: Clip) {
@@ -85,6 +87,7 @@ final class EditHistory {
             if clip.racketVideoKeys != videoKeys { clip.racketVideoKeys = videoKeys }
             if clip.racketDrafts != drafts { clip.racketDrafts = drafts }
             if clip.racket2DFollow != follow2D { clip.racket2DFollow = follow2D }
+            if clip.bodyDrafts != body2D { clip.bodyDrafts = body2D }
             if clip.detectedRacket != detected { clip.detectedRacket = detected }
             if clip.racketSeen != seen { clip.racketSeen = seen }
             if clip.showsFoundRacket != showsFound { clip.showsFoundRacket = showsFound }

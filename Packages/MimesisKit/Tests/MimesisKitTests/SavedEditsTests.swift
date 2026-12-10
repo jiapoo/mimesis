@@ -22,6 +22,17 @@ struct SavedEditsTests {
         #expect(back.videoKeys == [1])
     }
 
+    @Test func bodyMarksComeBackFromTheFile() throws {
+        let marks: [Double: [String: SIMD2<Float>]] = [1.5: ["leftElbow": SIMD2(120, -340), "rightWrist": SIMD2(300.5, -410)]]
+        let stored = StoredRacket(keys: [], shown: true, body2D: marks.map { StoredBodyKey(time: $0.key, joints: $0.value) })
+        let back = try JSONDecoder().decode(StoredRacket.self, from: JSONEncoder().encode(stored))
+        #expect(Dictionary((back.body2D ?? []).map { ($0.time, $0.joints) }, uniquingKeysWith: { a, _ in a }) == marks)
+        let clip = Clip()
+        let before = EditHistory.Adjusted(clip)
+        clip.bodyDrafts = marks
+        #expect(EditHistory.Adjusted(clip) != before)
+    }
+
     /// A frame put right on the video is an edit to the history: undo takes it back, and the project
     /// has something to save.
     @Test func videoEditsAreInTheHistory() {

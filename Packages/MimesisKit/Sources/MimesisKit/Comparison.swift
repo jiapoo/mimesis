@@ -36,6 +36,15 @@ public final class Clip {
     /// The 2D keys whose stretch to the next follows what was detected (bent through both keys); the rest
     /// go smoothly through the keys alone. Kept.
     var racket2DFollow: [Double] = []
+    /// The body's joints put right on the video (Fix's 2D pass): at each frame, where each joint marked
+    /// really is in the picture (by `BodyJoint`'s name), exactly as put. Kept.
+    var bodyDrafts: [Double: [String: SIMD2<Float>]] = [:]
+    /// The body's 2D keys as they were at the last Finish, and the last Make 3D (not kept).
+    var fix2DBodyDone: [Double: [String: SIMD2<Float>]] = [:]
+    var fix3DBodyDone: [Double: [String: SIMD2<Float>]] = [:]
+    /// How far Make 3D's body lands from each frame's marks: the most any joint marked is off, in the
+    /// picture's pixels (not kept).
+    var fix3DBodyError: [Double: Float] = [:]
     /// The 2D keys as they were when the in-betweens were last worked out (Fix's Finish), and when the 3D
     /// was last made from them (Make 3D): those changed since are marked so (not kept).
     var fix2DDone: [Double: RigDraft] = [:]

@@ -119,6 +119,12 @@ struct StagePane: View {
     @AppStorage("fixRigShowsRacket") private var fixRigShowsRacket = true
     /// The rackets of the frames either side drawn faint while editing on the video.
     @AppStorage("fixRigNeighbours") private var fixRigNeighbours = false
+    /// Editing on the video: the body's joints (true) or the racket.
+    @AppStorage("fixVideoBody") private var fixVideoBody = false
+    /// A joint being dragged on the video, where it is meanwhile.
+    @State private var fixBodyDrag: (joint: String, at: SIMD2<Float>)?
+    /// The body on the picture at each frame between its 2D keys, as Finish last worked it out.
+    @State private var fixBodyBetween: [Double: [String: SIMD2<Float>]] = [:]
     /// The handle last taken (the arrow keys nudge it).
     @State private var fixRigHandle = RigHandle.head
     /// The racket as it was when a drag of it began, and where.
@@ -521,7 +527,7 @@ struct StagePane: View {
     private func hasEdits(_ clip: Clip) -> Bool {
         !clip.racketKeys.isEmpty || !clip.racketHiddenKeys.isEmpty || !clip.racketMarks.isEmpty || !clip.hiddenJoints.isEmpty
             || clip.layers.contains { !$0.racket.isEmpty || !$0.joints.isEmpty || !$0.fingers.isEmpty || $0.spans.contains { !isHand($0, clip) } }
-            || fixDraftsOn(clip)
+            || fixDraftsOn(clip) || !clip.bodyDrafts.isEmpty
     }
 
     /// Whether the clip has frames put right on the video and not finished (Fix mode, debug builds).
@@ -545,6 +551,9 @@ struct StagePane: View {
         clip.hiddenJoints = []
         clip.racketDrafts = [:]
         clip.racket2DFollow = []
+        clip.bodyDrafts = [:]
+        clip.fix2DBodyDone = [:]
+        clip.fix3DBodyDone = [:]
         clip.fix2DDone = [:]
         clip.fix3DDone = [:]
         var layers = clip.layers
@@ -2167,6 +2176,7 @@ struct StagePane: View {
         fixTrail = []
         fixHeadEditing = false
         fixInBetween = [:]
+        fixBodyBetween = [:]
         // (What's put right on the video and not finished stays with the clip, saved, for next time.)
         fixHeadApplied = false
         fixRigApplied = [:]
@@ -2411,8 +2421,8 @@ struct StagePane: View {
     /// orange diamond; in 3D, yellow triangle; joints, blue dot; grey while hidden), the eye, and Edit
     /// (what's set there below, each to delete). Click: go there; ⌘-click: choose it too; Shift-click:
     /// choose from the last one chosen to it.
-    @ViewBuilder private func fixKeyRow(_ clip: Clip, _ row: (time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool),
-                                        rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool)]) -> some View {
+    @ViewBuilder private func fixKeyRow(_ clip: Clip, _ row: (time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool, body2D: [String]),
+                                        rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool, body2D: [String])]) -> some View {
         let half = halfFrame(clip), t = now(clip)
         let here = abs(row.time - t) < half
         let chosen = fixKeysChosen.contains(row.time)
@@ -2421,7 +2431,7 @@ struct StagePane: View {
         let twoD = row.video || videoKey, threeD = row.racket != nil && !videoKey
         let draftKey = clip.racketDrafts.keys.first { abs($0 - row.time) < half }
         let changed2D = draftKey.map { clip.racketDrafts[$0] != clip.fix2DDone[$0] } ?? false
-        let hiddenOnly = row.racket == nil && row.joints.isEmpty && !row.video
+        let hiddenOnly = row.racket == nil && row.joints.isEmpty && !row.video && row.body2D.isEmpty
         VStack(alignment: .leading, spacing: 3) {
             Button { fixKeyClick(clip, row.time, rows: rows) } label: {
                 HStack(spacing: 6) {
@@ -2430,6 +2440,10 @@ struct StagePane: View {
                     HStack(spacing: 3) {
                         if twoD { Image(systemName: changed2D ? "diamond" : "diamond.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.orange) }
                         if threeD { Image(systemName: "triangle.fill").font(.system(size: 7)).foregroundStyle(.yellow) }
+                        if !row.body2D.isEmpty {
+                            let changed = clip.bodyDrafts.first { abs($0.key - row.time) < half }.map { clip.fix2DBodyDone[$0.key] != $0.value } ?? false
+                            Image(systemName: changed ? "diamond" : "diamond.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(Self.bodyMark)
+                        }
                         if !row.joints.isEmpty { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Self.bodyMark) }
                         if row.hidden != nil || !row.shut.isEmpty { Image(systemName: "eye.slash").font(.system(size: 7)).foregroundStyle(Theme.secondary) }
                     }
@@ -2441,6 +2455,11 @@ struct StagePane: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(bad ? Color.red : Theme.secondary)
                             .help("How far the 3D made from this 2D key lands from what you drew (the most its handle, top or bottom is off, in the video's pixels)" + (error.gap > 0.005 ? ", and how far the hand is from the handle (the arm couldn't reach, or you set the arm here)." : ".") + " Red: worth a look: the drawing or the body may be off here.")
+                    }
+                    if let error = clip.fix3DBodyError.first(where: { abs($0.key - row.time) < half })?.value {
+                        Text(String(format: "body %.0f px", error)).font(.caption2.monospacedDigit())
+                            .foregroundStyle(error > 10 ? Color.red : Theme.secondary)
+                            .help("How far the 3D body made from your marks lands from them here (the most any marked joint is off, in the video's pixels). Red past 10 px: a mark the body can't reach (a bone's length, or a bend the other way).")
                     }
                     Spacer(minLength: 40)
                 }
@@ -2473,7 +2492,7 @@ struct StagePane: View {
 
     /// What's set at a row's frame, each to delete: the racket on the video, the racket in 3D, the body's
     /// joints, what's hidden; and the whole key frame.
-    private func fixKeyDetails(_ clip: Clip, _ row: (time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool),
+    private func fixKeyDetails(_ clip: Clip, _ row: (time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool, body2D: [String]),
                                             twoD: Bool, videoKey: Bool, threeD: Bool, changed2D: Bool) -> some View {
         let half = halfFrame(clip), time = row.time
         let near = { (x: Double) in abs(x - time) < half }
@@ -2511,6 +2530,14 @@ struct StagePane: View {
                     clip.racketSmoothFrom.removeAll(where: near)
                 }
             }
+            if !row.body2D.isEmpty {
+                line("diamond.fill", Self.bodyMark, "Body on video: " + row.body2D.joined(separator: ", "),
+                     help: "Delete the joints marked on the video here (the 3D body there goes back to as found, at the next Make 3D).") {
+                    var all = clip.bodyDrafts
+                    for key in all.keys where near(key) { all[key] = nil }
+                    clip.bodyDrafts = all
+                }
+            }
             if !row.joints.isEmpty {
                 line("circle.fill", Self.bodyMark, "Body: " + row.joints.joined(separator: ", "),
                      help: "Delete the body edit here: the joints set at this frame are as found again.") {
@@ -2536,7 +2563,7 @@ struct StagePane: View {
 
     /// A click on a row of the Keys list: go there (and choose it alone); ⌘: choose it too or leave it out;
     /// Shift: choose every row from the last chosen to it.
-    private func fixKeyClick(_ clip: Clip, _ time: Double, rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool)]) {
+    private func fixKeyClick(_ clip: Clip, _ time: Double, rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool, body2D: [String])]) {
         #if os(macOS)
         let flags = NSEvent.modifierFlags
         let command = flags.contains(.command), shift = flags.contains(.shift)
@@ -2558,24 +2585,24 @@ struct StagePane: View {
 
     /// The Keys list's rows: each frame with a racket key or joints set by hand (any layer that's on), in
     /// order: the racket key's index there, and the joints set there.
-    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool)] {
+    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool, body2D: [String])] {
         let half = halfFrame(clip)
-        var rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool)] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, nil, [], [], false) }
+        var rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool, body2D: [String])] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, nil, [], [], false, []) }
         for (h, key) in clip.racketHiddenKeys.enumerated() {
-            if let k = rows.firstIndex(where: { abs($0.time - key.time) < half }) { rows[k].hidden = h } else { rows.append((key.time, nil, h, [], [], false)) }
+            if let k = rows.firstIndex(where: { abs($0.time - key.time) < half }) { rows[k].hidden = h } else { rows.append((key.time, nil, h, [], [], false, [])) }
         }
         for hidden in clip.hiddenJoints {
             if let k = rows.firstIndex(where: { abs($0.time - hidden.time) < half }) {
                 rows[k].shut += hidden.names.filter { !rows[k].shut.contains($0) }
             } else {
-                rows.append((hidden.time, nil, nil, [], hidden.names, false))
+                rows.append((hidden.time, nil, nil, [], hidden.names, false, []))
             }
         }
         func add(_ time: Double, _ name: String) {
             if let k = rows.firstIndex(where: { abs($0.time - time) < half }) {
                 if !rows[k].joints.contains(name) { rows[k].joints.append(name) }
             } else {
-                rows.append((time, nil, nil, [name], [], false))
+                rows.append((time, nil, nil, [name], [], false, []))
             }
         }
         for layer in clip.userLayers where layer.on {
@@ -2586,7 +2613,12 @@ struct StagePane: View {
         }
         // Put right on the video and not applied yet: a row of its own, or with the key there.
         for time in fixHeadDrafts.keys {
-            if let k = rows.firstIndex(where: { abs($0.time - time) < half }) { rows[k].video = true } else { rows.append((time, nil, nil, [], [], true)) }
+            if let k = rows.firstIndex(where: { abs($0.time - time) < half }) { rows[k].video = true } else { rows.append((time, nil, nil, [], [], true, [])) }
+        }
+        // Joints marked on the video: with the row there, or one of their own.
+        for (time, marks) in clip.bodyDrafts {
+            let names = Self.markable.map(\.joint).filter { marks[$0.rawValue] != nil }.map(Self.jointWords)
+            if let k = rows.firstIndex(where: { abs($0.time - time) < half }) { rows[k].body2D = names } else { rows.append((time, nil, nil, [], [], false, names)) }
         }
         return rows.sorted { $0.time < $1.time }
     }
@@ -2605,6 +2637,7 @@ struct StagePane: View {
             fixDraftStep()
             for key in fixHeadDrafts.keys where near(key) { fixHeadDrafts[key] = nil }
         }
+        if clip.bodyDrafts.keys.contains(where: near) { clip.bodyDrafts = clip.bodyDrafts.filter { !near($0.key) } }
         fixKeysChosen = []
     }
 
@@ -3001,14 +3034,130 @@ struct StagePane: View {
     }
 
     /// The picture's fit at `t` (Fix mode): the 3D body matched to where Vision saw it over ±0.75 s.
-    private func fixPictureFit(_ clip: Clip, at t: Double) -> PictureFit? {
+    /// The joints marked on the video: the AI's name for each, the skeleton's joint at it, and the joint
+    /// its bone comes from (drawn as a line).
+    static let markable: [(joint: BodyJoint, skeleton: String, from: BodyJoint?)] = [
+        (.centerHead, "Head", nil),
+        (.leftShoulder, "LeftArm", .rightShoulder), (.rightShoulder, "RightArm", nil),
+        (.leftElbow, "LeftForeArm", .leftShoulder), (.rightElbow, "RightForeArm", .rightShoulder),
+        (.leftWrist, "LeftHand", .leftElbow), (.rightWrist, "RightHand", .rightElbow),
+        (.leftHip, "LeftUpLeg", .leftShoulder), (.rightHip, "RightUpLeg", .rightShoulder),
+        (.leftKnee, "LeftLeg", .leftHip), (.rightKnee, "RightLeg", .rightHip),
+        (.leftAnkle, "LeftFoot", .leftKnee), (.rightAnkle, "RightFoot", .rightKnee),
+    ]
+
+    /// Where the AI saw the body in the picture at the frame nearest `t`.
+    private func fixSeenBody(_ clip: Clip, _ t: Double) -> [String: SIMD2<Float>] {
+        let half = halfFrame(clip)
+        return clip.racketSeen.filter { abs($0.time - t) < half }.min { abs($0.time - t) < abs($1.time - t) }?.body ?? [:]
+    }
+
+    /// A joint marked on the video at `t` (nil: unmarked), kept as put.
+    private func fixSetBodyMark(_ clip: Clip, at t: Double, _ joint: String, _ point: SIMD2<Float>?) {
+        let half = halfFrame(clip)
+        var all = clip.bodyDrafts
+        let key = all.keys.first { abs($0 - t) < half } ?? t
+        var marks = all[key] ?? [:]
+        marks[joint] = point
+        all[key] = marks.isEmpty ? nil : marks
+        clip.bodyDrafts = all
+    }
+
+    /// Body on the video: the skeleton at the frame shown, each joint where you marked it, else where
+    /// Finish worked it out between marks, else where the 3D body is; the AI's joints as rings it snaps to.
+    /// Drag a joint to mark it; double-click a marked one to unmark it.
+    @ViewBuilder private func fixBodyLayer(_ clip: Clip, size: CGSize, raw: @escaping (SIMD3<Double>) -> SIMD2<Double>, zoom: CGFloat) -> some View {
+        let t = fixTime(clip), half = halfFrame(clip)
+        if let index = fixing, let character = BodyCharacter.mannequin, let pose = pose(clip, at: t) {
+            let side = grips[index], edits = clip.edits(at: t)
+            let v = travel(clip, at: t), by = SIMD3<Float>(Float(v.x), Float(v.y), Float(v.z))
+            let marks = clip.bodyDrafts.first { abs($0.key - t) < half }?.value ?? [:]
+            let between = fixBodyBetween.first { abs($0.key - t) < half }?.value ?? [:]
+            let seen = fixSeenBody(clip, t)
+            let points: [String: SIMD2<Float>] = Dictionary(uniqueKeysWithValues: Self.markable.compactMap { m -> (String, SIMD2<Float>)? in
+                let name = m.joint.rawValue
+                if let drag = fixBodyDrag, drag.joint == name { return (name, drag.at) }
+                if let q = marks[name] ?? between[name] { return (name, q) }
+                guard let p = character.place(of: m.skeleton, pose, grip: side, hold: clip.hold, edits: edits) else { return nil }
+                let q = raw(SIMD3<Double>(p + by))
+                return (name, SIMD2(Float(q.x), Float(q.y)))
+            })
+            GeometryReader { geo in
+                let box = geo.size
+                let scale = min(box.width / size.width, box.height / size.height)
+                let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
+                let view = { (q: SIMD2<Float>) -> CGPoint in CGPoint(x: ox + CGFloat(q.x) * scale, y: oy - CGFloat(q.y) * scale) }
+                let picture = { (p: CGPoint) -> SIMD2<Float> in SIMD2(Float((p.x - ox) / scale), Float(-(p.y - oy) / scale)) }
+                let unit = 1 / max(1, zoom)
+                ZStack {
+                    Canvas { context, _ in
+                        // The bones, and the AI's joints as rings.
+                        for m in Self.markable {
+                            guard let from = m.from, let a = points[m.joint.rawValue], let b = points[from.rawValue] else { continue }
+                            var line = Path(); line.move(to: view(a)); line.addLine(to: view(b))
+                            context.stroke(line, with: .color(Self.bodyMark.opacity(0.8)), lineWidth: 1.5 * unit)
+                        }
+                        if let l = points[BodyJoint.leftHip.rawValue], let r = points[BodyJoint.rightHip.rawValue] {
+                            var line = Path(); line.move(to: view(l)); line.addLine(to: view(r))
+                            context.stroke(line, with: .color(Self.bodyMark.opacity(0.8)), lineWidth: 1.5 * unit)
+                        }
+                        for (_, q) in seen {
+                            let p = view(q), r = 6 * unit
+                            context.stroke(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)), with: .color(.yellow.opacity(0.6)),
+                                           style: StrokeStyle(lineWidth: unit, dash: [2 * unit, 2 * unit]))
+                        }
+                    }
+                    ForEach(Self.markable, id: \.joint) { m in
+                        let name = m.joint.rawValue
+                        if let q = points[name] {
+                            let marked = marks[name] != nil
+                            Circle()
+                                .fill(marked ? Self.bodyMark : Color.black.opacity(0.35))
+                                .overlay(Circle().stroke(marked ? Color.white : Self.bodyMark, lineWidth: 1.5 * unit))
+                                .frame(width: 11 * unit, height: 11 * unit)
+                                .contentShape(Circle().scale(1.8))
+                                .position(view(q))
+                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("fixBody"))
+                                    .onChanged { g in fixBodyDrag = (name, picture(g.location)) }
+                                    .onEnded { g in
+                                        var at = picture(g.location)
+                                        // (Near where the AI saw it: onto it.)
+                                        if let s = seen[name], simd_distance(s, at) * Float(scale * zoom) < 9 { at = s }
+                                        fixBodyDrag = nil
+                                        fixSetBodyMark(clip, at: t, name, at)
+                                    })
+                                .onTapGesture(count: 2) { if marked { fixSetBodyMark(clip, at: t, name, nil) } }
+                                .help("\(Self.jointWords(m.joint)): drag to where it really is in the picture" + (marked ? " (marked: double-click to unmark)." : "."))
+                        }
+                    }
+                }
+                .coordinateSpace(name: "fixBody")
+            }
+        }
+    }
+
+    /// A joint in words ("Left elbow").
+    static func jointWords(_ joint: BodyJoint) -> String {
+        let raw = joint.rawValue
+        if raw == "centerHead" { return "Head" }
+        let side = raw.hasPrefix("left") ? "Left " : raw.hasPrefix("right") ? "Right " : ""
+        let rest = raw.replacingOccurrences(of: "left", with: "").replacingOccurrences(of: "right", with: "").lowercased()
+        return side + rest
+    }
+
+    /// The camera's projection at `t`: the stage's space to the picture.
+    private func fixRawFit(_ clip: Clip, at t: Double) -> ((SIMD3<Double>) -> SIMD2<Double>)? {
         let near = clip.racketSeen.filter { $0.body != nil && abs($0.time - t) <= 0.75 }
         let samples: [(pose: Pose3D, shift: SIMD3<Double>, body: [String: SIMD2<Float>], weight: Double)] = near.compactMap { m in
             guard let p = pose(clip, at: m.time), let body = m.body else { return nil }
             let d = (m.time - t) / 0.3, v = travel(clip, at: m.time)
             return (p, SIMD3(v.x, v.y, v.z), body, exp(-d * d / 2))
         }
-        guard let raw = Self.fitPicture(samples, size: clip.engine.player?.currentItem?.presentationSize, url: clip.url) else { return nil }
+        return Self.fitPicture(samples, size: clip.engine.player?.currentItem?.presentationSize, url: clip.url)
+    }
+
+    private func fixPictureFit(_ clip: Clip, at t: Double) -> PictureFit? {
+        guard let raw = fixRawFit(clip, at: t) else { return nil }
         let fit = fixFit(raw, clip, at: t)
         return fit.usable ? fit : nil
     }
@@ -3089,6 +3238,9 @@ struct StagePane: View {
                     .onAppear { fixPreparePlayback(clip) }
             } else if fixHeadEditing {
                 fixHeadLayer(clip, size: size, fit: fit, shifted: shifted, zoom: videoZooms[item.index])
+                    .opacity(fixVideoBody ? 0.45 : 1)
+                    .allowsHitTesting(!fixVideoBody)
+                if fixVideoBody, let fit { fixBodyLayer(clip, size: size, raw: fit, zoom: videoZooms[item.index]) }
             } else if let pose = pose(clip, at: t), let fit {
                 // (No racket on the video, nor its choices: only the body and the path of its head.)
                 let range = fixRange(clip)
@@ -3296,13 +3448,18 @@ struct StagePane: View {
         Set(clip.racketDrafts.keys).union(done.keys).filter { clip.racketDrafts[$0] != done[$0] }.count
     }
 
-    /// Waiting for Finish (the 2D pass): the 2D keys changed since it was last done.
-    private func fixWaiting(_ clip: Clip) -> Int { fixChanged(clip, since: clip.fix2DDone) }
+    /// How many frames of body marks changed since `done`.
+    private func fixBodyChanged(_ clip: Clip, since done: [Double: [String: SIMD2<Float>]]) -> Int {
+        Set(clip.bodyDrafts.keys).union(done.keys).filter { clip.bodyDrafts[$0] != done[$0] }.count
+    }
+
+    /// Waiting for Finish (the 2D pass): the 2D keys (racket and body) changed since it was last done.
+    private func fixWaiting(_ clip: Clip) -> Int { fixChanged(clip, since: clip.fix2DDone) + fixBodyChanged(clip, since: clip.fix2DBodyDone) }
 
     /// Waiting for Make 3D: the 2D keys changed since the 3D was last made, and the body if it's changed
     /// (counted once).
     private func fix3DWaiting(_ clip: Clip) -> Int {
-        fixChanged(clip, since: clip.fix3DDone) + (clip.userLayers.hashValue != fixBodyStamp ? 1 : 0)
+        fixChanged(clip, since: clip.fix3DDone) + fixBodyChanged(clip, since: clip.fix3DBodyDone) + (clip.userLayers.hashValue != fixBodyStamp ? 1 : 0)
     }
 
     /// The racket on the picture between the 2D keys, as last worked out (Finish), at the frame nearest `t`.
@@ -3333,10 +3490,85 @@ struct StagePane: View {
         }
         fixInBetween = cache
         clip.fix2DDone = clip.racketDrafts
+        fixBodyBetween = fixWorkBodyBetween(clip)
+        clip.fix2DBodyDone = clip.bodyDrafts
         fixPreparePlayback(clip)
         Self.fixLog.notice("Finish (2D): \(keys.count) keys, \(cache.count) frames worked out between them")
         say2D(keys.count < 2 ? "Finished: \(keys.count) 2D key\(keys.count == 1 ? "" : "s") — two or more to work out the frames between."
                              : "Finished in 2D: \(cache.count) frames between your \(keys.count) keys, the keys as you drew them. Step through to check; Make 3D when it's right.")
+    }
+
+    /// Make 3D's body: at each frame with joints marked on the video, the 3D body turned so each lands on
+    /// its mark: from the body out (head, shoulders, elbows, wrists, knees, ankles), each by swinging the
+    /// part before it, bones kept their length, each joint kept at its distance from the camera (moved
+    /// only across the picture), a few times over. Then the constraints: an elbow or knee that would bend
+    /// the other way than it did is left as it was; a foot that's planted (barely moving in the tracking)
+    /// and not marked stays where it was. The turns go into Make 3D's layer, on top of yours. Then how far
+    /// each frame's joints land from their marks (`fix3DBodyError`).
+    private func fixSolveBody(_ clip: Clip) -> (frames: Int, flipped: [Double], hips: Int) {
+        clip.fix3DBodyError = [:]
+        guard let index = fixing, let character = BodyCharacter.mannequin, !clip.bodyDrafts.isEmpty else { return (0, [], 0) }
+        let side = grips[index], hold = clip.hold
+        let still = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        var made: [String: [TurnKey]] = [:]
+        var frames = 0, flipped: [Double] = [], hips = 0
+        let chains = [("LeftArm", "LeftForeArm", "LeftHand"), ("RightArm", "RightForeArm", "RightHand"),
+                      ("LeftUpLeg", "LeftLeg", "LeftFoot"), ("RightUpLeg", "RightLeg", "RightFoot")]
+        for (u, marks) in clip.bodyDrafts.sorted(by: { $0.key < $1.key }) {
+            guard let pose = pose(clip, at: u), let raw = fixRawFit(clip, at: u) else { continue }
+            let v = travel(clip, at: u), by = SIMD3<Float>(Float(v.x), Float(v.y), Float(v.z))
+            let before = clip.edits(at: u)
+            var e = before
+            let order = Self.markable.filter { marks[$0.joint.rawValue] != nil && $0.joint != .leftHip && $0.joint != .rightHip }
+            if marks[BodyJoint.leftHip.rawValue] != nil || marks[BodyJoint.rightHip.rawValue] != nil { hips += 1 }
+            for _ in 0..<3 {
+                for m in order {
+                    guard let mark = marks[m.joint.rawValue], let at = character.place(of: m.skeleton, pose, grip: side, hold: hold, edits: e) else { continue }
+                    let local = PictureFit(raw, at: SIMD3<Double>(at + by))
+                    let target = at + local.lifted(mark - local.point(at + by))
+                    e = character.swing(m.skeleton, to: target, pose, grip: side, hold: hold, edits: e) ?? e
+                }
+            }
+            // An elbow or knee bent the other way than it was: left as it was.
+            for (top, middle, end) in chains {
+                func bend(_ edits: JointEdits) -> SIMD3<Float>? {
+                    guard let a = character.place(of: top, pose, grip: side, hold: hold, edits: edits),
+                          let b = character.place(of: middle, pose, grip: side, hold: hold, edits: edits),
+                          let c = character.place(of: end, pose, grip: side, hold: hold, edits: edits) else { return nil }
+                    return simd_cross(b - a, c - b)
+                }
+                if let was = bend(before), let now = bend(e), simd_length(was) > 0.01, simd_dot(was, now) < 0 {
+                    e[top] = before[top]; e[middle] = before[middle]
+                    if !flipped.contains(u) { flipped.append(u) }
+                }
+            }
+            // A planted foot, not marked: where it was.
+            for (ankle, foot) in [(BodyJoint.leftAnkle, "LeftFoot"), (BodyJoint.rightAnkle, "RightFoot")] where marks[ankle.rawValue] == nil {
+                guard let a = pose.joints[ankle], let b = self.pose(clip, at: u + 1.0 / 30)?.joints[ankle] else { continue }
+                let speed = simd_distance(SIMD3<Float>(Float(a.x), Float(a.y), Float(a.z)), SIMD3<Float>(Float(b.x), Float(b.y), Float(b.z))) * 30
+                guard speed < 0.25, let was = character.place(of: foot, pose, grip: side, hold: hold, edits: before),
+                      let now = character.place(of: foot, pose, grip: side, hold: hold, edits: e), simd_distance(was, now) > 0.005 else { continue }
+                e = character.moveJoint(foot, to: was, pose, grip: side, hold: hold, edits: e) ?? e
+            }
+            for (name, total) in e where total != before[name] {
+                made[name, default: []].append(TurnKey(time: u, turn: simd_normalize((before[name] ?? still).inverse * total)))
+            }
+            // How far the joints land from their marks.
+            var worst: Float = 0
+            for m in Self.markable {
+                guard let mark = marks[m.joint.rawValue], let at = character.place(of: m.skeleton, pose, grip: side, hold: hold, edits: e) else { continue }
+                let q = raw(SIMD3<Double>(at + by))
+                worst = max(worst, simd_distance(SIMD2(Float(q.x), Float(q.y)), mark))
+            }
+            clip.fix3DBodyError[u] = worst
+            frames += 1
+        }
+        if !made.isEmpty {
+            let span = JointSpan(start: clip.trimStart, end: max(clip.trimStart + 0.01, clip.end), fade: 0.25, joints: made, ownEnds: true)
+            clip.layers.append(EditLayer(name: Clip.madeLayer, spans: [span]))
+        }
+        Self.fixLog.notice("Make 3D body: \(frames) frames on their marks, worst \(clip.fix3DBodyError.values.max() ?? 0, format: .fixed(precision: 1)) px, \(flipped.count) bends kept, \(hips) with hips not moved")
+        return (frames, flipped, hips)
     }
 
     /// Make 3D's arm: at each 2D key made a racket key (`times`), the gripping arm turned so the hand
@@ -3365,7 +3597,10 @@ struct StagePane: View {
                         || layer.spans.contains { $0.joints[name]?.contains { abs($0.time - u) < half } ?? false }
                 }
             }
-            if setByHand { yours.append(u); continue }
+            // (The racket hand's wrist or elbow marked on the video here: the body's put there, kept.)
+            let wrist: BodyJoint = side == .left ? .leftWrist : .rightWrist, elbow: BodyJoint = side == .left ? .leftElbow : .rightElbow
+            let marked = clip.bodyDrafts.first { abs($0.key - u) < half }.map { $0.value[wrist.rawValue] != nil || $0.value[elbow.rawValue] != nil } ?? false
+            if setByHand || marked { yours.append(u); continue }
             let edits = clip.edits(at: u)
             guard let (reached, held) = character.handToRacket(pose, side: side, hold: hold, placed: placed, edits: edits) else { continue }
             for name in arm {
@@ -3395,6 +3630,33 @@ struct StagePane: View {
         return (moved, yours)
     }
 
+    /// The body on the picture at every frame between its marks, joint by joint: where the AI saw it,
+    /// moved as the marks either side move it (eased from one to the next); straight between the marks
+    /// where the AI saw nothing.
+    private func fixWorkBodyBetween(_ clip: Clip) -> [Double: [String: SIMD2<Float>]] {
+        var out: [Double: [String: SIMD2<Float>]] = [:]
+        let times = fixTimes(clip), half = halfFrame(clip)
+        for m in Self.markable {
+            let name = m.joint.rawValue
+            let keys = clip.bodyDrafts.compactMap { k, v in v[name].map { (time: k, at: $0) } }.sorted { $0.time < $1.time }
+            guard keys.count >= 2 else { continue }
+            for (a, b) in zip(keys, keys.dropFirst()) {
+                let seenA = fixSeenBody(clip, a.time)[name], seenB = fixSeenBody(clip, b.time)[name]
+                for t in times where t > a.time + half && t < b.time - half {
+                    let s = Float((t - a.time) / (b.time - a.time)), w = s * s * (3 - 2 * s)
+                    let q: SIMD2<Float>
+                    if let here = fixSeenBody(clip, t)[name], let seenA, let seenB {
+                        q = here + (a.at - seenA) * (1 - w) + (b.at - seenB) * w
+                    } else {
+                        q = a.at + (b.at - a.at) * s
+                    }
+                    out[t, default: [:]][name] = q
+                }
+            }
+        }
+        return out
+    }
+
     private func say2D(_ text: String) {
         findNote = text
         Task { @MainActor in
@@ -3417,6 +3679,8 @@ struct StagePane: View {
             clip.layers.removeAll { $0.name == Clip.madeLayer }
             clip.layer = chosen.flatMap { id in clip.layers.firstIndex { $0.id == id } } ?? 0
         }
+        let body = fixSolveBody(clip)
+        clip.fix3DBodyDone = clip.bodyDrafts
         fixApplyHeads(clip)
         let hands = fixBringHands(clip, Array(fixRigApplied.keys))
         let missed = fixMissed, kept = fixKept3D
@@ -3427,6 +3691,9 @@ struct StagePane: View {
         var said = ["Made 3D from \(frames - missed.count - kept.count) of your \(frames) 2D keys (they stay as drawn)"]
         if !kept.isEmpty { said.append("your 3D key\(kept.count == 1 ? "" : "s") at " + kept.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + " kept") }
         if !missed.isEmpty { said.append("\(missed.count) couldn't be placed in the hand (" + missed.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + ")") }
+        if body.frames > 0 { said.append(String(format: "the body put on your marks at %d frame%@ (within %.0f px)", body.frames, body.frames == 1 ? "" : "s", clip.fix3DBodyError.values.max() ?? 0)) }
+        if !body.flipped.isEmpty { said.append("an elbow or knee would have bent the wrong way at " + body.flipped.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + ": left as it was") }
+        if body.hips > 0 { said.append("hips marked but not moved yet") }
         if hands.moved > 0 { said.append("the hand brought onto the handle at \(hands.moved)") }
         if !hands.yours.isEmpty { said.append("arm left as you set it at " + hands.yours.map { String(format: "%.2f s", $0) }.joined(separator: ", ")) }
         let worst = clip.fix3DError.values.map(\.pixels).max() ?? 0
@@ -3935,6 +4202,14 @@ struct StagePane: View {
         let edited = draft != nil
         return HStack(spacing: 10) {
             Text("Edit on video").font(.caption.weight(.heavy)).foregroundStyle(Theme.accent)
+            Divider().frame(height: 14)
+            ForEach([false, true], id: \.self) { body in
+                Button { fixVideoBody = body } label: { Text(body ? "Body" : "Racket").font(.caption.weight(.semibold)) }
+                    .buttonStyle(ChipStyle(active: fixVideoBody == body))
+                    .fixedSize()
+                    .help(body ? "Body: the skeleton on the video. Drag a joint to where it really is (it snaps to where the AI saw it, the yellow ring): a 2D body key, kept just as you put it. Double-click a marked joint to unmark it."
+                               : "Racket: put the racket right on the video (its handle and rim).")
+            }
             Divider().frame(height: 14)
             Button { fixRigShowsRacket.toggle() } label: {
                 Label(fixRigShowsRacket ? "Racket" : "Path only", systemImage: fixRigShowsRacket ? "tennis.racket" : "point.topleft.down.to.point.bottomright.curvepath")
@@ -6330,13 +6605,13 @@ struct StagePane: View {
                     Button { fixFinish2D(clip) } label: { Label(waiting == 0 ? "Finished" : "Finish \(waiting)", systemImage: "checkmark.circle") }
                         .buttonStyle(ChipStyle(active: waiting > 0))
                         .fixedSize()
-                        .disabled(fix2DKeys(clip).isEmpty)
+                        .disabled(fix2DKeys(clip).isEmpty && clip.bodyDrafts.isEmpty)
                         .keyboardShortcut(.return, modifiers: [.command])
                         .help("Finish (⌘↩), in 2D: the frames between your 2D keys worked out on the video. Your keys stay just as drawn; nothing in 3D changes. Repeat till it's right, then Make 3D.")
                     Button { fixMake3D(clip) } label: { Label(waiting3D == 0 ? "3D made" : "Make 3D", systemImage: "cube") }
                         .buttonStyle(ChipStyle(active: waiting3D > 0))
                         .fixedSize()
-                        .disabled(fix2DKeys(clip).isEmpty && clip.userLayers.hashValue == fixBodyStamp)
+                        .disabled(fix2DKeys(clip).isEmpty && clip.bodyDrafts.isEmpty && clip.userLayers.hashValue == fixBodyStamp)
                         .keyboardShortcut(.return, modifiers: [.command, .shift])
                         .help("Make 3D (⇧⌘↩): the racket in 3D from your 2D keys, with the body as set, then the 3D shown. Your 2D keys stay as drawn, and a key you set in 3D is kept.")
                 }

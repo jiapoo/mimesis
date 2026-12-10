@@ -347,6 +347,15 @@ struct Transport: View {
                             .position(x: x(on(t)), y: 3)
                             .help(changed ? "A 2D key (the racket drawn on the video), changed since Finish: tap to go there" : "A 2D key (the racket drawn on the video): tap to go there")
                         }
+                        // (Joints marked on the video: blue diamonds, hollow while changed since Finish.)
+                        ForEach(fix.bodyDrafts.keys.sorted().filter { inside(on($0)) }, id: \.self) { t in
+                            let changed = fix.bodyDrafts[t] != fix.fix2DBodyDone[t]
+                            markButton(at: t, clip: fix) {
+                                Image(systemName: changed ? "diamond" : "diamond.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(Color(red: 0.3, green: 0.6, blue: 1))
+                            }
+                            .position(x: x(on(t)), y: 12)
+                            .help(changed ? "Joints marked on the video, changed since Finish: tap to go there" : "Joints marked on the video: tap to go there")
+                        }
                         ForEach(threeD.filter { inside(on($0)) }, id: \.self) { t in
                             markButton(at: t, clip: fix) {
                                 Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Color.yellow)
