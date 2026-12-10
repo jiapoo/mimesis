@@ -38,6 +38,10 @@ final class EditHistory {
         var smoothFrom: [Double]
         var hiddenKeys: [RacketKey]
         var videoKeys: [Double]
+        var drafts: [Double: RigDraft]
+        var detected: [RacketKey]
+        var seen: [RacketFinder.Seen]
+        var showsFound: Bool
         var hiddenJoints: [HiddenJoints]
         var supports: [SupportStretch]
         var span: ClosedRange<Double>?
@@ -51,6 +55,10 @@ final class EditHistory {
             smoothFrom = clip.racketSmoothFrom
             hiddenKeys = clip.racketHiddenKeys
             videoKeys = clip.racketVideoKeys
+            drafts = clip.racketDrafts
+            detected = clip.detectedRacket
+            seen = clip.racketSeen
+            showsFound = clip.showsFoundRacket
             hiddenJoints = clip.hiddenJoints
             supports = clip.supports
             span = clip.fixSpan
@@ -64,7 +72,7 @@ final class EditHistory {
 
         func same(as other: Adjusted) -> Bool {
             hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
-                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && videoKeys == other.videoKeys && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
+                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && videoKeys == other.videoKeys && drafts == other.drafts && detected == other.detected && seen == other.seen && showsFound == other.showsFound && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
         }
 
         @MainActor func apply(to clip: Clip) {
@@ -73,6 +81,10 @@ final class EditHistory {
             if clip.racketSmoothFrom != smoothFrom { clip.racketSmoothFrom = smoothFrom }
             if clip.racketHiddenKeys != hiddenKeys { clip.racketHiddenKeys = hiddenKeys }
             if clip.racketVideoKeys != videoKeys { clip.racketVideoKeys = videoKeys }
+            if clip.racketDrafts != drafts { clip.racketDrafts = drafts }
+            if clip.detectedRacket != detected { clip.detectedRacket = detected }
+            if clip.racketSeen != seen { clip.racketSeen = seen }
+            if clip.showsFoundRacket != showsFound { clip.showsFoundRacket = showsFound }
             if clip.hiddenJoints != hiddenJoints { clip.hiddenJoints = hiddenJoints }
             if clip.supports != supports { clip.supports = supports }
             if clip.fixSpan != span { clip.fixSpan = span }

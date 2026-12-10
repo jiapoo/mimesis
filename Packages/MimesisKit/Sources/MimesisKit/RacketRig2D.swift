@@ -4,7 +4,7 @@ import simd
 /// The straight projection that puts the 3D body over the picture (`StagePane.fitPicture`): a point of
 /// the stage's space (moved as the body travelled) to the picture's pixels (y up from the top edge, as
 /// the finder's points), the camera taken as far off.
-struct PictureFit {
+struct PictureFit: Codable, Hashable {
     let origin: SIMD2<Double>
     /// The picture's x and y as straight maps of a point.
     let rx: SIMD3<Double>, ry: SIMD3<Double>
@@ -57,7 +57,7 @@ struct PictureFit {
 /// how its strings face, and how near the camera it is (`Solved.near`: drawn bigger than at the body's
 /// distance, it's nearer), all but one thing the picture can't tell: whether it leans towards the camera
 /// or away (`lean`, ±1), its strings then facing the other side.
-struct RacketRig2D: Equatable {
+struct RacketRig2D: Codable, Hashable {
     var grip: SIMD2<Float>
     var top: SIMD2<Float>
     var bottom: SIMD2<Float>
@@ -148,3 +148,7 @@ struct RacketRig2D: Equatable {
         return RacketRig2D(grip: grip, top: fit.point(centre + a), bottom: fit.point(centre - a), side: fit.way(b), lean: leanWay < 0 ? -1 : 1)
     }
 }
+
+/// A frame's racket put right on the video and not finished yet (Fix's Edit on video): drawn (its rig and
+/// the picture's fit that frame), left out, or back to what was detected. Kept with the clip and saved.
+enum RigDraft: Codable, Hashable { case rig(RacketRig2D, PictureFit), hidden, detected }

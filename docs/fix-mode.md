@@ -302,6 +302,13 @@ Only what was set by hand, no AI frames, no unsure ticks, one row each, stacked 
 - bottom: blue dot: joints set (hollow: changed since the last Finish). The same blue dot marks set
   joints in Body's list and the Keys list.
 
+### Everything's saved
+
+- Frames put right on the video and not finished yet are kept with the clip and saved in the racket's
+  file (`<video>.racket.json`, `drafts`), so they're there after reopening, and leaving Fix keeps them.
+- They, the keys made on the video, and what Find racket found are edits to the history: ⌘Z takes them
+  back, and quitting or closing with them not saved asks to save.
+
 ### Finding again starts clean
 
 Find racket and Find body (Again) clear every edit first: the racket set on the video and in 3D, hidden

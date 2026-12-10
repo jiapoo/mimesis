@@ -97,7 +97,11 @@ struct StagePane: View {
     /// nothing worked out until Apply.
     @State private var fixHeadEditing = false
     /// What's been put right there and not applied yet, by frame.
-    @State private var fixHeadDrafts: [Double: RigDraft] = [:]
+    /// The frames put right on the video and not finished: kept on the clip being fixed (saved with it).
+    private var fixHeadDrafts: [Double: RigDraft] {
+        get { fixing.flatMap { comparison.clips.indices.contains($0) ? comparison.clips[$0].racketDrafts : nil } ?? [:] }
+        nonmutating set { if let i = fixing, comparison.clips.indices.contains(i) { comparison.clips[i].racketDrafts = newValue } }
+    }
     /// The rackets as set when last applied (to see by the 3D that came of them).
     @State private var fixRigApplied: [Double: RacketRig2D] = [:]
     /// What was set on the video before each step and after each undone one (⌘Z, ⇧⌘Z there first).
@@ -459,9 +463,6 @@ struct StagePane: View {
         } message: {
             Text(fixAskMessage)
         }
-        .onChange(of: fixHeadDrafts.keys.sorted()) { _, times in
-            for (i, clip) in comparison.clips.enumerated() { clip.fixDrafts = i == fixing ? times : [] }
-        }
         .onChange(of: fixHeadEditing, initial: true) { _, on in
             comparison.localUndo = on ? { redo in fixDraftUndo(redo: redo) } : nil
             // (Its own keys for the frames: ← → one, , . ten.)
@@ -513,9 +514,9 @@ struct StagePane: View {
     /// Whether the clip has frames put right on the video and not finished (Fix mode, debug builds).
     private func fixDraftsOn(_ clip: Clip) -> Bool {
         #if DEBUG
-        return (fixing.map { comparison.clips.indices.contains($0) && comparison.clips[$0] === clip } ?? false) && !fixHeadDrafts.isEmpty
+        return !clip.racketDrafts.isEmpty
         #else
-        return false
+        return !clip.racketDrafts.isEmpty
         #endif
     }
 
@@ -529,6 +530,7 @@ struct StagePane: View {
         clip.racketVideoKeys = []
         clip.racketMarks = []
         clip.hiddenJoints = []
+        clip.racketDrafts = [:]
         var layers = clip.layers
         for i in layers.indices {
             layers[i].racket = []
@@ -539,7 +541,6 @@ struct StagePane: View {
         if layers != clip.layers { clip.layers = layers }
         #if DEBUG
         if let index = fixing, comparison.clips.indices.contains(index), comparison.clips[index] === clip {
-            fixHeadDrafts = [:]
             fixRigApplied = [:]
             fixKeysChosen = []
             fixKeyOpen = nil
@@ -1472,7 +1473,6 @@ struct StagePane: View {
 
     /// A frame's racket put right on the video, not applied yet: drawn so (with the picture's fit then),
     /// hidden (left out), or back to what was detected.
-    enum RigDraft { case rig(RacketRig2D, PictureFit), hidden, detected }
 
     /// The racket's handles on the video: where the hand holds it, the middle of its head, the edge of its
     /// head (its face), and the whole of it.
@@ -2147,7 +2147,7 @@ struct StagePane: View {
         fixDrawing = false
         fixTrail = []
         fixHeadEditing = false
-        fixHeadDrafts = [:]
+        // (What's put right on the video and not finished stays with the clip, saved, for next time.)
         fixHeadApplied = false
         fixRigApplied = [:]
         fixDraftPast = []

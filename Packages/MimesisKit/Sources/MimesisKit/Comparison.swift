@@ -29,8 +29,10 @@ public final class Clip {
     /// Where the swing being put right starts and ends (Fix mode), without cutting the video: nil, the segment.
     var fixSpan: ClosedRange<Double>?
     var fixUnsure: [Double] = []
-    /// Frames whose racket's been put right on the video and not applied yet (Fix mode; not kept).
-    var fixDrafts: [Double] = []
+    /// Frames whose racket's been put right on the video and not finished yet (Fix mode), kept with the
+    /// racket's file.
+    var racketDrafts: [Double: RigDraft] = [:]
+    var fixDrafts: [Double] { racketDrafts.keys.sorted() }
     /// The frames with joints set by hand when the racket was last worked out with the body (Fix's
     /// Update): others are new since (not kept).
     var fixBodyDone: [Double] = []
