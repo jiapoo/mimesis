@@ -1,4 +1,5 @@
 import AVFoundation
+import MotionKit
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -163,3 +164,11 @@ struct FixPlayView: NSViewRepresentable {
     }
 }
 #endif
+
+/// The 3D window's figure as last worked out, and what it was worked out for (kept out of SwiftUI's
+/// state: it's filled in while the window's drawn).
+final class FixLiveCache {
+    var key = ""
+    var edits: JointEdits = [:]
+    var placed: RacketPlacement?
+}

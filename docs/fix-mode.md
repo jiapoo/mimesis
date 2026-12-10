@@ -363,6 +363,14 @@ than the old far-off fit, that's kept. The log says which (category "Fix", "Came
   frame. The app draws nothing while it plays, so it can't fall behind.
 - The camera's fitted once per clip, off the main thread (it was fitted on every redraw, which made
   dragging the timeline slow).
+- **The video and the 3D together**: editing on the video, the video sits beside the 3D, above it,
+  or floats over it (the three layout buttons on the floating panel). Drag the line between them to
+  size them. The 3D stage shows what you draw on the video at once: the racket placed in the hand as
+  drawn, the body turned onto its marks. That's a look only: Make 3D makes it. The 3D stays editable
+  as usual.
+- **Detected** has **Finish racket** (⌘↩), **Finish body** (⌥⌘↩) and **Make 3D** (⇧⌘↩). Each
+  Finish works out the frames between its own 2D keys. The frame picture, Wrong/Clear/Draw and the
+  unsure ‹ › buttons are gone from the panel.
 - **Clear results** (by Edit on video, asks first): what Finish and Make 3D worked out goes. That's
   the "Made from 2D" layer and the racket keys made from 2D keys, so the body is back to as the AI
   found it and the racket to as detected. Your 2D keys and your own 3D edits stay. ⌘Z undoes it.
