@@ -95,6 +95,13 @@ The **Adjust** button by the grip menu brings the camera close to the hand and o
 - Shift-drag slides the 3D view without turning it; Front, Side, Behind and Top put it back.
 - The Video button hides the videos in 3D.
 
+## The other hand and grip changes (planned)
+
+Grip changes are marked by their start and end frames, the change worked out between; the other hand
+is marked on the racket from when to when, its place and fingers set once (the app's hand shapes
+first, a set of usual ones later); a two-handed backhand gives the other hand its own grip and place
+on the handle. The whole plan: `docs/fix-mode.md`, *Hands on the racket*.
+
 ## Order
 
 1. GEM-X in the Mac app (now).

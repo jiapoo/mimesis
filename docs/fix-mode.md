@@ -384,9 +384,31 @@ Still to do:
   where the arm should.
 - **Your own grips**: a grip made from the hand as you set it (how far round the handle, how the
   fingers sit, how high), saved by name and chosen like the four standard ones. A grip change during
-  the point (Continental to serve, Semi-Western to hit) set at a moment.
+  the point (Continental to serve, Semi-Western to hit): see *Hands on the racket* above.
 - **Fingers as labels**: the finger and wrist corrections kept as labels for the hand model, like the
   racket's.
+
+### Hands on the racket (planned, decided 10 December 2026)
+
+As few marks as possible: the other hand seldom moves on the racket, and a grip change has a start and
+an end.
+
+- **Grip changes.** Mark two frames: where the change starts (still the old grip) and where it ends
+  (the new grip). The app works out the change between them: the hand turning round the handle, the
+  fingers opening a little and closing again. Nothing is marked in between. Shown as a bar on the
+  timeline, coloured by grip, with the change as a fade between the two.
+- **The other hand on the racket (supporting it at the throat).** On the 2D video, mark only from when
+  to when it's on the racket (by default from the clip's start). Where it holds the throat and how its
+  fingers sit are set once for that stretch and stay so until it lets go; its arm is brought to it, and
+  eased on and off at each end. For the fingers, first the hand shapes the app has (Cupped, Flat,
+  Pinch suit the throat; Rest, Spread, Fist, Point, Thumb up too); later, a set of usual "hands on the
+  racket" to choose from, each to edit.
+- **Two-handed backhand.** The other hand gets its own grip, and is slid along the handle above the
+  racket hand, as the racket hand is set now. With both hands on the handle, the handle's line runs
+  through both: a strong clue for the racket in the stroke that's hardest to find (later).
+- **Who gives way.** The racket as put right stays; the other arm reaches it.
+- **A hint.** Where the AI's other wrist comes within a few centimetres of the throat or handle, it's
+  likely on the racket: the app can suggest the stretch for you to trim.
 
 ## 7. Blender (later)
 
