@@ -418,11 +418,12 @@ struct StagePane: View {
                         ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
                     layout {
                         ForEach(items, id: \.index) { item in
-                            stage([item])
+                            let pane = stage([item])
                                 // Its clip, small, floating over its stage: drag it where it's wanted.
                                 .overlay {
-                                    if showsVideo { GeometryReader { g in floating(item, in: g.size, slot: 0) } }
+                                    if showsVideo && !(fixSplits && item.index == fixing) { GeometryReader { g in floating(item, in: g.size, slot: 0) } }
                                 }
+                            if fixSplits && item.index == fixing { fixSplitView(item, main: pane) } else { pane }
                         }
                     }
                     .overlay(alignment: .top) { controls.padding(10) }
@@ -465,38 +466,7 @@ struct StagePane: View {
                             .overlay(alignment: .top) { controls.padding(10) }
                             .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                             .overlay { status }
-                        if let split {
-                            // Editing on the video: it beside or above the 3D, the line between them dragged to size them.
-                            GeometryReader { g in
-                                let stack = fixVideoLayout == "stack"
-                                let total = stack ? g.size.height : g.size.width
-                                let part = min(max(160, total * fixVideoShare), max(160, total - 160))
-                                let pane = stack ? CGSize(width: g.size.width, height: part) : CGSize(width: part, height: g.size.height)
-                                let line = ZStack {
-                                    Rectangle().fill(Color.black)
-                                    Capsule().fill(Color.white.opacity(0.4)).frame(width: stack ? 36 : 4, height: stack ? 4 : 36)
-                                }
-                                .frame(width: stack ? g.size.width : 7, height: stack ? 7 : g.size.height)
-                                .contentShape(Rectangle())
-                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                    .onChanged { drag in
-                                        let start = fixShareFrom ?? fixVideoShare
-                                        fixShareFrom = start
-                                        let moved = (stack ? drag.translation.height : drag.translation.width) / max(1, total)
-                                        fixVideoShare = min(0.85, max(0.15, start + moved))
-                                    }
-                                    .onEnded { _ in fixShareFrom = nil })
-                                .help("Drag to give the video or the 3D more room.")
-                                let layout = stack ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-                                layout {
-                                    floating(split, in: pane, slot: 0).frame(width: pane.width, height: pane.height, alignment: .topLeading).clipped()
-                                    line
-                                    main
-                                }
-                            }
-                        } else {
-                            main
-                        }
+                        if let split { fixSplitView(split, main: main) } else { main }
                     }
                 }
             }
@@ -553,6 +523,37 @@ struct StagePane: View {
             if on, let index = fixing, comparison.clips.indices.contains(index) { fixPreparePlayback(comparison.clips[index]) }
         }
         #endif
+    }
+
+    /// Editing on the video: it beside or above the 3D (`main`), the line between them dragged to size them.
+    private func fixSplitView(_ split: (index: Int, clip: Clip), main: some View) -> some View {
+        GeometryReader { g in
+                                let stack = fixVideoLayout == "stack"
+                                let total = stack ? g.size.height : g.size.width
+                                let part = min(max(160, total * fixVideoShare), max(160, total - 160))
+                                let pane = stack ? CGSize(width: g.size.width, height: part) : CGSize(width: part, height: g.size.height)
+                                let line = ZStack {
+                                    Rectangle().fill(Color.black)
+                                    Capsule().fill(Color.white.opacity(0.4)).frame(width: stack ? 36 : 4, height: stack ? 4 : 36)
+                                }
+                                .frame(width: stack ? g.size.width : 7, height: stack ? 7 : g.size.height)
+                                .contentShape(Rectangle())
+                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                    .onChanged { drag in
+                                        let start = fixShareFrom ?? fixVideoShare
+                                        fixShareFrom = start
+                                        let moved = (stack ? drag.translation.height : drag.translation.width) / max(1, total)
+                                        fixVideoShare = min(0.85, max(0.15, start + moved))
+                                    }
+                                    .onEnded { _ in fixShareFrom = nil })
+                                .help("Drag to give the video or the 3D more room.")
+                                let layout = stack ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                                layout {
+                                    floating(split, in: pane, slot: 0).frame(width: pane.width, height: pane.height, alignment: .topLeading).clipped()
+                                    line
+                                    main
+                                }
+                            }
     }
 
     /// Editing on the video with it beside or above the 3D (not floating over it).
@@ -1443,7 +1444,7 @@ struct StagePane: View {
                 fixChoose(StageEditing.racket)
                 showsJoints = false
                 fixHeadApplied = false
-                fixHeadEditing = true
+                fixHeadEditing = true; showsVideo = true
                 if !videoFloats { float() }
             }
             #endif
@@ -4917,7 +4918,7 @@ struct StagePane: View {
             HStack(spacing: 6) {
                 Button {
                     fixHeadEditing.toggle()
-                    if fixHeadEditing { fixHeadApplied = false; if !videoFloats { float() } }
+                    if fixHeadEditing { fixHeadApplied = false; showsVideo = true; if !videoFloats { float() } }
                 } label: { Label(fixHeadEditing ? "Editing on video" : "Edit on video", systemImage: "scope") }
                     .buttonStyle(ChipStyle(active: fixHeadEditing))
                     .fixedSize()
