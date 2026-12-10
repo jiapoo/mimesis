@@ -40,6 +40,15 @@ public final class Clip {
     /// was last made from them (Make 3D): those changed since are marked so (not kept).
     var fix2DDone: [Double: RigDraft] = [:]
     var fix3DDone: [Double: RigDraft] = [:]
+    /// How far the 3D Make 3D made lands from each 2D key: the most any of its points (handle, top,
+    /// bottom) is off on the picture, in its pixels, and how far the hand's left from the handle, in
+    /// metres (where the arm couldn't reach it, or a joint you set kept it) (not kept).
+    var fix3DError: [Double: (pixels: Float, gap: Float)] = [:]
+    /// The layer Make 3D works out (the arm brought to the racket at each 2D key): made again each time,
+    /// on top of the layers set by hand, never mixed with them.
+    static let madeLayer = "Made from 2D"
+    /// The layers set by hand (not Make 3D's).
+    var userLayers: [EditLayer] { layers.filter { $0.name != Clip.madeLayer } }
     /// The frames with joints set by hand when the racket was last worked out with the body (Fix's
     /// Update): others are new since (not kept).
     var fixBodyDone: [Double] = []

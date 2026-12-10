@@ -314,8 +314,16 @@ Your edits are the ground truth: nothing works them over.
    in-between frame makes it a key. Keys changed since Finish show hollow.
 2. **Make 3D** (⇧⌘↩, by Finish at the top): the racket in 3D from your 2D keys, with the body as set,
    then the 3D shown. The 2D keys stay as drawn; a key you set in 3D at a frame is kept, not replaced.
-   For now each 2D key becomes a racket key in the hand as before; next, the body and hands are solved
-   to the racket (the hand onto the handle) and each key shows how far the 3D lands from your marks.
+   At each 2D key the racket's placed as drawn, then the gripping arm's turned so the **hand holds the
+   handle** (shoulder and elbow swing, the hand keeps its turn); only what the arm can't reach stays as
+   a gap. The arm's turns go in a layer of their own, **Made from 2D**, on top of yours and made again
+   from nothing each time (turn it off in the layers to compare); your own joints are never touched, and
+   where you set an arm joint at a key, the arm's left as you set it. Between keys the arm swings key to
+   key, easing back to the video's movement over a quarter second beyond the first and last.
+   Each key in the Keys list then says how far the 3D lands from your drawing (the most its handle, top
+   or bottom is off, in the video's pixels) and how far the hand is from the handle; red past 8 px or
+   2 cm: the drawing or the body may be off there.
+   (Still to come: the body's depth giving way when it and the racket disagree; the other hand.)
 
 - No one-click "discard all" for 2D keys any more: delete them in the Keys list (Edit, or choose several
   and ⌫, asked first).

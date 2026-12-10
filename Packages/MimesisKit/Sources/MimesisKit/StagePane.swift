@@ -603,8 +603,10 @@ struct StagePane: View {
 
     /// The layer what's set goes into: made when there's none.
     @discardableResult private func layer(_ clip: Clip) -> Int {
-        if clip.layers.isEmpty { clip.layers = [EditLayer(name: "Layer 1")] }
+        if clip.userLayers.isEmpty { clip.layers.insert(EditLayer(name: "Layer 1"), at: 0) }
         clip.layer = min(max(0, clip.layer), clip.layers.count - 1)
+        // (Make 3D's layer is worked out, never set into by hand.)
+        if clip.layers[clip.layer].name == Clip.madeLayer, let i = clip.layers.firstIndex(where: { $0.name != Clip.madeLayer }) { clip.layer = i }
         return clip.layer
     }
 
@@ -2422,6 +2424,15 @@ struct StagePane: View {
                         if !row.joints.isEmpty { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Self.bodyMark) }
                         if row.hidden != nil || !row.shut.isEmpty { Image(systemName: "eye.slash").font(.system(size: 7)).foregroundStyle(Theme.secondary) }
                     }
+                    // How far Make 3D's racket lands from this 2D key (red: off by more than 8 px, or the hand
+                    // more than 2 cm from the handle).
+                    if let error = clip.fix3DError.first(where: { abs($0.key - row.time) < half })?.value {
+                        let bad = error.pixels > 8 || error.gap > 0.02
+                        Text(String(format: "3D %.0f px", error.pixels) + (error.gap > 0.005 ? String(format: " · hand %.0f cm off", error.gap * 100) : ""))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(bad ? Color.red : Theme.secondary)
+                            .help("How far the 3D made from this 2D key lands from what you drew (the most its handle, top or bottom is off, in the video's pixels)" + (error.gap > 0.005 ? ", and how far the hand is from the handle (the arm couldn't reach, or you set the arm here)." : ".") + " Red: worth a look: the drawing or the body may be off here.")
+                    }
                     Spacer(minLength: 40)
                 }
                 .contentShape(Rectangle())
@@ -2558,7 +2569,7 @@ struct StagePane: View {
                 rows.append((time, nil, nil, [name], [], false))
             }
         }
-        for layer in clip.layers where layer.on {
+        for layer in clip.userLayers where layer.on {
             for span in layer.spans where !isHand(span, clip) {
                 for (joint, moments) in span.joints { for m in moments { add(m.time, joint) } }
                 for (finger, moments) in span.fingers { for m in moments { add(m.time, "Finger " + finger) } }
@@ -3183,7 +3194,7 @@ struct StagePane: View {
     /// The frames with joints set by hand (any layer that's on, not the hands' own stretches).
     private func fixBodyTimes(_ clip: Clip) -> [Double] {
         var seen: [Double] = []
-        for layer in clip.layers where layer.on {
+        for layer in clip.userLayers where layer.on {
             for span in layer.spans where span.ownEnds {
                 for t in span.times where !seen.contains(where: { abs($0 - t) < 0.017 }) { seen.append(t) }
             }
@@ -3194,7 +3205,7 @@ struct StagePane: View {
     /// The body as it's set now counted as worked into the racket's path.
     private func fixBodyWorkedIn(_ clip: Clip) {
         clip.fixBodyDone = fixBodyTimes(clip)
-        fixBodyStamp = clip.layers.hashValue
+        fixBodyStamp = clip.userLayers.hashValue
     }
 
     /// The 2D keys (the racket drawn on the video), as drawn.
@@ -3213,7 +3224,7 @@ struct StagePane: View {
     /// Waiting for Make 3D: the 2D keys changed since the 3D was last made, and the body if it's changed
     /// (counted once).
     private func fix3DWaiting(_ clip: Clip) -> Int {
-        fixChanged(clip, since: clip.fix3DDone) + (clip.layers.hashValue != fixBodyStamp ? 1 : 0)
+        fixChanged(clip, since: clip.fix3DDone) + (clip.userLayers.hashValue != fixBodyStamp ? 1 : 0)
     }
 
     /// The racket on the picture between the 2D keys, as last worked out (Finish), at the frame nearest `t`.
@@ -3249,6 +3260,62 @@ struct StagePane: View {
                              : "Finished in 2D: \(cache.count) frames between your \(keys.count) keys, the keys as you drew them. Step through to check; Make 3D when it's right.")
     }
 
+    /// Make 3D's arm: at each 2D key made a racket key (`times`), the gripping arm turned so the hand
+    /// holds the handle where it was drawn (`handToRacket`), the racket's own move off the hand taken back
+    /// by as much; what the arm can't reach stays as a gap. A joint of that arm set by hand at that frame
+    /// is yours: the arm's left as it is there. The turns go into Make 3D's own layer, on top of yours. Then
+    /// how far the 3D lands from each 2D key (`fix3DError`).
+    private func fixBringHands(_ clip: Clip, _ times: [Double]) -> (moved: Int, yours: [Double]) {
+        clip.fix3DError = [:]
+        guard let index = fixing, let character = BodyCharacter.mannequin, let side = grips[index] else { return (0, []) }
+        let half = halfFrame(clip), hold = clip.hold
+        let p = side == .left ? "Left" : "Right"
+        let arm = [p + "Arm", p + "ForeArm", p + "Hand"]
+        let still = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        var keys = clip.racketKeys
+        var made: [String: [TurnKey]] = [:]
+        var moved = 0, yours: [Double] = []
+        for u in times.sorted() {
+            guard let k = keys.firstIndex(where: { abs($0.time - u) < half }), let pose = pose(clip, at: u) else { continue }
+            let key = keys[k]
+            let placed = RacketPlacement(turn: key.quaternion, size: key.size, lift: key.offset)
+            // (An arm joint you set here: yours, left as it is.)
+            let setByHand = clip.userLayers.contains { layer in
+                arm.contains { name in
+                    (layer.joints[name]?.contains { abs($0.time - u) < half } ?? false)
+                        || layer.spans.contains { $0.joints[name]?.contains { abs($0.time - u) < half } ?? false }
+                }
+            }
+            if setByHand { yours.append(u); continue }
+            let edits = clip.edits(at: u)
+            guard let (reached, held) = character.handToRacket(pose, side: side, hold: hold, placed: placed, edits: edits) else { continue }
+            for name in arm {
+                guard let total = reached[name] else { continue }
+                // (On top of yours: what's needed beyond them.)
+                let delta = simd_normalize((edits[name] ?? still).inverse * total)
+                made[name, default: []].append(TurnKey(time: u, turn: delta))
+            }
+            keys[k] = RacketKey(time: key.time, turn: held.turn, size: held.size, lift: held.lift)
+            moved += 1
+        }
+        if !made.isEmpty {
+            let span = JointSpan(start: clip.trimStart, end: max(clip.trimStart + 0.01, clip.end), fade: 0.25, joints: made, ownEnds: true)
+            clip.layers.append(EditLayer(name: Clip.madeLayer, spans: [span]))
+        }
+        if keys != clip.racketKeys { clip.racketKeys = keys }
+        // How far the 3D lands from each 2D key, on the picture; and the hand's gap from the handle.
+        for u in times {
+            guard case let .rig(drawn, fit)? = fixHeadDraft(clip, at: u) else { continue }
+            let t = travel(clip, at: u)
+            guard let made = fixRigBase(clip, at: u, fit: fit, shift: SIMD3(t.x, t.y, t.z))?.rig else { continue }
+            let pixels = [simd_distance(made.grip, drawn.grip), simd_distance(made.top, drawn.top), simd_distance(made.bottom, drawn.bottom)].max() ?? 0
+            let gap = clip.racketKeys.first { abs($0.time - u) < half }.map { simd_length($0.offset) } ?? 0
+            clip.fix3DError[u] = (pixels, gap)
+        }
+        Self.fixLog.notice("Make 3D: hand onto the handle at \(moved) keys, \(yours.count) left as set; worst \(clip.fix3DError.values.map(\.pixels).max() ?? 0, format: .fixed(precision: 1)) px")
+        return (moved, yours)
+    }
+
     private func say2D(_ text: String) {
         findNote = text
         Task { @MainActor in
@@ -3262,10 +3329,17 @@ struct StagePane: View {
     /// replaced. (To come: the body and hands solved to the racket, with how far the 3D lands from each 2D
     /// key.)
     private func fixMake3D(_ clip: Clip) {
-        let frames = fix2DKeys(clip).count, bodyChanged = clip.layers.hashValue != fixBodyStamp
+        let frames = fix2DKeys(clip).count, bodyChanged = clip.userLayers.hashValue != fixBodyStamp
         fixMissed = []
         fixKept3D = []
+        // (Make 3D's own layer made again from nothing: worked out on the body as you set it.)
+        if clip.layers.contains(where: { $0.name == Clip.madeLayer }) {
+            let chosen = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer].id : nil
+            clip.layers.removeAll { $0.name == Clip.madeLayer }
+            clip.layer = chosen.flatMap { id in clip.layers.firstIndex { $0.id == id } } ?? 0
+        }
         fixApplyHeads(clip)
+        let hands = fixBringHands(clip, Array(fixRigApplied.keys))
         let missed = fixMissed, kept = fixKept3D
         fixBodyWorkedIn(clip)
         clip.fix3DDone = clip.racketDrafts
@@ -3274,6 +3348,10 @@ struct StagePane: View {
         var said = ["Made 3D from \(frames - missed.count - kept.count) of your \(frames) 2D keys (they stay as drawn)"]
         if !kept.isEmpty { said.append("your 3D key\(kept.count == 1 ? "" : "s") at " + kept.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + " kept") }
         if !missed.isEmpty { said.append("\(missed.count) couldn't be placed in the hand (" + missed.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + ")") }
+        if hands.moved > 0 { said.append("the hand brought onto the handle at \(hands.moved)") }
+        if !hands.yours.isEmpty { said.append("arm left as you set it at " + hands.yours.map { String(format: "%.2f s", $0) }.joined(separator: ", ")) }
+        let worst = clip.fix3DError.values.map(\.pixels).max() ?? 0
+        if !clip.fix3DError.isEmpty { said.append(String(format: "the 3D lands within %.0f px of your keys", worst)) }
         if bodyChanged { said.append("with the body as set") }
         say2D(said.joined(separator: "; ") + ".")
         if fixHeadEditing { fixHeadEditing = false }
@@ -6119,7 +6197,7 @@ struct StagePane: View {
                     Button { fixMake3D(clip) } label: { Label(waiting3D == 0 ? "3D made" : "Make 3D", systemImage: "cube") }
                         .buttonStyle(ChipStyle(active: waiting3D > 0))
                         .fixedSize()
-                        .disabled(fix2DKeys(clip).isEmpty && clip.layers.hashValue == fixBodyStamp)
+                        .disabled(fix2DKeys(clip).isEmpty && clip.userLayers.hashValue == fixBodyStamp)
                         .keyboardShortcut(.return, modifiers: [.command, .shift])
                         .help("Make 3D (⇧⌘↩): the racket in 3D from your 2D keys, with the body as set, then the 3D shown. Your 2D keys stay as drawn, and a key you set in 3D is kept.")
                 }

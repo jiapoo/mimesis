@@ -331,7 +331,7 @@ struct Transport: View {
                         let threeD = fix.racketKeys.map(\.time).filter { !near(fix.racketVideoKeys, $0) }
                         let bodyTimes: [Double] = {
                             var seen: [Double] = []
-                            for layer in fix.layers where layer.on {
+                            for layer in fix.userLayers where layer.on {
                                 for span in layer.spans where span.ownEnds {
                                     for t in span.times where !near(seen, t) { seen.append(t) }
                                 }
