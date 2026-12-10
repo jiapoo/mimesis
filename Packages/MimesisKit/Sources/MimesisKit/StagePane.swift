@@ -105,6 +105,11 @@ struct StagePane: View {
     /// A drag of the racket on the video under way (one step to undo, however long), and its step taken.
     @State private var fixRigDragging = false
     @State private var fixRigStepTaken = false
+    /// Where the floating panel is while editing on the video (from the picture's top left), and how far
+    /// it's being dragged.
+    @AppStorage("fixBarX") private var fixBarX: Double = 16
+    @AppStorage("fixBarY") private var fixBarY: Double = 56
+    @State private var fixBarDrag = CGSize.zero
     /// The racket drawn on the video while editing there (off: the path alone, to put right first).
     @AppStorage("fixRigShowsRacket") private var fixRigShowsRacket = true
     /// The handle last taken (the arrow keys nudge it).
@@ -3248,6 +3253,51 @@ struct StagePane: View {
         }
     }
 
+    /// Editing on the video: its controls in a panel that floats over the picture. Drag it by its handle
+    /// (left) to wherever it's out of the way; it stays there next time.
+    private func fixFloatingBar(_ clip: Clip, zoom: CGFloat, zoomed: @escaping (CGFloat) -> Void, in box: CGSize) -> some View {
+        let panel = CGSize(width: 620, height: 70)
+        let x = min(max(0, fixBarX + fixBarDrag.width), max(0, box.width - 80))
+        let y = min(max(0, fixBarY + fixBarDrag.height), max(0, box.height - 40))
+        return HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 12, weight: .bold))
+                .frame(width: 18, height: 44)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { fixBarDrag = $0.translation }
+                    .onEnded { drag in
+                        fixBarX = min(max(0, fixBarX + drag.translation.width), max(0, box.width - 80))
+                        fixBarY = min(max(0, fixBarY + drag.translation.height), max(0, box.height - 40))
+                        fixBarDrag = .zero
+                    })
+                .help("Drag the panel to wherever it's out of the way (it stays there).")
+            VStack(alignment: .leading, spacing: 6) {
+                fixHeadBar(clip)
+                HStack(spacing: 10) {
+                    fixSupportStrip(clip)
+                        .frame(height: 14)
+                    Button { zoomed(zoom / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }
+                        .disabled(zoom <= 1)
+                        .help("Zoom out of the video.")
+                    Button { zoomed(zoom * 1.5) } label: { Image(systemName: "plus.magnifyingglass") }
+                        .disabled(zoom >= 6)
+                        .help("Zoom into the video (or pinch it). Zoomed in, drag the empty picture to look round it.")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .frame(maxWidth: min(panel.width, box.width - 16))
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.15)))
+        .shadow(radius: 6)
+        .offset(x: x, y: y)
+    }
+
     /// The bar over the video while editing on it: a frame back or on, the frame hidden or back to what
     /// was detected, and Discard, Apply or Done.
     private func fixHeadBar(_ clip: Clip) -> some View {
@@ -5237,32 +5287,11 @@ struct StagePane: View {
                 #endif
             }
             .frame(width: w, height: h)
-            // Editing on it: its bar along the bottom (the stage's own controls are along the top).
-            .overlay(alignment: .bottom) {
+            // Editing on it: its controls in a panel floating over the picture, dragged by its handle
+            // wherever it's out of the way (kept for next time).
+            .overlay(alignment: .topLeading) {
                 #if DEBUG
-                if big {
-                    VStack(spacing: 6) {
-                    fixSupportStrip(item.clip)
-                        .frame(width: min(w - 40, 560), height: 14)
-                    HStack(spacing: 10) {
-                        fixHeadBar(item.clip)
-                        Divider().frame(height: 14)
-                        // (The video's own zoom, its bar put away while editing on it.)
-                        Button { zoomed(zoom / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }
-                            .disabled(zoom <= 1)
-                            .help("Zoom out of the video.")
-                        Button { zoomed(zoom * 1.5) } label: { Image(systemName: "plus.magnifyingglass") }
-                            .disabled(zoom >= 6)
-                            .help("Zoom into the video (or pinch it). Zoomed in, drag the empty picture to look round it.")
-                    }
-                    .buttonStyle(.plain)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .background(Color.black.opacity(0.8), in: Capsule())
-                    }
-                        .padding(.bottom, 12)
-                }
+                if big { fixFloatingBar(item.clip, zoom: zoom, zoomed: zoomed, in: CGSize(width: w, height: h)) }
                 #endif
             }
             // The corner to make it bigger or smaller.

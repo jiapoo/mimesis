@@ -189,7 +189,8 @@ shown as an outline you fit onto the real one:
 - Frames: **← →** one, **, .** ten (stopping at a key on the way), **⚠** the next frame the solver's
   unsure of. Nothing moves on by itself, and stepping isn't a step to undo.
 - **⌥ arrows** nudge the handle last taken a pixel. Drawn longer than the racket reaches, it turns red.
-- The bar along the bottom: Racket, the frame steps, the eye (hide the racket at this frame: the path
+- The controls float in a panel over the picture (out of the timeline's way): drag it by its handle
+  (≡, on its left) wherever it's out of the way, and it stays there next time. In it: Racket, the frame steps, the eye (hide the racket at this frame: the path
   goes by it), ↶ (back to what was detected), × (discard what's not applied), **Apply** (⌘↩), **Done**,
   and zoom (or pinch; zoomed in, drag the empty picture to look round it).
 - ⌘Z / ⇧⌘Z undo and redo each drag or press here first; after Apply, ⌘Z takes the Apply back.
@@ -393,7 +394,7 @@ Still to do:
 As few marks as possible: the other hand seldom moves on the racket, and a grip change has a start and
 an end.
 
-- **Grip changes.** Mark two frames: where the change starts (still the old grip) and where it ends
+- **Grip changes (next, after the court).** Mark two frames: where the change starts (still the old grip) and where it ends
   (the new grip). The app works out the change between them: the hand turning round the handle, the
   fingers opening a little and closing again. Nothing is marked in between. Shown as a bar on the
   timeline, coloured by grip, with the change as a fade between the two.
