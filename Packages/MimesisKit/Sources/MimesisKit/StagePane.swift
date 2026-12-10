@@ -163,6 +163,17 @@ struct StagePane: View {
     /// The joints shown on the body in Fix (their dots, and the marks of what's set): all, or none.
     /// Each time Fix opens, as Settings has it (hidden unless set there).
     @State private var showsJoints = false
+    /// The joints whose dots don't show on the body in Fix's Body mode (their points, "|"-joined): chosen in
+    /// Body's list.
+    @AppStorage("fixHiddenPoints") private var fixHiddenSaved = ""
+    private var fixHiddenPoints: Set<String> { Set(fixHiddenSaved.split(separator: "|").map(String.init)) }
+    private func fixShowPoints(_ points: [String], _ on: Bool) {
+        var hidden = fixHiddenPoints
+        if on { hidden.subtract(points) } else { hidden.formUnion(points) }
+        fixHiddenSaved = hidden.sorted().joined(separator: "|")
+    }
+    /// Rows of Fix's Keys list chosen (their times), to delete together.
+    @State private var fixKeysChosen: Set<Double> = []
     @AppStorage(MimesisSettings.fixShowsJointsKey) private var jointsByDefault = false
     @AppStorage("stageDotColor") private var dotHex = "#33CCFF"
     @AppStorage("stageDotSize") private var dotSize = 9.0
@@ -404,6 +415,9 @@ struct StagePane: View {
         // (The keys only change the frames between them: the path drawn again, nothing worked out again.)
         .onChange(of: fixKeysState) { _, _ in fixRetrail() }
         // Editing on the video: ⌘Z and ⇧⌘Z take its steps first (then the history's).
+        .onChange(of: fixHeadDrafts.keys.sorted()) { _, times in
+            for (i, clip) in comparison.clips.enumerated() { clip.fixDrafts = i == fixing ? times : [] }
+        }
         .onChange(of: fixHeadEditing, initial: true) { _, on in
             comparison.localUndo = on ? { redo in fixDraftUndo(redo: redo) } : nil
             // (Its own keys for the frames: ← → one, , . ten.)
@@ -1011,6 +1025,12 @@ struct StagePane: View {
                         Text(group.name).font(.callout.weight(.semibold))
                         if holdsRacket { Image(systemName: "tennis.racket").font(.caption).foregroundStyle(.secondary) }
                         Spacer()
+                        let points = group.rows.flatMap { $0 }.map(\.point)
+                        let all = points.allSatisfy { !fixHiddenPoints.contains($0) }, none = points.allSatisfy { fixHiddenPoints.contains($0) }
+                        Button { fixShowPoints(points, !all) } label: { Image(systemName: all ? "eye" : none ? "eye.slash" : "eye.trianglebadge.exclamationmark") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.secondary)
+                            .help(all ? "Hide this group's dots on the body in Body mode." : "Show all of this group's dots on the body in Body mode.")
                         if count > 0 {
                             Text("\(count) set").font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6).padding(.vertical, 1)
@@ -1047,6 +1067,11 @@ struct StagePane: View {
             }
             .buttonStyle(.plain)
             .help("Choose the \(item.name.lowercased()), then turn it with the handle, type its Bend, Side and Twist (At this frame), or drag its dot on the body\(edited ? ". Set by hand at this frame (the filled diamond)." : has ? ". Set by hand at other frames (the outline)." : ".")")
+            let seen = !fixHiddenPoints.contains(item.point)
+            Button { fixShowPoints([item.point], !seen) } label: { Image(systemName: seen ? "eye" : "eye.slash") }
+                .buttonStyle(.plain)
+                .foregroundStyle(seen ? Theme.secondary : Theme.secondary.opacity(0.5))
+                .help(seen ? "Its dot shows on the body in Body mode: click to hide it." : "Its dot's hidden on the body in Body mode: click to show it.")
             if has {
                 Menu { deleteItems(clip, item.joint, side: side) } label: { Image(systemName: "trash") }
                     .buttonStyle(.plain)
@@ -1402,7 +1427,11 @@ struct StagePane: View {
         let side = grips[index]
         let joint = fixPick == StageEditing.racket ? nil : fixPick
         // A joint chosen: only its dot (and the racket); else every joint's, to choose one.
-        var pickable: [String] = fixDrawing || !fixHandles ? [] : joint.map { [$0] } ?? (showsJoints ? BodyCharacter.mannequin?.draggableJoints ?? [] : [])
+        // Body mode: every joint's dot that's shown (as chosen in Body's list) and the one chosen; Racket
+        // mode: the joint chosen alone, if any.
+        let shown = (BodyCharacter.mannequin?.draggableJoints ?? []).filter { !fixHiddenPoints.contains($0) }
+        var pickable: [String] = fixDrawing || !fixHandles ? []
+            : showsJoints ? shown + (joint.map { shown.contains($0) ? [] : [$0] } ?? []) : joint.map { [$0] } ?? []
         if side != nil && !fixDrawing && fixHandles { pickable.append(StageEditing.racket) }
         let gizmo: StageGizmo? = fixDrawing || !showing(.rings) || !showsGizmo ? nil
             : joint == nil ? fixRing(clip, index: index) : fixJointGizmo(clip, point: joint!, side: side)
@@ -1424,7 +1453,7 @@ struct StagePane: View {
     /// A joint (its point) or the racket chosen to put right: its group of joints opened.
     private func fixChoose(_ name: String) {
         fixPick = name
-        if name != StageEditing.racket { choose(name) }
+        if name != StageEditing.racket { choose(name); showsJoints = true }
     }
 
     /// The handle on a joint chosen in Fix (as in Adjust): turned, it and everything beyond it turn; slid,
@@ -2143,7 +2172,21 @@ struct StagePane: View {
                     .keyboardShortcut("k", modifiers: [])
                     .disabled(clip.foundRacket.isEmpty || keyed)
                     .help("Add the frame shown to the keys, the racket as the path has it now (K). Then turn it with the rings, the angles or the spot, or drag its dot on the stage: the frames between keys follow.")
-                Button { fixDeletePoint(clip, at: fixTime(clip)) } label: { Image(systemName: "minus") }
+                if !fixKeysChosen.isEmpty {
+                    Button { fixDeleteRows(clip, fixKeysChosen) } label: { Label("Delete \(fixKeysChosen.count)", systemImage: "trash").font(.caption2.weight(.semibold)) }
+                        .buttonStyle(ChipStyle(active: true))
+                        .fixedSize()
+                        .help("Delete the chosen rows (⌫): their racket keys, the joints set there, hidden keys, and what's set on the video there and not applied. ⌘Z brings them back.")
+                    Button { fixKeysChosen = [] } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .help("Choose none.")
+                } else {
+                    Button { fixKeysChosen = Set(fixKeyRows(clip).map(\.time)) } label: { Image(systemName: "checklist") }
+                        .buttonStyle(.plain)
+                        .disabled(fixKeyRows(clip).isEmpty)
+                        .help("Choose every row, to delete them together.")
+                }
+                Button { if fixKeysChosen.isEmpty { fixDeletePoint(clip, at: fixTime(clip)) } else { fixDeleteRows(clip, fixKeysChosen) } } label: { Image(systemName: "minus") }
                     .buttonStyle(ChipStyle(active: false))
                     .fixedSize()
                     .keyboardShortcut(.delete, modifiers: [])
@@ -2157,14 +2200,39 @@ struct StagePane: View {
             }
             ForEach(fixKeyRows(clip), id: \.time) { row in
                 let here = abs(row.time - t) < half
-                if let k = row.racket {
+                HStack(alignment: .top, spacing: 4) {
+                fixKeyChooser(row.time).padding(.top, 4)
+                VStack(alignment: .leading, spacing: 4) {
+                if row.video && row.racket == nil {
+                    // Put right on the video, not applied yet.
+                    Button { fixSeek(clip, to: row.time) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "diamond.fill").font(.system(size: 8)).foregroundStyle(.orange)
+                            Text(String(format: "%.3f s", row.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
+                            Text("racket on video · not applied").font(.caption2).foregroundStyle(.orange).lineLimit(1)
+                            Spacer(minLength: 18)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .overlay(alignment: .trailing) {
+                        Button { fixDeleteRows(clip, [row.time]) } label: { Image(systemName: "xmark.circle") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.secondary)
+                            .help("Forget what's set on the video at this frame (not applied yet).")
+                    }
+                    .padding(.vertical, 2)
+                    .padding(.horizontal, 6)
+                    .background(here ? Color.orange.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+                    .help("The racket put right on the video here, not applied yet: Apply (by Edit on video) makes it a key. Click to go there.")
+                } else if let k = row.racket {
                 let key = keys[k]
                 let smooth = clip.racketSmoothFrom.contains { abs($0 - key.time) < half }
                 Button { fixSeek(clip, to: key.time) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "diamond.fill").font(.system(size: 8)).foregroundStyle(Theme.accent)
                         Text(String(format: "%.3f s", key.time)).font(.caption.monospacedDigit().weight(here ? .bold : .regular))
-                        Text(fixKeyWords(row.joints, racket: true)).font(.caption2).foregroundStyle(here ? .white : Theme.secondary).lineLimit(2)
+                        Text(fixKeyWords(row.joints, racket: true) + (row.video ? " · changed on video" : "")).font(.caption2).foregroundStyle(row.video ? .orange : here ? .white : Theme.secondary).lineLimit(2)
                         Spacer(minLength: 18)
                     }
                     .contentShape(Rectangle())
@@ -2275,30 +2343,32 @@ struct StagePane: View {
                     .background(here ? Theme.accent.opacity(0.25) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
                     .help("Joints set by hand at this frame (no racket key): click to go there.")
                 }
+                }
+                }
             }
         }
     }
 
     /// The Keys list's rows: each frame with a racket key or joints set by hand (any layer that's on), in
     /// order: the racket key's index there, and the joints set there.
-    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String])] {
+    private func fixKeyRows(_ clip: Clip) -> [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool)] {
         let half = halfFrame(clip)
-        var rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String])] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, nil, [], []) }
+        var rows: [(time: Double, racket: Int?, hidden: Int?, joints: [String], shut: [String], video: Bool)] = clip.racketKeys.enumerated().map { ($0.element.time, $0.offset, nil, [], [], false) }
         for (h, key) in clip.racketHiddenKeys.enumerated() {
-            if let k = rows.firstIndex(where: { abs($0.time - key.time) < half }) { rows[k].hidden = h } else { rows.append((key.time, nil, h, [], [])) }
+            if let k = rows.firstIndex(where: { abs($0.time - key.time) < half }) { rows[k].hidden = h } else { rows.append((key.time, nil, h, [], [], false)) }
         }
         for hidden in clip.hiddenJoints {
             if let k = rows.firstIndex(where: { abs($0.time - hidden.time) < half }) {
                 rows[k].shut += hidden.names.filter { !rows[k].shut.contains($0) }
             } else {
-                rows.append((hidden.time, nil, nil, [], hidden.names))
+                rows.append((hidden.time, nil, nil, [], hidden.names, false))
             }
         }
         func add(_ time: Double, _ name: String) {
             if let k = rows.firstIndex(where: { abs($0.time - time) < half }) {
                 if !rows[k].joints.contains(name) { rows[k].joints.append(name) }
             } else {
-                rows.append((time, nil, nil, [name], []))
+                rows.append((time, nil, nil, [name], [], false))
             }
         }
         for layer in clip.layers where layer.on {
@@ -2307,7 +2377,39 @@ struct StagePane: View {
                 for (finger, moments) in span.fingers { for m in moments { add(m.time, "Finger " + finger) } }
             }
         }
+        // Put right on the video and not applied yet: a row of its own, or with the key there.
+        for time in fixHeadDrafts.keys {
+            if let k = rows.firstIndex(where: { abs($0.time - time) < half }) { rows[k].video = true } else { rows.append((time, nil, nil, [], [], true)) }
+        }
         return rows.sorted { $0.time < $1.time }
+    }
+
+    /// The rows of the Keys list at `times` deleted, all at once: their racket keys, the joints set there,
+    /// their hidden keys, and what's set on the video there and not applied.
+    private func fixDeleteRows(_ clip: Clip, _ times: Set<Double>) {
+        let half = halfFrame(clip)
+        let near = { (t: Double) in times.contains { abs($0 - t) < half } }
+        clip.racketKeys.removeAll { near($0.time) }
+        clip.racketSmoothFrom.removeAll { near($0) }
+        clip.racketHiddenKeys.removeAll { near($0.time) }
+        clip.hiddenJoints.removeAll { near($0.time) }
+        for t in times { fixDeleteJoints(clip, at: t) }
+        if fixHeadDrafts.keys.contains(where: near) {
+            fixDraftStep()
+            for key in fixHeadDrafts.keys where near(key) { fixHeadDrafts[key] = nil }
+        }
+        fixKeysChosen = []
+    }
+
+    /// A row's circle: chosen with others, to delete them together.
+    private func fixKeyChooser(_ time: Double) -> some View {
+        let on = fixKeysChosen.contains(time)
+        return Button { if on { fixKeysChosen.remove(time) } else { fixKeysChosen.insert(time) } } label: {
+            Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 11))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(on ? Theme.accent : Theme.secondary.opacity(0.6))
+        .help(on ? "Chosen: click to leave it out." : "Choose this row, with others, to delete them together (Delete chosen, or ⌫).")
     }
 
     /// What a key row says: the racket, and the joints set there by name.
@@ -3654,10 +3756,14 @@ struct StagePane: View {
                         .foregroundStyle(keyHere ? Theme.accent : Theme.secondary)
                 }
                 Spacer()
-                Button { fixChoose(StageEditing.racket) } label: { Label("Racket", systemImage: "tennis.racket").font(.caption2.weight(.semibold)) }
-                    .buttonStyle(ChipStyle(active: racketChosen))
+                Button { fixChoose(StageEditing.racket); showsJoints = false } label: { Label("Racket", systemImage: "tennis.racket").font(.caption2.weight(.semibold)) }
+                    .buttonStyle(ChipStyle(active: racketChosen && !showsJoints))
                     .fixedSize()
-                    .help("Put the racket right: its handle on the stage, its direction and its path spot below. (Or click the racket on the stage.) A joint is chosen in Body's list.")
+                    .help("Racket mode: put the racket right (its handle on the stage, its direction and its path spot below); the body's dots hidden. (Or click the racket on the stage.)")
+                Button { showsJoints = true } label: { Label("Body", systemImage: "figure.stand").font(.caption2.weight(.semibold)) }
+                    .buttonStyle(ChipStyle(active: showsJoints))
+                    .fixedSize()
+                    .help("Body mode: the body's joints show as dots: click one to turn it with its handle, or drag it. To show only some, tick them in Body's list (the eyes).")
                 if !racketChosen {
                     Text(Self.label(BodyCharacter.mannequin?.parent(of: fixPick) ?? fixPick)).font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8).padding(.vertical, 3)

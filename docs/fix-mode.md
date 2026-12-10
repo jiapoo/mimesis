@@ -274,6 +274,22 @@ Stretches smoothed with the old Compute (From here / To here) stay as correction
 detected ("smoothed to …" under Corrected); × takes one away. New smoothing is the **Smooth** way
 between two keys.
 
+### Keys list: video edits, several at once (10 December 2026)
+
+- Frames put right on the video and not applied yet show in the Keys list (orange, "racket on video ·
+  not applied"; a key there says "changed on video") and as orange diamonds on the timeline. Apply
+  (by Edit on video) makes them keys.
+- Each row has a circle on its left: choose several (or all, with the list icon) and **Delete N** (or
+  ⌫) takes them all away at once: racket keys, the joints set there, hidden keys, and video edits not
+  applied. ⌘Z brings them back.
+
+### At this frame: Racket and Body
+
+- **Racket**: the racket alone to put right; the body's dots hidden.
+- **Body**: the body's joints as dots (as Show joints, J): click one to turn it with its handle, or drag
+  it. To show only some, use the eyes in Body's joint list, one joint or a whole group at a time (kept
+  for next time). Choosing a joint in the list switches to Body.
+
 ### Path points
 
 Click a dot of the path to go to that frame; right-click it to add it to the keys or delete it. At

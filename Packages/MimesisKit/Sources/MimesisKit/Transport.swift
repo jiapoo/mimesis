@@ -379,6 +379,14 @@ struct Transport: View {
                             .position(x: x(on(t)), y: 7)
                             .help("Joints set by hand here (Fix): tap to go there")
                         }
+                        // (Put right on the video, not applied yet: orange.)
+                        ForEach(fix.fixDrafts.filter { inside(on($0)) }, id: \.self) { t in
+                            markButton(at: t, clip: fix) {
+                                Image(systemName: "diamond.fill").font(.system(size: 10)).foregroundStyle(Color.orange)
+                            }
+                            .position(x: x(on(t)), y: 7)
+                            .help("The racket put right on the video here, not applied yet: tap to go there")
+                        }
                         ForEach(fix.racketKeys.map(\.time).filter { inside(on($0)) }, id: \.self) { t in
                             markButton(at: t, clip: fix) {
                                 Image(systemName: "diamond.fill").font(.system(size: 10)).foregroundStyle(Theme.accent)

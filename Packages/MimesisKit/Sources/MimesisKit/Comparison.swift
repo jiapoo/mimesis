@@ -29,6 +29,8 @@ public final class Clip {
     /// Where the swing being put right starts and ends (Fix mode), without cutting the video: nil, the segment.
     var fixSpan: ClosedRange<Double>?
     var fixUnsure: [Double] = []
+    /// Frames whose racket's been put right on the video and not applied yet (Fix mode; not kept).
+    var fixDrafts: [Double] = []
     /// How the racket is held in 3D: the grip, how the hand holds on, and finger joints set by hand.
     /// Kept in the project apart from the movement (`StoredAdjustments`).
     var hold = HandGrip()
