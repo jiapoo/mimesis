@@ -284,6 +284,12 @@ between two keys.
 3. **Finish** (by Fix at the top, in the floating panel, or ⌘↩): the frames set on the video become
    keys, the path's worked out again with the body as it's set now, and the stage goes back to 3D.
    "Finish N" counts what's waiting (video frames, plus the body if joints changed since).
+- Finish works the racket out again from what the AI saw with the body as it's set now (its hand where
+  the joints were put), then through the keys. A note on the stage says what it did (frames made keys,
+  any it couldn't place, kept to put right again), and the app's log has it too (category "Fix":
+  `log show --last 10m --predicate 'subsystem == "com.ljworkshop.mimesis" AND category == "Fix"'`).
+  A rim drawn so no racket head fits it no longer drops the frame: its way is taken from the handle to
+  the head's middle, its face kept.
 - A strip at the top of the Fix panel shows the steps: Body → Racket by AI → By hand → Finish.
 - New stretches between keys go **smooth** (through the keys alone); "follow detected" is still a
   choice per stretch. In smooth stretches the detected points aren't shown, as they count for nothing.

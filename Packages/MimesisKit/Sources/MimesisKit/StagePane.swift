@@ -3,6 +3,7 @@ import AVFoundation
 import MotionCore
 import MotionKit
 import SwiftUI
+import os
 import simd
 
 /// The bodies in 3D (on trial), in place of the videos, as the layout chosen shows them: A | B, a stage
@@ -134,6 +135,16 @@ struct StagePane: View {
     @State private var fixPick: String = StageEditing.racket
     /// The racket as it was when the gizmo's drag began.
     @State private var fixGizmoStart: RacketPlacement?
+    #else
+    // (Release builds: no Fix mode. Stand-ins for what the stage and Body share with it: never fixing,
+    // nothing being edited, a joint chosen straight.)
+    private var fixing: Int? { nil }
+    private var fixHeadEditing: Bool { false }
+    private var fixPick: String { StageEditing.racket }
+    private var fixOpened: Set<String> { get { [] } nonmutating set {} }
+    private var fixEditing: StageEditing? { nil }
+    private var fixTrailOverlay: ((StageProjection) -> AnyView)? { nil }
+    private func fixChoose(_ name: String) { if name != StageEditing.racket { choose(name) } }
     #endif
     /// For A and B: the camera moved while it was filmed (so it isn't made 3D); being checked.
     @State private var cameraMoving = [false, false]
@@ -185,6 +196,8 @@ struct StagePane: View {
     @State private var fixAsk: FixAsk?
     /// The body's layers as they were when last worked into the racket's path (Finish).
     @State private var fixBodyStamp = 0
+    /// The frames put right on the video that Finish couldn't make keys of (kept to put right again).
+    @State private var fixMissed: [Double] = []
     @AppStorage(MimesisSettings.fixShowsJointsKey) private var jointsByDefault = false
     @AppStorage("stageDotColor") private var dotHex = "#33CCFF"
     @AppStorage("stageDotSize") private var dotSize = 9.0
@@ -1467,7 +1480,9 @@ struct StagePane: View {
 
     /// A frame's racket as the 3D has it now, drawn over the picture: the rig, the way it goes, how far
     /// the middle of its strings is from where it's held, and its size.
-    struct RigBase { var rig: RacketRig2D; var along: SIMD3<Float>; var reach: Float; var size: Float }
+    struct RigBase { var rig: RacketRig2D; var along: SIMD3<Float>; var face: SIMD3<Float>; var reach: Float; var size: Float }
+    /// What Fix mode works out (Finish and what it made), in the app's log.
+    static let fixLog = Logger(subsystem: "com.ljworkshop.mimesis", category: "Fix")
 
     /// What can be shown over the stage while fixing.
     enum FixShow: String, CaseIterable { case head = "Head", path = "Path", detected = "Detected", rackets = "Rackets", bodies = "Bodies", choices = "Choices", rings = "Rings", video = "On video" }
@@ -2991,7 +3006,7 @@ struct StagePane: View {
               let r = character.racket(pose, side: side, hold: clip.hold, placed: placed, edits: edits, clear: true, around: around) else { return nil }
         let by = SIMD3<Float>(Float(shift.x), Float(shift.y), Float(shift.z))
         let rig = RacketRig2D.head(grip: fit.point(held.grip + by), centre: held.head + by, along: r.along, face: r.face, size: r.size, fit: fit)
-        return RigBase(rig: rig, along: r.along, reach: simd_distance(held.head, held.grip), size: r.size)
+        return RigBase(rig: rig, along: r.along, face: r.face, reach: simd_distance(held.head, held.grip), size: r.size)
     }
 
     /// The racket in the hand that sits as `rig` shows it on the picture: turned the way its head's oval
@@ -3000,7 +3015,17 @@ struct StagePane: View {
     private func fixRigPlacement(_ clip: Clip, _ rig: RacketRig2D, fit: PictureFit, at u: Double) -> RacketPlacement? {
         guard let index = fixing, let character = BodyCharacter.mannequin, let side = grips[index], let pose = pose(clip, at: u) else { return nil }
         let t = travel(clip, at: u), shift = SIMD3<Double>(t.x, t.y, t.z)
-        guard let base = fixRigBase(clip, at: u, fit: fit, shift: shift), let solved = rig.solve(fit, size: base.size) else { return nil }
+        guard let base = fixRigBase(clip, at: u, fit: fit, shift: shift) else {
+            Self.fixLog.error("Finish: no racket in the hand at \(u, format: .fixed(precision: 3)) s to start from")
+            return nil
+        }
+        // (The rim drawn so no racket fits it, an oval no head of its size makes: its way from the handle to
+        // the head's middle as drawn, its strings faced as the racket was.)
+        let solved = rig.solve(fit, size: base.size) ?? {
+            Self.fixLog.notice("Finish: the rim at \(u, format: .fixed(precision: 3)) s fits no racket head; its way taken from handle to head, its face kept")
+            let flat = fit.lifted(rig.centre - rig.grip)
+            return RacketRig2D.Solved(along: simd_length(flat) > 1e-4 ? simd_normalize(flat) : base.along, across: .zero, face: base.face, near: 1)
+        }()
         let around = fixAround(clip, at: u), edits = clip.edits(at: u), hold = clip.hold
         let by = SIMD3<Float>(Float(shift.x), Float(shift.y), Float(shift.z))
         // Its way: from the handle to the middle of the head as drawn, leaning out of the picture (the way
@@ -3014,7 +3039,10 @@ struct StagePane: View {
             : solved.along
         var face = solved.face - along * simd_dot(solved.face, along)
         face = simd_length(face) > 1e-4 ? simd_normalize(face) : solved.face
-        guard let turn = character.racketTurn(pose, side: side, hold: hold, along: along, face: face, edits: edits) else { return nil }
+        guard let turn = character.racketTurn(pose, side: side, hold: hold, along: along, face: face, edits: edits) else {
+            Self.fixLog.error("Finish: the racket at \(u, format: .fixed(precision: 3)) s can't be turned in the hand that way")
+            return nil
+        }
         var lift = RacketPlacement.at(u, keys: clip.foundRacket)?.lift ?? .zero
         var placed = RacketPlacement(turn: turn, size: base.size, lift: lift)
         for _ in 0..<5 {
@@ -3143,9 +3171,25 @@ struct StagePane: View {
     /// Everything set by hand worked in: the frames put right on the video made keys, and the racket's
     /// path worked out again with the body as it's set now.
     private func fixUpdate(_ clip: Clip) {
+        let frames = fixHeadDrafts.count, bodyChanged = clip.layers.hashValue != fixBodyStamp
+        let keysBefore = clip.racketKeys.count
+        fixMissed = []
         fixApplyHeads(clip)
+        let missed = fixMissed
         fixBodyWorkedIn(clip)
-        fixRetrail()
+        // The racket worked out again from what the finder saw, with the body as it's set now (its hand
+        // where the joints were put), then through the keys; or, with nothing seen, the path alone.
+        if !clip.racketSeen.isEmpty { resolveRacket() } else { fixRetrail() }
+        Self.fixLog.notice("Finish: \(frames) frames from the video, \(missed.count) not placed, keys \(keysBefore) → \(clip.racketKeys.count), body changed: \(bodyChanged), racket worked out again: \(!clip.racketSeen.isEmpty)")
+        var said = ["Finished: \(frames - missed.count) frame\(frames - missed.count == 1 ? "" : "s") from the video made keys (\(clip.racketKeys.count) in all)"]
+        if !missed.isEmpty { said.append("\(missed.count) couldn't be placed (" + missed.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + "): kept to put right again") }
+        said.append(bodyChanged ? "the racket worked out again with the body as set" : "the racket's path worked out again")
+        findNote = said.joined(separator: "; ") + "."
+        let note = findNote
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(8))
+            if findNote == note { findNote = nil }
+        }
         // (Then the 3D, to look at what came of it.)
         if fixHeadEditing { fixHeadEditing = false }
     }
@@ -3160,7 +3204,7 @@ struct StagePane: View {
         for (u, draft) in fixHeadDrafts.sorted(by: { $0.key < $1.key }) {
             switch draft {
             case let .rig(rig, fit):
-                guard let placed = fixRigPlacement(clip, rig, fit: fit, at: u) else { continue }
+                guard let placed = fixRigPlacement(clip, rig, fit: fit, at: u) else { fixMissed.append(u); continue }
                 keys.removeAll { abs($0.time - u) < half }
                 keys.append(RacketKey(time: u, turn: placed.turn, size: placed.size, lift: placed.lift))
                 applied[u] = rig
@@ -3182,7 +3226,8 @@ struct StagePane: View {
         video += applied.keys
         video.sort()
         if clip.racketVideoKeys != video { clip.racketVideoKeys = video }
-        fixHeadDrafts = [:]
+        // (What couldn't be placed stays, to put right again.)
+        fixHeadDrafts = fixHeadDrafts.filter { fixMissed.contains($0.key) }
         // (Applied: ⌘Z now takes the Apply back, as one step of the history.)
         fixDraftPast = []
         fixDraftFuture = []
@@ -5973,6 +6018,7 @@ struct StagePane: View {
                 if let index = fixing, comparison.clips.indices.contains(index) {
                     let clip = comparison.clips[index]
                     let waiting = fixWaiting(clip)
+                    if fixWorking { ProgressView().controlSize(.mini).help("Working the racket out…") }
                     Button { fixUpdate(clip) } label: { Label(waiting == 0 ? "Finished" : "Finish \(waiting)", systemImage: "checkmark.circle") }
                         .buttonStyle(ChipStyle(active: waiting > 0 || fixHeadEditing))
                         .fixedSize()
