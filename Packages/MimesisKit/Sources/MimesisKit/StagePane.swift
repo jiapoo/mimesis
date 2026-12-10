@@ -2764,7 +2764,18 @@ struct StagePane: View {
         guard let base = fixRigBase(clip, at: u, fit: fit, shift: shift), let solved = rig.solve(fit, size: base.size) else { return nil }
         let around = fixAround(clip, at: u), edits = clip.edits(at: u), hold = clip.hold
         let by = SIMD3<Float>(Float(shift.x), Float(shift.y), Float(shift.z))
-        guard let turn = character.racketTurn(pose, side: side, hold: hold, along: solved.along, face: solved.face, edits: edits) else { return nil }
+        // Its way: from the handle to the middle of the head as drawn, leaning out of the picture (the way
+        // the head's oval says) as far as a racket of its length must to look that long: so both land where
+        // they were put. (Drawn longer than it is, as the oval has it, from the handle.) Its strings: as the
+        // oval has them, square to that.
+        let flat = fit.lifted(rig.centre - rig.grip), length = simd_length(flat)
+        let out: Float = simd_dot(solved.along, fit.depth) < 0 ? -1 : 1
+        let along = length > 1e-4 && length < base.reach
+            ? simd_normalize(flat + fit.depth * out * (base.reach * base.reach - length * length).squareRoot())
+            : solved.along
+        var face = solved.face - along * simd_dot(solved.face, along)
+        face = simd_length(face) > 1e-4 ? simd_normalize(face) : solved.face
+        guard let turn = character.racketTurn(pose, side: side, hold: hold, along: along, face: face, edits: edits) else { return nil }
         var lift = RacketPlacement.at(u, keys: clip.foundRacket)?.lift ?? .zero
         var placed = RacketPlacement(turn: turn, size: base.size, lift: lift)
         for _ in 0..<5 {

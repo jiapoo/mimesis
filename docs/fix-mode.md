@@ -200,8 +200,11 @@ shown as an outline you fit onto the real one:
   goes by it), ↶ (back to what was detected), × (discard what's not applied), **Apply** (⌘↩), **Done**,
   and zoom (or pinch; zoomed in, drag the empty picture to look round it).
 - ⌘Z / ⇧⌘Z undo and redo each drag or press here first; after Apply, ⌘Z takes the Apply back.
-- **Apply** makes a key at each frame set, just as drawn (turned the way the head's oval says, its
-  strings faced so, moved from the hand as far as the handle was moved), then the path is worked out again. The racket you drew
+- **Apply** makes a key at each frame set, just as drawn: pointed from the handle to the middle of the
+  head drawn (leaning out of the picture the way the head's oval says, as far as a racket of its length
+  must to look that long), its strings faced as the oval has them, moved from the hand as far as the
+  handle was moved. The handle and the head's middle stay where they were put; the head may show a
+  little bigger or smaller than drawn, as the 3D racket keeps its real size, then the path is worked out again. The racket you drew
   then shows dashed by the 3D that came of it.
 
 Moving the handle moves the racket from the hand; the arm doesn't follow yet.
