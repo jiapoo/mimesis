@@ -9,6 +9,12 @@ struct PictureFit: Codable, Hashable {
     /// The picture's x and y as straight maps of a point.
     let rx: SIMD3<Double>, ry: SIMD3<Double>
 
+    init(origin: SIMD2<Double>, rx: SIMD3<Double>, ry: SIMD3<Double>) {
+        self.origin = origin
+        self.rx = rx
+        self.ry = ry
+    }
+
     init(_ fit: (SIMD3<Double>) -> SIMD2<Double>) {
         let o = fit(.zero), ex = fit(SIMD3(1, 0, 0)) - o, ey = fit(SIMD3(0, 1, 0)) - o, ez = fit(SIMD3(0, 0, 1)) - o
         origin = o

@@ -472,6 +472,10 @@ struct StagePane: View {
         } message: {
             Text(fixAskMessage)
         }
+        .task(id: fixing) {
+            // (The lens the video says it was filmed with, for the camera that fits the picture.)
+            if let index = fixing, comparison.clips.indices.contains(index), let url = comparison.clips[index].url { await FixLens.load(url) }
+        }
         .onChange(of: fixHeadEditing, initial: true) { _, on in
             comparison.localUndo = on ? { redo in fixDraftUndo(redo: redo) } : nil
             // (Its own keys for the frames: ← → one, , . ten.)
@@ -3004,8 +3008,8 @@ struct StagePane: View {
             let d = (m.time - t) / 0.3, v = travel(clip, at: m.time)
             return (p, SIMD3(v.x, v.y, v.z), body, exp(-d * d / 2))
         }
-        guard let raw = Self.fitPicture(samples) else { return nil }
-        let fit = PictureFit(raw)
+        guard let raw = Self.fitPicture(samples, size: clip.engine.player?.currentItem?.presentationSize, url: clip.url) else { return nil }
+        let fit = fixFit(raw, clip, at: t)
         return fit.usable ? fit : nil
     }
 
@@ -3077,7 +3081,7 @@ struct StagePane: View {
                 return (p, shifted(m.time), body, exp(-d * d / 2))
             }
             let here = shifted(t)
-            let fit = Self.fitPicture(samples)
+            let fit = Self.fitPicture(samples, size: size, url: clip.url)
             if fixHeadEditing && clip.engine.isPlaying {
                 // Playing: the racket drawn from each frame's as worked out before, in step with the frame
                 // the video shows (nothing worked out while it plays).
@@ -3487,7 +3491,7 @@ struct StagePane: View {
     /// head, the wrist) as rings it snaps to. Nothing's worked out till Apply.
     @ViewBuilder private func fixHeadLayer(_ clip: Clip, size: CGSize, fit raw: ((SIMD3<Double>) -> SIMD2<Double>)?,
                                            shifted: @escaping (Double) -> SIMD3<Double>, zoom: CGFloat) -> some View {
-        if let raw, case let fit = PictureFit(raw), fit.usable {
+        if let raw, case let fit = fixFit(raw, clip, at: fixTime(clip)), fit.usable {
             let t = fixTime(clip), half = halfFrame(clip)
             let times = fixTimes(clip)
             let k = times.firstIndex { abs($0 - t) < half }
@@ -3983,8 +3987,10 @@ struct StagePane: View {
 
     /// The body's 3D joints to where Vision saw them in the picture: the straight projection (an affine
     /// map from 3D to the picture) that puts them nearest, by least squares.
-    private static func fitPicture(_ samples: [(pose: Pose3D, shift: SIMD3<Double>, body: [String: SIMD2<Float>], weight: Double)]) -> ((SIMD3<Double>) -> SIMD2<Double>)? {
-        var a = simd_double4x4(), bx = SIMD4<Double>.zero, by = SIMD4<Double>.zero, count = 0
+    private static func fitPicture(_ samples: [(pose: Pose3D, shift: SIMD3<Double>, body: [String: SIMD2<Float>], weight: Double)],
+                                   size: CGSize? = nil, url: URL? = nil) -> ((SIMD3<Double>) -> SIMD2<Double>)? {
+        var a = simd_double4x4(), bx = SIMD4<Double>.zero, by = SIMD4<Double>.zero
+        var points: [(p: SIMD3<Double>, q: SIMD2<Double>, w: Double)] = []
         for sample in samples {
             for (name, q) in sample.body {
                 guard let joint = BodyJoint(rawValue: name), let j = sample.pose.joints[joint] else { continue }
@@ -3992,12 +3998,51 @@ struct StagePane: View {
                 let row = SIMD4(p.x, p.y, p.z, 1), w = sample.weight
                 a += simd_double4x4(columns: (row * row.x * w, row * row.y * w, row * row.z * w, row * row.w * w))
                 bx += row * Double(q.x) * w; by += row * Double(q.y) * w
-                count += 1
+                points.append((p, SIMD2(Double(q.x), Double(q.y)), w))
             }
         }
-        guard count >= 6, abs(a.determinant) > 1e-12 else { return nil }
+        guard points.count >= 6, abs(a.determinant) > 1e-12 else { return nil }
         let inv = a.inverse, fx = inv * bx, fy = inv * by
-        return { p in SIMD2(simd_dot(fx, SIMD4(p, 1)), simd_dot(fy, SIMD4(p, 1))) }
+        let straight = { (p: SIMD3<Double>) in SIMD2(simd_dot(fx, SIMD4(p, 1)), simd_dot(fy, SIMD4(p, 1))) }
+        // A real camera, where it fits the body better than the far-off one: its lens as the video says,
+        // else the one of the usual lenses that fits best (chosen once for the video).
+        guard let size, let url else { return straight }
+        let total = points.reduce(0) { $0 + $1.w }
+        let straightMiss = points.reduce(0) { $0 + simd_distance(straight($1.p), $1.q) * $1.w } / max(1e-9, total)
+        let lines = (origin: SIMD2(fx.w, fy.w), rx: SIMD3(fx.x, fx.y, fx.z), ry: SIMD3(fy.x, fy.y, fy.z))
+        // (Fitted to the same points before: as it was.)
+        let memo = "\(url.path)|\(points.count)|\(points.reduce(0) { $0 + $1.q.x * 1.7 + $1.q.y * 0.3 + $1.p.x })"
+        if let kept = FixLens.fitted[memo] {
+            guard let camera = kept else { return straight }
+            return { p in camera.project(p) ?? straight(p) }
+        }
+        if FixLens.fitted.count > 400 { FixLens.fitted = [:] }
+        let lenses: [Double] = (FixLens.mm35[url] ?? nil).map { [$0] } ?? FixLens.chosen[url].map { [$0] } ?? [13, 18, 26, 35, 52, 77, 120, 200, 400]
+        var best: (camera: PictureCamera, miss: Double, mm: Double)?
+        for mm in lenses {
+            guard let found = PictureCamera.fit(points, focal: PictureCamera.focal(mm35: mm, size: size), size: size, straight: lines) else { continue }
+            if best == nil || found.miss < best!.miss { best = (found.camera, found.miss, mm) }
+        }
+        if FixLens.mm35[url] == nil, FixLens.chosen[url] == nil, let best { FixLens.chosen[url] = best.mm }
+        guard let best, best.miss < straightMiss * 0.97 else {
+            FixLens.fitted[memo] = .some(nil)
+            FixLens.say(url, String(format: "the far-off fit kept (it misses the body by %.1f px; a real camera by %.1f)", straightMiss, best?.miss ?? -1))
+            return straight
+        }
+        FixLens.say(url, String(format: "a real camera, %.0f mm lens%@, misses the body by %.1f px (the far-off fit: %.1f)",
+                                best.mm, FixLens.mm35[url] != nil ? " (from the video)" : " (the best fit)", best.miss, straightMiss))
+        let camera = best.camera
+        FixLens.fitted[memo] = camera
+        return { p in camera.project(p) ?? straight(p) }
+    }
+
+    /// The straight fit for the racket at `t`, taken round where its hand is (a real camera shows parts
+    /// nearer it bigger: matched closely there).
+    private func fixFit(_ raw: (SIMD3<Double>) -> SIMD2<Double>, _ clip: Clip, at t: Double) -> PictureFit {
+        guard let index = fixing, let side = grips[index], let pose = pose(clip, at: t),
+              let wrist = pose.joints[side == .left ? .leftWrist : .rightWrist] else { return PictureFit(raw) }
+        let v = travel(clip, at: t)
+        return PictureFit(raw, at: SIMD3(wrist.x, wrist.y, wrist.z) + SIMD3(v.x, v.y, v.z))
     }
 
     private func loadFixPicture(_ clip: Clip, at t: Double) async {
