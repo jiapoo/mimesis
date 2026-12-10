@@ -1802,8 +1802,13 @@ struct EditTarget: Identifiable {
 }
 
 /// The sidebar's right edge: drag it to change the sidebar's width (240 to 480 points).
+/// A panel's edge, dragged to make it wider or narrower (its width kept by whoever owns it). `leading`:
+/// the panel's left edge (a panel on the right side, wider as it's dragged left).
 struct SidebarEdge: View {
     @Binding var width: Double
+    var range: ClosedRange<Double> = 240...480
+    var leading = false
+    var what = "the sidebar"
     @State private var from: Double?
 
     var body: some View {
@@ -1816,7 +1821,7 @@ struct SidebarEdge: View {
                     .onChanged { drag in
                         let start = from ?? width
                         from = start
-                        width = min(480, max(240, start + drag.translation.width))
+                        width = min(range.upperBound, max(range.lowerBound, start + (leading ? -1 : 1) * drag.translation.width))
                     }
                     .onEnded { _ in from = nil })
             #if os(macOS)
@@ -1824,6 +1829,6 @@ struct SidebarEdge: View {
                 if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
             }
             #endif
-            .help("Drag to make the sidebar wider or narrower")
+            .help("Drag to make \(what) wider or narrower")
     }
 }

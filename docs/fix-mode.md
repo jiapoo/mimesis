@@ -596,3 +596,19 @@ through the same camera, the body's rig, the racket as a solid in the hand.
 | 6 | The ball | later |
 | 7 | Wrist, forearm, custom grips, fingers as labels | later |
 | 8 | Blender round trip | later |
+
+## Editing the body on the video (2D first, then 3D)
+
+- **Edit on video** opens the **2D** view (the video alone); turning it off goes back to the layout
+  you had. **Views** has: side by side, stacked, video floating, 3D floating, two 3D views, 2D, 3D.
+- The dots start where the AI saw each joint on the picture. Drag only what's wrong. Nothing in 3D
+  moves while you edit (**Live 3D** on the editing bar turns a live preview on).
+- **Check the body** lists the stretches where the AI likely has a joint wrong: one lost for a
+  moment, or one that jumps. Click to go there.
+- **Make 3D** finishes the body and racket on the video if they're waiting, then makes the 3D:
+  each joint moves only as far as you moved its dot from the AI's (a dot you left alone changes
+  nothing); the rest is as the AI had it.
+- The racket is always put in the hand. On a body you've set by hand it fits that body: the wrist
+  bends within its range, the elbow swings 25° at most, and the racket takes the rest of the turn.
+- Joint names sit on dark labels, sharp at any zoom. The Fix and reel panels resize by dragging
+  their left edge. The top bar wraps instead of running under the Fix panel.

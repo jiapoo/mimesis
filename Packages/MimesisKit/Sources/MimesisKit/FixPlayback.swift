@@ -175,7 +175,7 @@ final class FixLiveCache {
 
 /// How the videos and the 3D share the space (the Views button).
 enum StageLayout: String, CaseIterable {
-    case side, stacked, videoFloat, stageFloat, twoViews
+    case side, stacked, videoFloat, stageFloat, twoViews, only2D, only3D
 
     var name: String {
         switch self {
@@ -184,6 +184,8 @@ enum StageLayout: String, CaseIterable {
         case .videoFloat: "Video floating"
         case .stageFloat: "3D floating"
         case .twoViews: "Two 3D views"
+        case .only2D: "2D"
+        case .only3D: "3D"
         }
     }
     var icon: String {
@@ -193,6 +195,8 @@ enum StageLayout: String, CaseIterable {
         case .videoFloat: "pip"
         case .stageFloat: "rectangle.inset.topright.filled"
         case .twoViews: "square.split.2x1"
+        case .only2D: "film"
+        case .only3D: "cube"
         }
     }
     var said: String {
@@ -202,6 +206,55 @@ enum StageLayout: String, CaseIterable {
         case .videoFloat: "The video in a window over the 3D: drag it by its bar, size it by its corner."
         case .stageFloat: "The video fills the space, the 3D in a window over it: drag it by its bar, size it by its corner."
         case .twoViews: "Two views of the 3D side by side, each turned by itself; the video floats over them."
+        case .only2D: "Just the video, filling the space (Edit on video opens it; turning Edit on video off goes back)."
+        case .only3D: "Just the 3D, filling the space: no video."
+        }
+    }
+}
+
+/// Its views left to right, onto a new row when the next doesn't fit, each row against the right edge.
+struct WrapLayout: Layout {
+    var spacing: CGFloat = 6
+
+    private func rows(_ width: CGFloat, _ subviews: Subviews) -> [[(index: Int, size: CGSize)]] {
+        var rows: [[(index: Int, size: CGSize)]] = [[]], used: CGFloat = 0
+        for (i, view) in subviews.enumerated() {
+            let size = view.sizeThatFits(.unspecified)
+            if !rows[rows.count - 1].isEmpty && used + spacing + size.width > width {
+                rows.append([]); used = 0
+            }
+            used += (rows[rows.count - 1].isEmpty ? 0 : spacing) + size.width
+            rows[rows.count - 1].append((i, size))
+        }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let all = rows(width, subviews)
+        var widest: CGFloat = 0, height: CGFloat = 0
+        for row in all {
+            var w: CGFloat = 0, h: CGFloat = 0
+            for item in row { w += item.size.width; h = max(h, item.size.height) }
+            w += spacing * CGFloat(max(0, row.count - 1))
+            widest = max(widest, w)
+            height += h
+        }
+        height += spacing * CGFloat(max(0, all.count - 1))
+        return CGSize(width: min(width, widest), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(bounds.width, subviews) {
+            let tall = row.map(\.size.height).max() ?? 0
+            var x = bounds.maxX
+            for item in row.reversed() {
+                x -= item.size.width
+                subviews[item.index].place(at: CGPoint(x: x, y: y + (tall - item.size.height) / 2), proposal: ProposedViewSize(item.size))
+                x -= spacing
+            }
+            y += tall + spacing
         }
     }
 }

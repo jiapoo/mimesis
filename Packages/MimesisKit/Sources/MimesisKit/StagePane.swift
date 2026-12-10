@@ -93,6 +93,12 @@ struct StagePane: View {
     @State private var fixTrailRun = 0
     /// A key being dragged on the stage: its frame, where it was when the drag started.
     @State private var fixKeyDrag: (time: Double, placed: RacketPlacement)?
+    /// The Keys and Points lists' rows scrolled to (each list by itself: scrolling to a row with
+    /// `scrollTo` moved the panel and the whole window too, up under the title bar).
+    @State private var fixKeysScrolled: Double?
+    /// The Fix and reel panels' widths, as dragged by their left edges (kept between runs).
+    @AppStorage("fixPanelWidth") private var fixPanelWidth = 372.0
+    @State private var fixPointsScrolled: Double?
     /// Heads on video: the racket's head put right in the picture itself, frame by frame (the 3D off),
     /// nothing worked out until Apply.
     @State private var fixHeadEditing = false
@@ -138,6 +144,8 @@ struct StagePane: View {
     @State private var fixBodyTurn: (joint: String, angle: Float)?
     /// The joints' names by their dots on the video.
     @AppStorage("fixBodyNames") private var fixBodyNames = true
+    /// Editing on the video, the 3D worked out at once from what's drawn (off: the 3D waits for Make 3D).
+    @AppStorage("fixLive3D") private var fixLive3D = false
     /// The body on the picture at each frame between its 2D keys, as Finish last worked it out.
     @State private var fixBodyBetween: [Double: [String: SIMD2<Float>]] = [:]
     /// The handle last taken (the arrow keys nudge it).
@@ -183,6 +191,9 @@ struct StagePane: View {
     /// floating over it, the 3D floating over the video, or two views of the 3D (the video floating).
     @AppStorage("stageLayout") private var stageLayout = StageLayout.side
     @State private var showsLayouts = false
+    /// The layout before Edit on video opened Only 2D: back to it when editing's done.
+    @State private var layoutBeforeEdit: StageLayout?
+    @AppStorage("reelPanelWidth") private var reelPanelWidth = 340.0
     /// The 3D floating over the video: where and how big ("x y w h"), and while it's dragged.
     @AppStorage("stageWindowFrame") private var stageWindowFrame = ""
     @State private var stageWindowDrag: CGRect?
@@ -331,7 +342,8 @@ struct StagePane: View {
                               export: reelExport(clip, index: index),
                               exporting: exporting != nil,
                               chosenStep: $reelStep, chosenMark: $reelMark, look: $look)
-                        .frame(width: wide ? 340 : nil, height: wide ? nil : outer.size.height * 0.45)
+                        .frame(width: wide ? reelPanelWidth : nil, height: wide ? nil : outer.size.height * 0.45)
+                        .overlay(alignment: .leading) { if wide { SidebarEdge(width: $reelPanelWidth, range: 300...640, leading: true, what: "the reel panel") } }
                 } else {
                     stages
                 }
@@ -448,6 +460,12 @@ struct StagePane: View {
                             videoSplit(items, main: stageDecorated(main), stack: stageLayout == .stacked)
                         } else if showsVideo && stageLayout == .stageFloat {
                             stageWindow(items)
+                        } else if showsVideo && stageLayout == .only2D {
+                            GeometryReader { g in
+                                videosFilling(items, in: g.size, across: g.size.width > g.size.height * 1.4)
+                                    .overlay(alignment: .topTrailing) { controls2D.padding(10) }
+                                    .overlay { status }
+                            }
                         } else {
                             stageDecorated(main)
                         }
@@ -467,6 +485,16 @@ struct StagePane: View {
         }
         // (The keys only change the frames between them: the path drawn again, nothing worked out again.)
         .onChange(of: fixKeysState) { _, _ in fixRetrail() }
+        // Edit on video: the video alone (Only 2D), the layout before it back when editing's done.
+        .onChange(of: fixHeadEditing) { _, editing in
+            if editing {
+                if stageLayout != .only2D { layoutBeforeEdit = stageLayout }
+                withAnimation(.easeOut(duration: 0.2)) { stageLayout = .only2D }
+            } else if let before = layoutBeforeEdit {
+                withAnimation(.easeOut(duration: 0.2)) { stageLayout = before }
+                layoutBeforeEdit = nil
+            }
+        }
         // Editing on the video: ⌘Z and ⇧⌘Z take its steps first (then the history's).
         .alert(fixAskTitle, isPresented: Binding(get: { fixAsk != nil }, set: { if !$0 { fixAsk = nil } })) {
             Button(fixAskButton, role: .destructive) {
@@ -1544,7 +1572,8 @@ struct StagePane: View {
                 .background(Color.black)
                 Color.clear.frame(height: Self.timelineInset + 28).allowsHitTesting(false)
             }
-            .frame(width: 372)
+            .frame(width: fixPanelWidth)
+            .overlay(alignment: .leading) { SidebarEdge(width: $fixPanelWidth, range: 320...720, leading: true, what: "the Fix panel") }
         }
         #endif
     }
@@ -2013,19 +2042,11 @@ struct StagePane: View {
             var edits = clip.edits(at: t)
             if !marks.isEmpty, let solved = fixBodyFrame(clip, at: t, marks: marks, before: clip.userLayers.edits(at: t)) { edits = solved.edits }
             var placed: RacketPlacement?
-            // The racket on the body as turned onto its marks (not as it was): so the handle drawn at the
-            // hand is in the hand in 3D too. Then the hand brought onto the handle, unless its wrist or
-            // elbow is marked (yours).
+            // The racket on the body as turned onto its marks (not as it was), pointing as drawn. The body
+            // is never pulled to it: the racket's put in the hand (wherever the body has it), so a body set
+            // by hand stays as set.
             if clip.showsFoundRacket, let rig, let fit = rig.1 ?? fixPictureFit(clip, at: t) {
                 placed = fixRigPlacement(clip, rig.0, fit: fit, at: t, edits: edits)
-                if let p = placed, let index = fixing, let side = grips[index], let character = BodyCharacter.mannequin, let pose = pose(clip, at: t) {
-                    let wrist: BodyJoint = side == .left ? .leftWrist : .rightWrist, elbow: BodyJoint = side == .left ? .leftElbow : .rightElbow
-                    if marks[wrist.rawValue] == nil && marks[elbow.rawValue] == nil,
-                       let (reached, held) = character.handToRacket(pose, side: side, hold: clip.hold, placed: p, edits: edits) {
-                        for (name, turn) in reached { edits[name] = turn }
-                        placed = held
-                    }
-                }
             }
             if placed == nil, clip.showsFoundRacket, !clip.foundRacket.isEmpty { placed = RacketPlacement.at(t, keys: clip.foundRacket) }
             fixLive.key = key; fixLive.edits = edits; fixLive.placed = placed
@@ -2568,10 +2589,11 @@ struct StagePane: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             // (A fixed height, scrolled: the panel stays the same size however many keys.)
-            ScrollViewReader { reader in
+            do {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(fixKeyRows(clip), id: \.time) { row in
+                      VStack(alignment: .leading, spacing: 4) {
                         fixKeyRow(clip, row, rows: fixKeyRows(clip))
                         // How the racket goes on the video from this 2D key to the next.
                         let keys2D = fix2DKeys(clip)
@@ -2619,12 +2641,16 @@ struct StagePane: View {
                             .padding(.leading, 14)
                             .padding(.trailing, 6)
                         }
+                      }
+                      .id(row.time)
                     }
                     }
+                    .scrollTargetLayout()
                 }
+                .scrollPosition(id: $fixKeysScrolled, anchor: .center)
                 .frame(height: fixKeyRows(clip).isEmpty ? 0 : 260)
                 .onChange(of: fixKeyRows(clip).first { abs($0.time - fixTime(clip)) < half }?.time) { _, at in
-                    if let at { withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(at, anchor: .center) } }
+                    if let at { withAnimation(.easeOut(duration: 0.15)) { fixKeysScrolled = at } }
                 }
             }
         }
@@ -3186,7 +3212,7 @@ struct StagePane: View {
             if times.isEmpty {
                 Text("None along the path shown.").font(.caption2).foregroundStyle(Theme.secondary)
             } else {
-                ScrollViewReader { reader in
+                do {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
                             ForEach(times, id: \.self) { time in
@@ -3225,10 +3251,12 @@ struct StagePane: View {
                                 .id(time)
                             }
                         }
+                        .scrollTargetLayout()
                     }
+                    .scrollPosition(id: $fixPointsScrolled, anchor: .center)
                     .frame(maxHeight: 180)
                     .onChange(of: times.first(where: { abs($0 - t) < half })) { _, now in
-                        if let now { withAnimation(.snappy) { reader.scrollTo(now, anchor: .center) } }
+                        if let now { withAnimation(.snappy) { fixPointsScrolled = now } }
                     }
                     // ↑ and ↓: the point before or after the frame shown, chosen with its gizmo.
                     .background {
@@ -3263,6 +3291,80 @@ struct StagePane: View {
     private func fixSeenBody(_ clip: Clip, _ t: Double) -> [String: SIMD2<Float>] {
         let half = halfFrame(clip)
         return clip.racketSeen.filter { abs($0.time - t) < half }.min { abs($0.time - t) < abs($1.time - t) }?.body ?? [:]
+    }
+
+    /// Where the AI's joints on the picture are likely wrong, to look at first, as stretches of frames: a
+    /// joint it lost for a moment (seen just before and after), or one that jumps away from where it was
+    /// either side (more than an eighth of the body's height, while those two agree). Frames you've marked
+    /// left out.
+    private func fixBodyChecks(_ clip: Clip) -> [(time: Double, end: Double, joints: [BodyJoint], lost: Bool)] {
+        let half = halfFrame(clip)
+        let seen = clip.racketSeen.filter { $0.body != nil }.sorted { $0.time < $1.time }
+        guard seen.count >= 3 else { return [] }
+        var flagged: [(time: Double, joints: Set<BodyJoint>, lost: Bool)] = []
+        for i in 1..<(seen.count - 1) {
+            let t = seen[i].time
+            guard t >= clip.trimStart - half, t <= clip.end + half, !clip.bodyDrafts.keys.contains(where: { abs($0 - t) < half }) else { continue }
+            let body = seen[i].body ?? [:], before = seen[i - 1].body ?? [:], after = seen[i + 1].body ?? [:]
+            let ys = body.values.map(\.y)
+            let tall = max(40, (ys.max() ?? 0) - (ys.min() ?? 0))
+            var joints: Set<BodyJoint> = [], lost = false
+            for m in Self.markable {
+                let name = m.joint.rawValue
+                guard let a = before[name], let b = after[name] else { continue }
+                guard let q = body[name] else { joints.insert(m.joint); lost = true; continue }
+                if simd_distance(q, (a + b) / 2) > tall / 8 && simd_distance(a, b) < tall / 6 { joints.insert(m.joint) }
+            }
+            if !joints.isEmpty { flagged.append((t, joints, lost)) }
+        }
+        // (Frames a few apart run together into one stretch.)
+        var out: [(time: Double, end: Double, joints: [BodyJoint], lost: Bool)] = []
+        var run: (time: Double, end: Double, joints: Set<BodyJoint>, lost: Bool)?
+        for f in flagged {
+            if var r = run, f.time - r.end < 0.1 {
+                r.end = f.time; r.joints.formUnion(f.joints); r.lost = r.lost || f.lost; run = r
+            } else {
+                if let r = run { out.append((r.time, r.end, Self.markable.map(\.joint).filter(r.joints.contains), r.lost)) }
+                run = (f.time, f.time, f.joints, f.lost)
+            }
+        }
+        if let r = run { out.append((r.time, r.end, Self.markable.map(\.joint).filter(r.joints.contains), r.lost)) }
+        return out
+    }
+
+    /// The stretches to check, each to go to (its joints in question named).
+    @ViewBuilder private func fixBodyCheckList(_ clip: Clip, _ checks: [(time: Double, end: Double, joints: [BodyJoint], lost: Bool)]) -> some View {
+        let t = fixTime(clip), half = halfFrame(clip)
+        if checks.isEmpty {
+            Text("The AI saw every joint smoothly on the frames you haven't marked. Still look over the swing on the video.")
+                .font(.caption2).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("Where the AI may have joints wrong: one lost for a moment, or one that jumps. Click to go there, drag what's wrong; a frame drops off once you've marked it.")
+                .font(.caption2).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(checks, id: \.time) { check in
+                        Button { fixSeek(clip, to: check.time) } label: {
+                            HStack(spacing: 6) {
+                                Circle().fill(check.lost ? Color.red : Color.orange).frame(width: 6, height: 6)
+                                Text(check.end - check.time < half ? String(format: "%.2f s", check.time) : String(format: "%.2f–%.2f s", check.time, check.end))
+                                    .font(.caption.monospacedDigit())
+                                Text(check.joints.prefix(3).map { Self.jointShort($0) }.joined(separator: ", ") + (check.joints.count > 3 ? " +\(check.joints.count - 3)" : "")
+                                     + (check.lost ? " · lost" : " · jumps"))
+                                    .font(.caption2).foregroundStyle(Theme.secondary).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(t > check.time - half && t < check.end + half ? Theme.accent.opacity(0.25) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Go to the start of this stretch to check the joints there on the video.")
+                    }
+                }
+            }
+            .frame(maxHeight: 180)
+        }
     }
 
     /// A joint marked on the video at `t` (nil: unmarked), kept as put.
@@ -3313,7 +3415,8 @@ struct StagePane: View {
             let places = character.places(pose, grip: side, hold: clip.hold, edits: edits)
             let still: [String: SIMD2<Float>] = Dictionary(uniqueKeysWithValues: Self.markable.compactMap { m -> (String, SIMD2<Float>)? in
                 let name = m.joint.rawValue
-                if let q = marks[name] ?? between[name] { return (name, q) }
+                // (Yours; else worked out between yours; else where the AI saw it: what you put right.)
+                if let q = marks[name] ?? between[name] ?? seen[name] { return (name, q) }
                 guard let p = places[m.skeleton] else { return nil }
                 let q = raw(SIMD3<Double>(p + by))
                 return (name, SIMD2(Float(q.x), Float(q.y)))
@@ -3341,7 +3444,11 @@ struct StagePane: View {
                 let picture = { (p: CGPoint) -> SIMD2<Float> in SIMD2(Float((p.x - ox) / scale), Float(-(p.y - oy) / scale)) }
                 let unit = 1 / max(1, zoom)
                 ZStack {
+                    // (Drawn as big as it's zoomed to, then shrunk back: the video's zoom then enlarges it
+                    // to its own size, so the names and lines stay sharp instead of a small drawing blown up.)
+                    let sharp = max(1, zoom)
                     Canvas { context, _ in
+                        context.scaleBy(x: sharp, y: sharp)
                         // The bones, and the AI's joints as rings.
                         var bones: [(String, String)] = Self.markable.compactMap { m in m.from.map { (m.joint.rawValue, $0.rawValue) } }
                         bones.append((BodyJoint.leftHip.rawValue, BodyJoint.rightHip.rawValue))
@@ -3361,19 +3468,23 @@ struct StagePane: View {
                             let p = view(q)
                             let chosen = m.joint == picked
                             let words = chosen ? Self.jointWords(m.joint) : Self.jointShort(m.joint)
-                            let font = Font.system(size: (chosen ? 14 : 12) * unit, weight: .heavy, design: .rounded)
+                            let font = Font.system(size: (chosen ? 13 : 11) * unit, weight: .semibold)
                             let right = !m.joint.rawValue.hasPrefix("left")
                             let at = CGPoint(x: p.x + (right ? 10 : -10) * unit, y: p.y - 8 * unit)
-                            // (Outlined in black, so it reads over any picture.)
-                            let outline = context.resolve(Text(words).font(font).foregroundStyle(Color.black))
-                            let r = 1.6 * unit
-                            for k in 0..<12 {
-                                let a = Double(k) / 12 * 2 * .pi
-                                context.draw(outline, at: CGPoint(x: at.x + r * cos(a), y: at.y + r * sin(a)), anchor: right ? .leading : .trailing)
-                            }
-                            context.draw(Text(words).font(font).foregroundStyle(chosen ? Color.yellow : Color.white), at: at, anchor: right ? .leading : .trailing)
+                            // (On a dark label of its own, so it reads sharp over any picture: no soft outline.)
+                            let label = context.resolve(Text(words).font(font).foregroundStyle(chosen ? Color.yellow : Color.white))
+                            let size = label.measure(in: CGSize(width: 400, height: 100))
+                            let pad = CGSize(width: 4 * unit, height: 1.5 * unit)
+                            let box = CGRect(x: right ? at.x - pad.width : at.x - size.width - pad.width, y: at.y - size.height / 2 - pad.height,
+                                             width: size.width + 2 * pad.width, height: size.height + 2 * pad.height)
+                            context.fill(Path(roundedRect: box, cornerRadius: 4 * unit), with: .color(.black.opacity(0.78)))
+                            if chosen { context.stroke(Path(roundedRect: box, cornerRadius: 4 * unit), with: .color(.yellow), lineWidth: unit) }
+                            context.draw(label, at: at, anchor: right ? .leading : .trailing)
                         }
                     }
+                    .frame(width: box.width * sharp, height: box.height * sharp)
+                    .scaleEffect(1 / sharp, anchor: .topLeading)
+                    .frame(width: box.width, height: box.height, alignment: .topLeading)
                     .allowsHitTesting(false)
                     ForEach(Self.markable, id: \.joint) { m in
                         let name = m.joint.rawValue
@@ -3537,12 +3648,13 @@ struct StagePane: View {
             if fixVideoBody {
                 let marks = clip.bodyDrafts.first { abs($0.key - t) < half }?.value ?? [:]
                 let between = fixBodyBetween.first { abs($0.key - t) < half }?.value ?? [:]
+                let seen = fixSeenBody(clip, t)
                 var places: [String: SIMD3<Float>] = [:]
                 if let character, let pose = pose(clip, at: t) { places = character.places(pose, grip: side, hold: clip.hold, edits: clip.edits(at: t)) }
                 let v = travel(clip, at: t), by = SIMD3<Float>(Float(v.x), Float(v.y), Float(v.z))
                 for m in Self.markable {
                     let name = m.joint.rawValue
-                    if let q = marks[name] ?? between[name] { frame.body[name] = q; continue }
+                    if let q = marks[name] ?? between[name] ?? seen[name] { frame.body[name] = q; continue }
                     if let raw, let p = places[m.skeleton] { let q = raw(SIMD3<Double>(p + by)); frame.body[name] = SIMD2(Float(q.x), Float(q.y)) }
                 }
                 frame.bodyKey = !marks.isEmpty
@@ -3667,18 +3779,12 @@ struct StagePane: View {
             Self.fixLog.error("Finish: the racket at \(u, format: .fixed(precision: 3)) s can't be turned in the hand that way")
             return nil
         }
-        // (From the hand: moved off it only as far as the drawn handle is from the hand on the picture.)
-        var lift = SIMD3<Float>.zero
-        var placed = RacketPlacement(turn: turn, size: base.size, lift: lift)
-        for _ in 0..<5 {
-            guard let at = character.racketHead(pose, side: side, hold: hold, placed: placed, edits: edits, clear: true, around: around) else { break }
-            let missGrip = rig.grip - fit.point(at.grip + by)
-            if simd_length(missGrip) < 0.5 { break }
-            // (The hand's place put right by moving the racket from it.)
-            lift += fit.lifted(missGrip)
-            placed = RacketPlacement(turn: turn, size: base.size, lift: lift)
-        }
-        return placed
+        // In the hand, always: pointing as drawn, held where the hand is. (Moving it off the hand to where
+        // the drawn handle falls in 3D only followed the camera's fit, which misses by a hand's width or
+        // more: the racket floated off the hand, or the arm was pulled out to it. Where the hand is, the
+        // body marks say.)
+        _ = around; _ = by
+        return RacketPlacement(turn: turn, size: base.size, lift: .zero)
     }
 
     /// What's been put right at a frame and not applied yet.
@@ -3914,11 +4020,23 @@ struct StagePane: View {
         let v = travel(clip, at: u), by = SIMD3<Float>(Float(v.x), Float(v.y), Float(v.z))
         var e = before, flipped = false
         let order = Self.markable.filter { marks[$0.joint.rawValue] != nil && $0.joint != .leftHip && $0.joint != .rightHip }
+        // Each joint moved only as far as you moved its dot from where the AI saw it on the picture: a dot
+        // left where the AI put it leaves the joint where the 3D has it. (Not to the mark through the 3D's
+        // camera, which misses by a hand's width or more: every joint was dragged by the camera's error,
+        // the posture bent though you'd hardly moved a thing.) Where the AI saw nothing: to the mark.
+        let seen = fixSeenBody(clip, u)
+        var targets: [String: SIMD3<Float>] = [:], moves: [String: SIMD2<Float>] = [:]
+        for m in order {
+            let name = m.joint.rawValue
+            guard let mark = marks[name], let at = character.place(of: m.skeleton, pose, grip: side, hold: hold, edits: before) else { continue }
+            let local = PictureFit(raw, at: SIMD3<Double>(at + by))
+            let move = seen[name].map { mark - $0 } ?? (mark - local.point(at + by))
+            moves[name] = move
+            targets[name] = simd_length(move) < 1.5 ? at : at + local.lifted(move)
+        }
         for _ in 0..<3 {
             for m in order {
-                guard let mark = marks[m.joint.rawValue], let at = character.place(of: m.skeleton, pose, grip: side, hold: hold, edits: e) else { continue }
-                let local = PictureFit(raw, at: SIMD3<Double>(at + by))
-                let target = at + local.lifted(mark - local.point(at + by))
+                guard let target = targets[m.joint.rawValue] else { continue }
                 e = character.swing(m.skeleton, to: target, pose, grip: side, hold: hold, edits: e) ?? e
             }
         }
@@ -3943,12 +4061,13 @@ struct StagePane: View {
                   let now = character.place(of: foot, pose, grip: side, hold: hold, edits: e), simd_distance(was, now) > 0.005 else { continue }
             e = character.moveJoint(foot, to: was, pose, grip: side, hold: hold, edits: e) ?? e
         }
-        // How far the joints land from their marks.
+        // How far the joints moved on the picture from how far you moved their dots.
         var worst: Float = 0
-        for m in Self.markable {
-            guard let mark = marks[m.joint.rawValue], let at = character.place(of: m.skeleton, pose, grip: side, hold: hold, edits: e) else { continue }
-            let q = raw(SIMD3<Double>(at + by))
-            worst = max(worst, simd_distance(SIMD2(Float(q.x), Float(q.y)), mark))
+        for m in order {
+            guard let move = moves[m.joint.rawValue], let was = character.place(of: m.skeleton, pose, grip: side, hold: hold, edits: before),
+                  let at = character.place(of: m.skeleton, pose, grip: side, hold: hold, edits: e) else { continue }
+            let a = raw(SIMD3<Double>(was + by)), b = raw(SIMD3<Double>(at + by))
+            worst = max(worst, simd_distance(SIMD2(Float(b.x - a.x), Float(b.y - a.y)), move))
         }
         return (e, flipped, worst)
     }
@@ -3982,7 +4101,12 @@ struct StagePane: View {
             // (The racket hand's wrist or elbow marked on the video here: the body's put there, kept.)
             let wrist: BodyJoint = side == .left ? .leftWrist : .rightWrist, elbow: BodyJoint = side == .left ? .leftElbow : .rightElbow
             let marked = clip.bodyDrafts.first { abs($0.key - u) < half }.map { $0.value[wrist.rawValue] != nil || $0.value[elbow.rawValue] != nil } ?? false
-            if setByHand || marked { yours.append(u); continue }
+            // (Yours: the arm stays, the racket put in its hand.)
+            if setByHand || marked {
+                yours.append(u)
+                if simd_length(key.offset) > 0.002 { keys[k] = RacketKey(time: key.time, turn: key.quaternion, size: key.size, lift: .zero) }
+                continue
+            }
             let edits = clip.edits(at: u)
             guard let (reached, held) = character.handToRacket(pose, side: side, hold: hold, placed: placed, edits: edits) else { continue }
             for name in arm {
@@ -4056,7 +4180,9 @@ struct StagePane: View {
     private func fixFinishRow(_ clip: Clip) -> some View {
         let racketWaiting = fixChanged(clip, since: clip.fix2DDone), bodyWaiting = fixBodyChanged(clip, since: clip.fix2DBodyDone)
         let waiting3D = fix3DWaiting(clip)
-        return HStack(spacing: 6) {
+        // (On one line where the panel's wide enough, else Make 3D under the two Finish buttons: never
+        // wider than the panel.)
+        @ViewBuilder func finishes() -> some View {
             Button { fixFinishRacket(clip) } label: {
                 Label(racketWaiting == 0 ? "Racket finished" : "Finish racket \(racketWaiting)", systemImage: "tennis.racket")
             }
@@ -4073,13 +4199,22 @@ struct StagePane: View {
             .disabled(clip.bodyDrafts.isEmpty)
             .keyboardShortcut(.return, modifiers: [.command, .option])
             .help("Finish body (⌥⌘↩), in 2D: the joints worked out on the video at the frames between your body marks. Your marks stay just as put; nothing in 3D changes.")
+        }
+        @ViewBuilder func make() -> some View {
             Button { fixMake3D(clip) } label: { Label(waiting3D == 0 ? "3D made" : "Make 3D", systemImage: "cube") }
                 .buttonStyle(ChipStyle(active: waiting3D > 0))
                 .fixedSize()
                 .disabled(fix2DKeys(clip).isEmpty && clip.bodyDrafts.isEmpty && clip.userLayers.hashValue == fixBodyStamp)
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
-                .help("Make 3D (⇧⌘↩): the 3D from your 2D keys, the body onto its marks, the racket in the hand as drawn, the hand on the handle. Your 2D keys stay as drawn, and what you set in 3D yourself is kept.")
+                .help("Make 3D (⇧⌘↩): the 3D from your 2D keys, the body onto its marks, the racket in the hand as drawn. Your 2D keys stay as drawn, and what you set in 3D yourself is kept.")
             if fixWorking { ProgressView().controlSize(.mini) }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { finishes(); make() }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) { finishes() }
+                HStack(spacing: 6) { make() }
+            }
         }
     }
 
@@ -4118,6 +4253,10 @@ struct StagePane: View {
     }
 
     private func fixMake3D(_ clip: Clip) {
+        // One go: the body and the racket finished on the video first where they're waiting (the frames
+        // between your keys worked out), then the 3D from all of it.
+        if fixBodyChanged(clip, since: clip.fix2DBodyDone) > 0, !clip.bodyDrafts.isEmpty { fixFinishBody(clip, quiet: true) }
+        if fixChanged(clip, since: clip.fix2DDone) > 0, !fix2DKeys(clip).isEmpty { fixFinishRacket(clip, quiet: true) }
         let frames = fix2DKeys(clip).count, bodyChanged = clip.userLayers.hashValue != fixBodyStamp
         fixMissed = []
         fixKept3D = []
@@ -4140,7 +4279,7 @@ struct StagePane: View {
         var said = ["Made 3D from \(frames - missed.count - kept.count) of your \(frames) 2D keys (they stay as drawn)"]
         if !kept.isEmpty { said.append("your 3D key\(kept.count == 1 ? "" : "s") at " + kept.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + " kept") }
         if !missed.isEmpty { said.append("\(missed.count) couldn't be placed in the hand (" + missed.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + ")") }
-        if body.frames > 0 { said.append(String(format: "the body put on your marks at %d frame%@ (within %.0f px)", body.frames, body.frames == 1 ? "" : "s", clip.fix3DBodyError.values.max() ?? 0)) }
+        if body.frames > 0 { said.append(String(format: "the body moved as you moved its dots at %d frame%@ (within %.0f px), the rest as the AI had it", body.frames, body.frames == 1 ? "" : "s", clip.fix3DBodyError.values.max() ?? 0)) }
         if !body.flipped.isEmpty { said.append("an elbow or knee would have bent the wrong way at " + body.flipped.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + ": left as it was") }
         if body.hips > 0 { said.append("hips marked but not moved yet") }
         if hands.moved > 0 { said.append("the hand brought onto the handle at \(hands.moved)") }
@@ -4690,7 +4829,10 @@ struct StagePane: View {
                     .help(fixBodyNames ? "Hide the joints' names by their dots (the chosen one's still shows)." : "Show each joint's name by its dot.")
             }
             Divider().frame(height: 14)
-
+            Button { fixLive3D.toggle() } label: { Text("Live 3D").font(.caption.weight(.semibold)).fixedSize() }
+                .buttonStyle(ChipStyle(active: fixLive3D))
+                .help(fixLive3D ? "Stop working the 3D out as you draw: it waits for Make 3D (your edits on the video change nothing in 3D till then)."
+                                : "Work the 3D out at once from what you draw on the video (a preview: Make 3D makes it). Off, the 3D stays as it is while you edit.")
             Divider().frame(height: 14)
             Button { fixRigShowsRacket.toggle() } label: {
                 Label(fixRigShowsRacket ? "Racket" : "Path only", systemImage: fixRigShowsRacket ? "tennis.racket" : "point.topleft.down.to.point.bottomright.curvepath")
@@ -5087,6 +5229,10 @@ struct StagePane: View {
             }
             fixSection("Keys", summary: "\(fixKeyRows(clip).count)") {
             fixKeys(clip)
+            }
+            let checks = fixBodyChecks(clip)
+            fixSection("Check the body", summary: checks.isEmpty ? "all seen" : "\(checks.count) to look at") {
+            fixBodyCheckList(clip, checks)
             }
             fixSection("Body", summary: clip.bodySmooth == 0 ? "" : "smoothed ×\(clip.bodySmooth)") {
             Text("Joints").font(.callout.weight(.semibold))
@@ -6916,8 +7062,11 @@ struct StagePane: View {
             // (Turned by the rings as they're dragged: at once, before it's worked out again.)
             if fixing == items[at].index, let preview = fixPreview, abs(preview.time - t) < 0.02 { figure.placed = preview.placed }
             // Editing on the video: what's drawn there worked in at once.
-            if fixing == items[at].index, fixHeadEditing { fixLiveApply(&figure, clip) }
+            // (Only with Live 3D on: by itself the 3D waits for Make 3D, so editing never bends it.)
+            if fixing == items[at].index, fixHeadEditing, fixLive3D { fixLiveApply(&figure, clip) }
             #endif
+            // (A body set by hand kept as set, the racket fitted to it.)
+            figure.placed?.keepsBody = clip.keepsBody
             // A racket only once there's one: found in the video (and shown) or set by hand; or while it's
             // being set by hand, starting from the grip's. Before that the hand grips an empty handle.
             if figure.placed == nil { figure.racket = nil }
@@ -6983,16 +7132,47 @@ struct StagePane: View {
     /// The views on the left, the options on the right: with their names where there's room, as icons
     /// where there isn't.
     private var controls: some View {
+        // (Named where there's room, else icons; narrower still (the Fix panel open beside it): wrapped onto
+        // more rows within the stage, never running on under the panel.)
         ViewThatFits(in: .horizontal) {
             controlRow(named: true)
             controlRow(named: false)
+            controlWrapped
         }
         .foregroundStyle(.white)
     }
 
     private func controlRow(named: Bool) -> some View {
         HStack(spacing: 6) {
-            HStack(spacing: 2) {
+            viewPicker
+            Spacer(minLength: 0)
+            controlButtons(named: named)
+        }
+    }
+
+    /// The bar wrapped: the views on top, the buttons on as many rows under it as they need (right-aligned),
+    /// where even the icons don't fit on one line (the Fix panel open beside a narrow stage).
+    private var controlWrapped: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            HStack { viewPicker; Spacer(minLength: 0) }
+            WrapLayout(spacing: 6) { controlButtons(named: false) }
+        }
+    }
+
+    /// The bar over the video alone (2D): its buttons, without the 3D's front-side-top views, at the right
+    /// (clear of the editing panel, at the top left); wrapped where they don't fit on a line.
+    private var controls2D: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { controlButtons(named: true) }
+            HStack(spacing: 6) { controlButtons(named: false) }
+            WrapLayout(spacing: 6) { controlButtons(named: false) }
+        }
+        .foregroundStyle(.white)
+    }
+
+    /// Front, side, behind, top, ¾.
+    private var viewPicker: some View {
+        HStack(spacing: 2) {
                 view("Front", .front)
                 view("Side", .side)
                 view("Behind", .behind)
@@ -7002,7 +7182,10 @@ struct StagePane: View {
             .padding(2)
             .background(Color.black.opacity(0.45), in: Capsule())
             .fixedSize()
-            Spacer(minLength: 0)
+    }
+
+    /// The bar's buttons, named or as icons.
+    @ViewBuilder private func controlButtons(named: Bool) -> some View {
             #if os(iOS)
             Button { slides.toggle() } label: { Label(named ? "Slide" : "", systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
                 .buttonStyle(ChipStyle(active: slides))
@@ -7120,7 +7303,6 @@ struct StagePane: View {
                                     : "Show the racket found in the video (what you set by hand shows over it).")
                 }
             }
-        }
     }
 
     private func view(_ name: String, _ preset: StageCamera) -> some View {

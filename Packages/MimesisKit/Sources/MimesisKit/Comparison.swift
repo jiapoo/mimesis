@@ -118,9 +118,15 @@ public final class Clip {
     /// The racket at `time`: as set by hand where a layer sets it, else as found in the video (while
     /// that shows), else nil (as the grip holds it).
     func racket(at time: Double) -> RacketPlacement? {
-        if let set = layers.racket(at: time) { return set }
-        guard showsFoundRacket, !foundRacket.isEmpty else { return nil }
-        return RacketPlacement.at(time, keys: foundRacket)
+        var placed = layers.racket(at: time) ?? (showsFoundRacket && !foundRacket.isEmpty ? RacketPlacement.at(time, keys: foundRacket) : nil)
+        placed?.keepsBody = keepsBody
+        return placed
+    }
+
+    /// The body's been set by hand (marked on the video, or joints set in 3D): a racket's put in its hand
+    /// as the body has it, the arm moved no more than a touch to hold it (`RacketPlacement.keepsBody`).
+    var keepsBody: Bool {
+        !bodyDrafts.isEmpty || userLayers.contains { !$0.joints.isEmpty || !$0.spans.isEmpty }
     }
     public var showsSkeleton = false
     /// The video this clip showed before it was edited (turned, cropped, trimmed), to go back to.
