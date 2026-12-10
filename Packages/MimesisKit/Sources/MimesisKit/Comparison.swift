@@ -31,6 +31,9 @@ public final class Clip {
     var fixUnsure: [Double] = []
     /// Frames whose racket's been put right on the video and not applied yet (Fix mode; not kept).
     var fixDrafts: [Double] = []
+    /// The frames with joints set by hand when the racket was last worked out with the body (Fix's
+    /// Update): others are new since (not kept).
+    var fixBodyDone: [Double] = []
     /// How the racket is held in 3D: the grip, how the hand holds on, and finger joints set by hand.
     /// Kept in the project apart from the movement (`StoredAdjustments`).
     var hold = HandGrip()
@@ -52,7 +55,15 @@ public final class Clip {
     var detectedRacket: [RacketKey] = [] { didSet { combineRacket() } }
     /// The racket's keys set by hand (Fix mode), as in an animation: the frames between computed from
     /// what was detected (`RacketKey.combined`).
-    var racketKeys: [RacketKey] = [] { didSet { combineRacket() } }
+    var racketKeys: [RacketKey] = [] {
+        didSet {
+            // (A new key's stretch to the next goes smoothly, unless it's set to follow what was detected.)
+            let added = racketKeys.map(\.time).filter { t in !oldValue.contains { abs($0.time - t) < 1e-6 } && !racketSmoothFrom.contains { abs($0 - t) < 1e-6 } }
+            if !added.isEmpty { racketSmoothFrom = (racketSmoothFrom + added).sorted() } else { combineRacket() }
+        }
+    }
+    /// The keys made on the video (Fix's Edit on video), by their times: the rest were set in 3D.
+    var racketVideoKeys: [Double] = []
     /// The keys whose stretch to the next goes smoothly through the keys alone (not following what was detected).
     var racketSmoothFrom: [Double] = [] { didSet { combineRacket() } }
     /// Keys hidden (Fix mode's Keys list): kept to show again, but the path goes from the key before to

@@ -214,7 +214,8 @@ public final class ComparisonStore {
                                           span: clip.fixSpan.map { [$0.lowerBound, $0.upperBound] },
                                           userKeys: clip.racketKeys.isEmpty ? nil : clip.racketKeys,
                                           smoothFrom: clip.racketSmoothFrom.isEmpty ? nil : clip.racketSmoothFrom,
-                                          hiddenKeys: clip.racketHiddenKeys.isEmpty ? nil : clip.racketHiddenKeys)
+                                          hiddenKeys: clip.racketHiddenKeys.isEmpty ? nil : clip.racketHiddenKeys,
+                                          videoKeys: clip.racketVideoKeys.isEmpty ? nil : clip.racketVideoKeys)
                 if let data = try? ProjectSeal.seal(JSONEncoder().encode(stored)),
                    (try? data.write(to: target.appendingPathComponent(file), options: .atomic)) != nil {
                     kept.insert(file)
@@ -597,6 +598,7 @@ extension Clip {
             racketKeys = stored.userKeys ?? []
             racketSmoothFrom = stored.smoothFrom ?? []
             racketHiddenKeys = stored.hiddenKeys ?? []
+            racketVideoKeys = stored.videoKeys ?? []
             showsFoundRacket = stored.shown
             racketSeen = stored.seen ?? []
             racketMarks = stored.marks ?? []
@@ -694,6 +696,8 @@ struct StoredRacket: Codable {
     var smoothFrom: [Double]? = nil
     /// Keys hidden: kept to show again, left out of the path.
     var hiddenKeys: [RacketKey]? = nil
+    /// The keys made on the video, by their times.
+    var videoKeys: [Double]? = nil
 
     static func fileName(for video: String) -> String { video + ".racket.json" }
     /// The layer it went into before it had a file of its own.

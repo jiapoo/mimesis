@@ -1,6 +1,7 @@
 import Foundation
 import MotionKit
 import Testing
+import simd
 @testable import MimesisKit
 
 /// A reel's camera: which way round it goes, when it moves, and steps joined so they run on as one.
@@ -49,5 +50,19 @@ struct ReelCameraWayTests {
         // The first step's end turned: the ones joined on follow it.
         plan.steps[0].endCamera = ReelCamera(StageCamera(yaw: 1.1))
         #expect(abs(plan.startCamera(of: 2).yaw - 1.1) < 1e-9)
+    }
+}
+
+/// A new racket key's stretch to the next goes smoothly unless it's set to follow what was detected.
+@MainActor
+struct SmoothByDefaultTests {
+    @Test func newKeysGoSmoothly() {
+        let clip = Clip()
+        clip.racketKeys = [RacketKey(time: 1, turn: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), size: 1, lift: .zero)]
+        #expect(clip.racketSmoothFrom == [1])
+        // Set to follow what was detected: adding another key leaves it so.
+        clip.racketSmoothFrom = []
+        clip.racketKeys.append(RacketKey(time: 2, turn: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), size: 1, lift: .zero))
+        #expect(clip.racketSmoothFrom == [2])
     }
 }

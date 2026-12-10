@@ -320,80 +320,53 @@ struct Transport: View {
                         .position(x: x(t), y: 7)
                         .help("This frame has drawings: tap to go there")
                     }
-                    // Fix mode: the frames the solver's unsure of (orange ticks), and the frames put right by
-                    // hand (diamonds: drawn or chosen, accent; wrong, red; the strings twisted, a ring).
+                    // Fix mode: only what was set by hand, a row for each kind, stacked where a frame has more than
+                    // one: the racket put right on the video (orange diamonds, top), the racket set in 3D (yellow
+                    // triangles, middle), joints set (blue dots, bottom). Hollow: not worked in yet (Finish).
                     if let fix = comparison.clips.first(where: \.fixShown) {
                         let on = { (t: Double) -> Double in
                             fix === clip || !comparison.linked ? t : comparison.clipTime(clip, at: comparison.linkedTime(of: fix, at: t))
                         }
-                        ForEach(fix.fixUnsure.map(on).filter(inside), id: \.self) { t in
-                            Rectangle().fill(Color.orange).frame(width: 1.5, height: 9)
-                                .position(x: x(t), y: 9)
-                                .allowsHitTesting(false)
-                        }
-                        ForEach(Array(fix.racketMarks.enumerated()).filter { m in
-                            if case .smooth = m.element.kind { return false }
-                            return inside(on(m.element.time))
-                        }, id: \.offset) { _, mark in
-                            markButton(at: mark.time, clip: fix) {
-                                switch mark.kind {
-                                case .twist: Image(systemName: "circle").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.cyan)
-                                case .wrong: Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.red)
-                                default: Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(Color.white.opacity(0.8))
-                                }
-                            }
-                            .position(x: x(on(mark.time)), y: 7)
-                            .help({
-                                switch mark.kind {
-                                case .twist: return "The racket's strings turned here by hand: tap to go there"
-                                case .wrong: return "Marked not the racket here: tap to go there"
-                                case .aim: return "The racket drawn here: tap to go there"
-                                case .head: return "The racket's head shown here: tap to go there"
-                                case .choice: return "The racket's way chosen here: tap to go there"
-                                case .smooth: return "The racket smoothed from here to the next key"
-                                }
-                            }())
-                        }
-                    }
-                    // Fix mode: the racket's keys (bigger diamonds, the accent colour).
-                    if let fix = comparison.clips.first(where: \.fixShown) {
-                        let on = { (t: Double) -> Double in
-                            fix === clip || !comparison.linked ? t : comparison.clipTime(clip, at: comparison.linkedTime(of: fix, at: t))
-                        }
-                        // (Frames where only joints are set by hand in Fix: an outline diamond.)
+                        let near = { (list: [Double], t: Double) in list.contains { abs($0 - t) < 0.017 } }
+                        let video = fix.racketKeys.map(\.time).filter { near(fix.racketVideoKeys, $0) }
+                        let pending = fix.fixDrafts.filter { !near(video, $0) }
+                        let threeD = fix.racketKeys.map(\.time).filter { !near(fix.racketVideoKeys, $0) }
                         let bodyTimes: [Double] = {
                             var seen: [Double] = []
                             for layer in fix.layers where layer.on {
                                 for span in layer.spans where span.ownEnds {
-                                    for t in span.times where !fix.racketKeys.contains(where: { abs($0.time - t) < 0.017 }) && !seen.contains(where: { abs($0 - t) < 0.017 }) {
-                                        seen.append(t)
-                                    }
+                                    for t in span.times where !near(seen, t) { seen.append(t) }
                                 }
                             }
-                            return seen
+                            return seen.sorted()
                         }()
+                        ForEach(video.filter { inside(on($0)) }, id: \.self) { t in
+                            markButton(at: t, clip: fix) {
+                                Image(systemName: near(fix.fixDrafts, t) ? "diamond" : "diamond.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.orange)
+                            }
+                            .position(x: x(on(t)), y: 3)
+                            .help(near(fix.fixDrafts, t) ? "The racket put right on the video here, changed again and not updated: tap to go there" : "A key of the racket made on the video: tap to go there")
+                        }
+                        ForEach(pending.filter { inside(on($0)) }, id: \.self) { t in
+                            markButton(at: t, clip: fix) {
+                                Image(systemName: "diamond").font(.system(size: 7, weight: .bold)).foregroundStyle(Color.orange)
+                            }
+                            .position(x: x(on(t)), y: 3)
+                            .help("The racket put right on the video here, not updated yet: tap to go there")
+                        }
+                        ForEach(threeD.filter { inside(on($0)) }, id: \.self) { t in
+                            markButton(at: t, clip: fix) {
+                                Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Color.yellow)
+                            }
+                            .position(x: x(on(t)), y: 7.5)
+                            .help("A key of the racket set in 3D: tap to go there")
+                        }
                         ForEach(bodyTimes.filter { inside(on($0)) }, id: \.self) { t in
                             markButton(at: t, clip: fix) {
-                                Image(systemName: "diamond").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent)
+                                Image(systemName: near(fix.fixBodyDone, t) ? "circle.fill" : "circle").font(.system(size: 5, weight: .bold)).foregroundStyle(Color(red: 0.3, green: 0.6, blue: 1))
                             }
-                            .position(x: x(on(t)), y: 7)
-                            .help("Joints set by hand here (Fix): tap to go there")
-                        }
-                        // (Put right on the video, not applied yet: orange.)
-                        ForEach(fix.fixDrafts.filter { inside(on($0)) }, id: \.self) { t in
-                            markButton(at: t, clip: fix) {
-                                Image(systemName: "diamond.fill").font(.system(size: 10)).foregroundStyle(Color.orange)
-                            }
-                            .position(x: x(on(t)), y: 7)
-                            .help("The racket put right on the video here, not applied yet: tap to go there")
-                        }
-                        ForEach(fix.racketKeys.map(\.time).filter { inside(on($0)) }, id: \.self) { t in
-                            markButton(at: t, clip: fix) {
-                                Image(systemName: "diamond.fill").font(.system(size: 10)).foregroundStyle(Theme.accent)
-                                    .overlay(Image(systemName: "diamond").font(.system(size: 10)).foregroundStyle(.white.opacity(0.6)))
-                            }
-                            .position(x: x(on(t)), y: 7)
-                            .help("A key of the racket: tap to go there")
+                            .position(x: x(on(t)), y: 12)
+                            .help(near(fix.fixBodyDone, t) ? "Joints set by hand here: tap to go there" : "Joints set by hand here, not worked into the racket's path yet (Finish): tap to go there")
                         }
                     }
                     ForEach(Array(clip.syncs.enumerated()).filter { inside($0.element) }, id: \.offset) { index, t in

@@ -274,6 +274,28 @@ Stretches smoothed with the old Compute (From here / To here) stay as correction
 detected ("smoothed to …" under Corrected); × takes one away. New smoothing is the **Smooth** way
 between two keys.
 
+### The loop: find, put right on the video, Finish (10 December 2026)
+
+1. **Find 3D** (the body), then **Find racket**: when the AI's done, Fix opens straight on Edit on
+   video, the racket chosen.
+2. Put the racket right on the video, frame by frame. No 3D racket shows on the stage meanwhile, and no
+   dashed "last applied" ghost on the video; the rackets of the frames either side are off (a toggle in
+   the floating panel shows them).
+3. **Finish** (by Fix at the top, in the floating panel, or ⌘↩): the frames set on the video become
+   keys, the path's worked out again with the body as it's set now, and the stage goes back to 3D.
+   "Finish N" counts what's waiting (video frames, plus the body if joints changed since).
+- A strip at the top of the Fix panel shows the steps: Body → Racket by AI → By hand → Finish.
+- New stretches between keys go **smooth** (through the keys alone); "follow detected" is still a
+  choice per stretch. In smooth stretches the detected points aren't shown, as they count for nothing.
+
+### Timeline in Fix: key frames only
+
+Only what was set by hand, no AI frames, no unsure ticks, one row each, stacked where a frame has more:
+- top: orange diamond: racket made on the video (hollow: not finished yet);
+- middle: yellow triangle: racket key set in 3D;
+- bottom: blue dot: joints set (hollow: changed since the last Finish). The same blue dot marks set
+  joints in Body's list and the Keys list.
+
 ### Keys list: video edits, several at once (10 December 2026)
 
 - Frames put right on the video and not applied yet show in the Keys list (orange, "racket on video ·

@@ -37,6 +37,7 @@ final class EditHistory {
         var keys: [RacketKey]
         var smoothFrom: [Double]
         var hiddenKeys: [RacketKey]
+        var videoKeys: [Double]
         var hiddenJoints: [HiddenJoints]
         var supports: [SupportStretch]
         var span: ClosedRange<Double>?
@@ -49,6 +50,7 @@ final class EditHistory {
             keys = clip.racketKeys
             smoothFrom = clip.racketSmoothFrom
             hiddenKeys = clip.racketHiddenKeys
+            videoKeys = clip.racketVideoKeys
             hiddenJoints = clip.hiddenJoints
             supports = clip.supports
             span = clip.fixSpan
@@ -62,7 +64,7 @@ final class EditHistory {
 
         func same(as other: Adjusted) -> Bool {
             hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
-                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
+                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && videoKeys == other.videoKeys && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
         }
 
         @MainActor func apply(to clip: Clip) {
@@ -70,6 +72,7 @@ final class EditHistory {
             if clip.racketKeys != keys { clip.racketKeys = keys }
             if clip.racketSmoothFrom != smoothFrom { clip.racketSmoothFrom = smoothFrom }
             if clip.racketHiddenKeys != hiddenKeys { clip.racketHiddenKeys = hiddenKeys }
+            if clip.racketVideoKeys != videoKeys { clip.racketVideoKeys = videoKeys }
             if clip.hiddenJoints != hiddenJoints { clip.hiddenJoints = hiddenJoints }
             if clip.supports != supports { clip.supports = supports }
             if clip.fixSpan != span { clip.fixSpan = span }

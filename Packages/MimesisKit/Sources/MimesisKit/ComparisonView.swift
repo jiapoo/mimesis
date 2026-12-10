@@ -1123,7 +1123,8 @@ public struct ComparisonView: View {
                                    span: clip.fixSpan.map { [$0.lowerBound, $0.upperBound] },
                                    userKeys: clip.racketKeys.isEmpty ? nil : clip.racketKeys,
                                    smoothFrom: clip.racketSmoothFrom.isEmpty ? nil : clip.racketSmoothFrom,
-                                   hiddenKeys: clip.racketHiddenKeys.isEmpty ? nil : clip.racketHiddenKeys))
+                                   hiddenKeys: clip.racketHiddenKeys.isEmpty ? nil : clip.racketHiddenKeys,
+                                   videoKeys: clip.racketVideoKeys.isEmpty ? nil : clip.racketVideoKeys))
             try file.sealed().write(to: url, options: .atomic)
             var saved = url.lastPathComponent
             if includeVideo {
@@ -1180,6 +1181,7 @@ public struct ComparisonView: View {
                 clip.racketKeys = racket.userKeys ?? []
                 clip.racketSmoothFrom = racket.smoothFrom ?? []
                 clip.racketHiddenKeys = racket.hiddenKeys ?? []
+                clip.racketVideoKeys = racket.videoKeys ?? []
                 clip.showsFoundRacket = racket.shown
                 clip.racketSeen = racket.seen ?? []
                 clip.racketMarks = racket.marks ?? []
@@ -1276,7 +1278,7 @@ public struct ComparisonView: View {
     /// Everything a saved comparison keeps, so a change to any of it is remembered.
     private var snapshot: String {
         let clips = comparison.clips.map { clip in
-            "\(clip.url?.path ?? "-")|\(clip.trimStart)|\(clip.trimEnd ?? -1)|\(clip.syncs)|\(clip.speed ?? -1)|\(clip.engine.mirroredHorizontally)|\(clip.drawings.hashValue)|\(clip.notes.map { "\($0.time)\($0.text)" })|\(clip.cutout?.state == .ready)|\(clip.cutout?.boxed == true)|\(clip.cutout?.pickedAt.map { "\($0.time),\($0.point.x)" } ?? "-")|\(clip.layers.hashValue)|\(clip.hold.hashValue)|\(clip.racketLook.hashValue)|\(clip.bodySmooth)|\(clip.reel?.hashValue ?? 0)|\(clip.racketMarks.hashValue)|\(clip.racketKeys.hashValue)|\(clip.racketHiddenKeys.hashValue)|\(clip.hiddenJoints.hashValue)|\(clip.supports.hashValue)|\(clip.racketSmoothFrom)|\(clip.fixSpan.map { "\($0)" } ?? "-")|\(clip.racketHand?.rawValue ?? "-")"
+            "\(clip.url?.path ?? "-")|\(clip.trimStart)|\(clip.trimEnd ?? -1)|\(clip.syncs)|\(clip.speed ?? -1)|\(clip.engine.mirroredHorizontally)|\(clip.drawings.hashValue)|\(clip.notes.map { "\($0.time)\($0.text)" })|\(clip.cutout?.state == .ready)|\(clip.cutout?.boxed == true)|\(clip.cutout?.pickedAt.map { "\($0.time),\($0.point.x)" } ?? "-")|\(clip.layers.hashValue)|\(clip.hold.hashValue)|\(clip.racketLook.hashValue)|\(clip.bodySmooth)|\(clip.reel?.hashValue ?? 0)|\(clip.racketMarks.hashValue)|\(clip.racketKeys.hashValue)|\(clip.racketHiddenKeys.hashValue)|\(clip.racketVideoKeys)|\(clip.hiddenJoints.hashValue)|\(clip.supports.hashValue)|\(clip.racketSmoothFrom)|\(clip.fixSpan.map { "\($0)" } ?? "-")|\(clip.racketHand?.rawValue ?? "-")"
         }
         return clips.joined(separator: ";") + "|\(comparison.layout)|\(comparison.linked)|\(comparison.linkedSpeed)"
             + "|\(comparison.takes.map { $0.map(\.url.lastPathComponent) })\(comparison.takeIndex)"
