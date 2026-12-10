@@ -363,9 +363,10 @@ than the old far-off fit, that's kept. The log says which (category "Fix", "Came
   frame. The app draws nothing while it plays, so it can't fall behind.
 - The camera's fitted once per clip, off the main thread (it was fitted on every redraw, which made
   dragging the timeline slow).
-- **The video and the 3D together**: editing on the video, the video sits beside the 3D, above it,
-  or floats over it (the three layout buttons on the floating panel). Drag the line between them to
-  size them. The 3D stage shows what you draw on the video at once: the racket placed in the hand as
+- **The video and the 3D together**: Edit on video doesn't change the layout. The **Views** button
+  (top bar) picks it for everything: side by side, stacked, the video floating, the 3D floating over
+  the video, or two 3D views. Drag the line between side-by-side or stacked panes to size them. The
+  3D stage shows what you draw on the video at once: the racket placed in the hand as
   drawn, the body turned onto its marks. That's a look only: Make 3D makes it. The 3D stays editable
   as usual.
 - **Detected** has **Finish racket** (⌘↩), **Finish body** (⌥⌘↩) and **Make 3D** (⇧⌘↩). Each

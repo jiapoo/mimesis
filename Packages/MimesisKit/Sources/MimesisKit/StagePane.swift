@@ -177,10 +177,15 @@ struct StagePane: View {
     /// A drag slides the view instead of turning round (a touch screen's Shift-drag).
     @State private var slides = false
     /// The videos float over the stage (dragged where wanted) instead of standing beside it.
-    @AppStorage("stageVideoFloats") private var videoFloats = false
     /// Editing on the video: the video beside the 3D ("side"), above it ("stack"), or floating over it
     /// ("float"); how much of the stage the video takes, beside or above.
-    @AppStorage("fixVideoLayout") private var fixVideoLayout = "side"
+    /// How the videos and the 3D share the space (the Views button): the video beside the 3D, above it,
+    /// floating over it, the 3D floating over the video, or two views of the 3D (the video floating).
+    @AppStorage("stageLayout") private var stageLayout = StageLayout.side
+    @State private var showsLayouts = false
+    /// The 3D floating over the video: where and how big ("x y w h"), and while it's dragged.
+    @AppStorage("stageWindowFrame") private var stageWindowFrame = ""
+    @State private var stageWindowDrag: CGRect?
     @AppStorage("fixVideoShare") private var fixVideoShare = 0.5
     @State private var fixShareFrom: Double?
     /// Where each floating video has been dragged to, from its corner.
@@ -249,7 +254,6 @@ struct StagePane: View {
     @AppStorage("stageShowsOriginal") private var showsOriginal = true
     @AppStorage("stageShowsGhost") private var showsGhost = false
     /// A second view of the same bodies, from another angle, beside the first: each turned by itself.
-    @AppStorage("stageTwoAngles") private var twoAngles = false
     @State private var camera2 = StageCamera.side
     /// How the mannequins look and what they stand on (a reel has its own).
     /// How the mannequins look, here, in a reel and in its video alike.
@@ -418,55 +422,35 @@ struct StagePane: View {
                         ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
                     layout {
                         ForEach(items, id: \.index) { item in
-                            let pane = stage([item])
+                            stage([item])
                                 // Its clip, small, floating over its stage: drag it where it's wanted.
                                 .overlay {
-                                    if showsVideo && !(fixSplits && item.index == fixing) { GeometryReader { g in floating(item, in: g.size, slot: 0) } }
+                                    if showsVideo { GeometryReader { g in floating(item, in: g.size, slot: 0) } }
                                 }
-                            if fixSplits && item.index == fixing { fixSplitView(item, main: pane) } else { pane }
                         }
                     }
                     .overlay(alignment: .top) { controls.padding(10) }
                     .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                     .overlay { status }
                 } else {
-                    HStack(spacing: 1) {
-                        // The videos themselves, small: what the 3D was made from.
-                        if showsVideo && !videoFloats && !fixHidesVideo {
-                            VStack(spacing: 1) {
-                                ForEach(items, id: \.index) { item in
-                                    video(item)
-                                        .allowsHitTesting(false)
-                                        // Pressed and held: it floats over the 3D, to be dragged anywhere.
-                                        .overlay {
-                                            Color.clear
-                                                .contentShape(Rectangle())
-                                                .onLongPressGesture(minimumDuration: 0.3) { float() }
-                                                .help("Press and hold the video to float it over the 3D: then drag it anywhere, make it bigger or smaller by its corner, and zoom into it.")
-                                        }
-                                        .overlay(alignment: .topTrailing) {
-                                            Button { float() } label: { Image(systemName: "pip.exit") }
-                                                .buttonStyle(ChipStyle(active: false))
-                                                .padding(6)
-                                                .help("Float the video over the 3D, to drag it where you want it (or press and hold the video).")
-                                        }
+                    let floats = showsVideo && (stageLayout == .videoFloat || stageLayout == .twoViews)
+                    let main = stage(items)
+                        .overlay {
+                            // The videos floating over the 3D: drag each where it's wanted.
+                            if floats {
+                                GeometryReader { g in
+                                    ForEach(Array(items.enumerated()), id: \.element.index) { slot, item in floating(item, in: g.size, slot: slot) }
                                 }
                             }
-                            .frame(maxWidth: 260)
                         }
-                        let split = fixSplits ? items.first { $0.index == fixing } : nil
-                        let main = stage(items)
-                            .overlay {
-                                if showsVideo && videoFloats {
-                                    GeometryReader { g in
-                                        ForEach(Array(items.enumerated()).filter { $0.element.index != split?.index }, id: \.element.index) { slot, item in floating(item, in: g.size, slot: slot) }
-                                    }
-                                }
-                            }
-                            .overlay(alignment: .top) { controls.padding(10) }
-                            .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
-                            .overlay { status }
-                        if let split { fixSplitView(split, main: main) } else { main }
+                    Group {
+                        if showsVideo && (stageLayout == .side || stageLayout == .stacked) {
+                            videoSplit(items, main: stageDecorated(main), stack: stageLayout == .stacked)
+                        } else if showsVideo && stageLayout == .stageFloat {
+                            stageWindow(items)
+                        } else {
+                            stageDecorated(main)
+                        }
                     }
                 }
             }
@@ -525,54 +509,146 @@ struct StagePane: View {
         #endif
     }
 
-    /// Editing on the video: it beside or above the 3D (`main`), the line between them dragged to size them.
-    private func fixSplitView(_ split: (index: Int, clip: Clip), main: some View) -> some View {
+    /// The Views button's choices, each with a picture of it and what it does.
+    private var layoutChooser: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Views").font(.headline)
+            ForEach(StageLayout.allCases, id: \.self) { layout in
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { stageLayout = layout; showsVideo = true }
+                    showsLayouts = false
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: layout.icon).font(.title3).frame(width: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(layout.name).font(.callout.weight(.semibold))
+                            Text(layout.said).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        if stageLayout == layout { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(stageLayout == layout ? Theme.accent.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(layout.said)
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+    }
+
+    /// The stage's own controls over it: the bar at the top, the readings, what's going on.
+    private func stageDecorated(_ stage: some View) -> some View {
+        stage
+            .overlay(alignment: .top) { controls.padding(10) }
+            .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
+            .overlay { status }
+    }
+
+    /// The videos filling `size` (one under the other where it's wide enough to be tall, else side by side).
+    private func videosFilling(_ items: [(index: Int, clip: Clip)], in size: CGSize, across: Bool) -> some View {
+        let n = CGFloat(max(1, items.count))
+        let each = across ? CGSize(width: size.width / n, height: size.height) : CGSize(width: size.width, height: size.height / n)
+        let layout = across ? AnyLayout(HStackLayout(spacing: 1)) : AnyLayout(VStackLayout(spacing: 1))
+        return layout {
+            ForEach(Array(items.enumerated()), id: \.element.index) { slot, item in
+                floating(item, in: each, slot: slot, fills: true)
+                    .frame(width: each.width, height: each.height, alignment: .topLeading)
+                    .clipped()
+            }
+        }
+    }
+
+    /// Side by side or stacked: the videos beside (or above) the 3D, the line between dragged to size them.
+    private func videoSplit(_ items: [(index: Int, clip: Clip)], main: some View, stack: Bool) -> some View {
         GeometryReader { g in
-                                let stack = fixVideoLayout == "stack"
-                                let total = stack ? g.size.height : g.size.width
-                                let part = min(max(160, total * fixVideoShare), max(160, total - 160))
-                                let pane = stack ? CGSize(width: g.size.width, height: part) : CGSize(width: part, height: g.size.height)
-                                let line = ZStack {
-                                    Rectangle().fill(Color.black)
-                                    Capsule().fill(Color.white.opacity(0.4)).frame(width: stack ? 36 : 4, height: stack ? 4 : 36)
-                                }
-                                .frame(width: stack ? g.size.width : 7, height: stack ? 7 : g.size.height)
+            let total = stack ? g.size.height : g.size.width
+            let part = min(max(160, total * fixVideoShare), max(160, total - 160))
+            let pane = stack ? CGSize(width: g.size.width, height: part) : CGSize(width: part, height: g.size.height)
+            let line = ZStack {
+                Rectangle().fill(Color.black)
+                Capsule().fill(Color.white.opacity(0.4)).frame(width: stack ? 36 : 4, height: stack ? 4 : 36)
+            }
+            .frame(width: stack ? g.size.width : 7, height: stack ? 7 : g.size.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { drag in
+                    let start = fixShareFrom ?? fixVideoShare
+                    fixShareFrom = start
+                    let moved = (stack ? drag.translation.height : drag.translation.width) / max(1, total)
+                    fixVideoShare = min(0.85, max(0.15, start + moved))
+                }
+                .onEnded { _ in fixShareFrom = nil })
+            .help("Drag to give the video or the 3D more room.")
+            let layout = stack ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                videosFilling(items, in: pane, across: stack)
+                line
+                main
+            }
+        }
+    }
+
+    /// The 3D floating over the video: the video fills the space, the 3D in a window over it, dragged by its
+    /// bar, sized by its corner (kept).
+    private func stageWindow(_ items: [(index: Int, clip: Clip)]) -> some View {
+        GeometryReader { g in
+            let size = g.size
+            let kept: CGRect = {
+                let parts = stageWindowFrame.split(separator: " ").compactMap { Double($0) }
+                return parts.count == 4 ? CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
+                                        : CGRect(x: size.width - 380, y: 60, width: 360, height: 420)
+            }()
+            let r: CGRect = {
+                let f = stageWindowDrag ?? kept
+                let w = min(max(200, f.width), max(200, size.width - 20)), h = min(max(180, f.height), max(180, size.height - 40))
+                let o = self.kept(f.origin, width: w, height: h, in: size)
+                return CGRect(x: o.x, y: o.y, width: w, height: h)
+            }()
+            let save = { (f: CGRect) in stageWindowFrame = "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height))"; stageWindowDrag = nil }
+            ZStack(alignment: .topLeading) {
+                videosFilling(items, in: size, across: size.width > size.height * 1.4)
+                VStack(spacing: 0) {
+                    HStack {
+                        Capsule().fill(Color.white.opacity(0.5)).frame(width: 28, height: 4)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(Color.black.opacity(0.75))
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { d in stageWindowDrag = CGRect(x: kept.minX + d.translation.width, y: kept.minY + d.translation.height, width: kept.width, height: kept.height) }
+                        .onEnded { _ in save(r) })
+                    .help("Drag the 3D by this bar to put it anywhere over the video.")
+                    stage(items)
+                        .overlay(alignment: .bottomLeading) { readings.padding(8) }
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 26, height: 26)
+                                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
+                                .padding(3)
                                 .contentShape(Rectangle())
                                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                    .onChanged { drag in
-                                        let start = fixShareFrom ?? fixVideoShare
-                                        fixShareFrom = start
-                                        let moved = (stack ? drag.translation.height : drag.translation.width) / max(1, total)
-                                        fixVideoShare = min(0.85, max(0.15, start + moved))
-                                    }
-                                    .onEnded { _ in fixShareFrom = nil })
-                                .help("Drag to give the video or the 3D more room.")
-                                let layout = stack ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-                                layout {
-                                    floating(split, in: pane, slot: 0).frame(width: pane.width, height: pane.height, alignment: .topLeading).clipped()
-                                    line
-                                    main
-                                }
-                            }
+                                    .onChanged { d in stageWindowDrag = CGRect(x: kept.minX, y: kept.minY, width: kept.width + d.translation.width, height: kept.height + d.translation.height) }
+                                    .onEnded { _ in save(r) })
+                                .help("Drag this corner to make the 3D bigger or smaller.")
+                        }
+                }
+                .frame(width: r.width, height: r.height)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .shadow(radius: 6)
+                .offset(x: r.minX, y: r.minY)
+            }
+            .overlay(alignment: .top) { controls.padding(10) }
+            .overlay { status }
+        }
     }
 
-    /// Editing on the video with it beside or above the 3D (not floating over it).
-    private var fixSplits: Bool {
-        #if DEBUG
-        fixHeadEditing && fixVideoLayout != "float"
-        #else
-        false
-        #endif
-    }
-
-    /// While a racket's being put right, the video column makes way: the panel shows its frame, bigger.
-    private var fixHidesVideo: Bool {
-        #if DEBUG
-        fixing != nil
-        #else
-        false
-        #endif
-    }
 
     private var fixAskTitle: String {
         switch fixAsk {
@@ -1445,7 +1521,6 @@ struct StagePane: View {
                 showsJoints = false
                 fixHeadApplied = false
                 fixHeadEditing = true; showsVideo = true
-                if !videoFloats { float() }
             }
             #endif
             findNote = notes.joined(separator: "\n")
@@ -3341,12 +3416,12 @@ struct StagePane: View {
                                     .onChanged { g in
                                         let name = m.joint.rawValue
                                         fixBodyPick = name
-                                        let off = CGPoint(x: g.startLocation.x - p.x, y: g.startLocation.y - p.y)
+                                        let o = view(still[name] ?? q), off = CGPoint(x: g.startLocation.x - o.x, y: g.startLocation.y - o.y)
                                         fixBodyDrag = (name, picture(CGPoint(x: g.location.x - off.x, y: g.location.y - off.y)))
                                     }
                                     .onEnded { g in
                                         let name = m.joint.rawValue
-                                        let off = CGPoint(x: g.startLocation.x - p.x, y: g.startLocation.y - p.y)
+                                        let o = view(still[name] ?? q), off = CGPoint(x: g.startLocation.x - o.x, y: g.startLocation.y - o.y)
                                         var at = picture(CGPoint(x: g.location.x - off.x, y: g.location.y - off.y))
                                         if let s = seen[name], simd_distance(s, at) * Float(scale * zoom) < 9 { at = s }
                                         fixBodyDrag = nil
@@ -4615,13 +4690,6 @@ struct StagePane: View {
                     .help(fixBodyNames ? "Hide the joints' names by their dots (the chosen one's still shows)." : "Show each joint's name by its dot.")
             }
             Divider().frame(height: 14)
-            ForEach([("side", "rectangle.split.2x1", "The video beside the 3D (drag the line between them to size them)."),
-                     ("stack", "rectangle.split.1x2", "The video above the 3D (drag the line between them to size them)."),
-                     ("float", "pip", "The video floating over the 3D: drag it by its bar, size it by its corner.")], id: \.0) { way in
-                Button { withAnimation(.easeOut(duration: 0.2)) { fixVideoLayout = way.0 } } label: { Image(systemName: way.1) }
-                    .foregroundStyle(fixVideoLayout == way.0 ? Theme.accent : .white)
-                    .help(way.2 + " The 3D shows what you draw on the video at once, and can be edited too.")
-            }
 
             Divider().frame(height: 14)
             Button { fixRigShowsRacket.toggle() } label: {
@@ -4918,7 +4986,7 @@ struct StagePane: View {
             HStack(spacing: 6) {
                 Button {
                     fixHeadEditing.toggle()
-                    if fixHeadEditing { fixHeadApplied = false; showsVideo = true; if !videoFloats { float() } }
+                    if fixHeadEditing { fixHeadApplied = false; showsVideo = true }
                 } label: { Label(fixHeadEditing ? "Editing on video" : "Edit on video", systemImage: "scope") }
                     .buttonStyle(ChipStyle(active: fixHeadEditing))
                     .fixedSize()
@@ -5414,7 +5482,7 @@ struct StagePane: View {
                 }
                 .clipped()
             // The same bodies from another angle, turned by itself.
-            if twoAngles {
+            if stageLayout == .twoViews {
                 MotionStage(figures: figures(items), camera: $camera2, slides: slides, showsCube: false, floor: look.floor,
                             floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot, court: look.court)
                     .background(Color(red: 0.02, green: 0.04, blue: 0.09))
@@ -6528,7 +6596,7 @@ struct StagePane: View {
         if videoFramesSaved.isEmpty || videoOrigins.allSatisfy({ $0 == nil }) {
             videoOrigins = [CGPoint(x: 10, y: 52), CGPoint(x: 10, y: 52 + videoWidths[0] * 0.6 + 40)]
         }
-        withAnimation(.easeOut(duration: 0.2)) { videoFloats = true }
+        withAnimation(.easeOut(duration: 0.2)) { stageLayout = .videoFloat }
     }
 
     /// The floating videos' places and sizes, to keep as they change.
@@ -6563,13 +6631,14 @@ struct StagePane: View {
     /// to anywhere (it's kept on the stage), made bigger or smaller by its bottom-right corner, zoomed in
     /// (pinch, or the buttons) and slid about when zoomed; docked again beside the stage where there's
     /// one stage.
-    private func floating(_ item: (index: Int, clip: Clip), in size: CGSize, slot: Int) -> some View {
+    private func floating(_ item: (index: Int, clip: Clip), in size: CGSize, slot: Int, fills: Bool = false) -> some View {
         let i = item.index
-        // (Editing on video: the clip being fixed takes the stage, the other's put away.)
+        // (Editing on its video: its controls over it. Filling its pane (side by side, stacked, under the 3D):
+        // no bar of its own while edited (the controls have its zoom).)
         let editingHere = fixHeadEditing && fixing == i
-        let big = editingHere && fixSplits, away = fixHeadEditing && fixing != nil && fixing != i
+        let big = fills, away = false, bar: CGFloat = big && editingHere ? 0 : 22
         let w = big ? size.width : min(videoWidths[i], max(140, size.width - 20))
-        let h = big ? max(80, size.height) : min(videoHeights[i] ?? w * 0.6, max(80, size.height - 40)), zoom = videoZooms[i]
+        let h = big ? max(80, size.height - bar) : min(videoHeights[i] ?? w * 0.6, max(80, size.height - 40)), zoom = videoZooms[i]
         // Where it is: as dragged, else in the top right, one under the other (editing on it: the whole stage).
         let origin = big ? .zero : kept(videoOrigins[i] ?? CGPoint(x: size.width - w - 10, y: 52 + CGFloat(slot) * (h + 32)), width: w, height: h + 22, in: size)
         func zoomed(_ z: CGFloat) {
@@ -6602,14 +6671,14 @@ struct StagePane: View {
                         .help("See the whole picture again.")
                 }
                 if !(loaded.count > 1 && !together) && !big {
-                    Button { withAnimation(.easeOut(duration: 0.2)) { videoFloats = false } } label: { Image(systemName: "pip.enter") }
+                    Button { withAnimation(.easeOut(duration: 0.2)) { stageLayout = .side } } label: { Image(systemName: "pip.enter") }
                         .help("Put the video back beside the 3D.")
                 }
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 8)
-            .frame(width: w, height: big ? 0 : 22)
-            .opacity(big ? 0 : 1)
+            .frame(width: w, height: bar)
+            .opacity(bar == 0 ? 0 : 1)
             .background(Color.black.opacity(0.75))
             .contentShape(Rectangle())
             .gesture(move)
@@ -6940,10 +7009,11 @@ struct StagePane: View {
                 .fixedSize()
                 .help("Dragging slides the view (to bring a body to the middle) instead of turning round it. On a Mac: Shift-drag.")
             #endif
-            Button { withAnimation(.snappy) { twoAngles.toggle() } } label: { Label(named ? "Two views" : "", systemImage: "rectangle.split.2x1") }
-                .buttonStyle(ChipStyle(active: twoAngles))
+            Button { showsLayouts = true } label: { Label(named ? "Views" : "", systemImage: stageLayout.icon) }
+                .buttonStyle(ChipStyle(active: true))
+                .popover(isPresented: $showsLayouts, arrowEdge: .bottom) { layoutChooser }
                 .fixedSize()
-                .help(twoAngles ? "Back to one view of the bodies." : "A second view of the same movement beside the first, from another angle: turn each by itself.")
+                .help("How the video and the 3D share the space: side by side, stacked, the video floating, the 3D floating, or two views of the 3D. Now: \(stageLayout.name.lowercased()).")
             Button { showsLook.toggle() } label: {
                 Label(named ? "Mannequin" : "", systemImage: "figure.stand")
                     .font(.system(size: 12, weight: .semibold))

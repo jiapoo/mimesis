@@ -172,3 +172,36 @@ final class FixLiveCache {
     var edits: JointEdits = [:]
     var placed: RacketPlacement?
 }
+
+/// How the videos and the 3D share the space (the Views button).
+enum StageLayout: String, CaseIterable {
+    case side, stacked, videoFloat, stageFloat, twoViews
+
+    var name: String {
+        switch self {
+        case .side: "Side by side"
+        case .stacked: "Stacked"
+        case .videoFloat: "Video floating"
+        case .stageFloat: "3D floating"
+        case .twoViews: "Two 3D views"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .side: "rectangle.split.2x1"
+        case .stacked: "rectangle.split.1x2"
+        case .videoFloat: "pip"
+        case .stageFloat: "rectangle.inset.topright.filled"
+        case .twoViews: "square.split.2x1"
+        }
+    }
+    var said: String {
+        switch self {
+        case .side: "The video beside the 3D; drag the line between them to size them."
+        case .stacked: "The video above the 3D; drag the line between them to size them."
+        case .videoFloat: "The video in a window over the 3D: drag it by its bar, size it by its corner."
+        case .stageFloat: "The video fills the space, the 3D in a window over it: drag it by its bar, size it by its corner."
+        case .twoViews: "Two views of the 3D side by side, each turned by itself; the video floats over them."
+        }
+    }
+}
