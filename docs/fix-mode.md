@@ -614,3 +614,20 @@ through the same camera, the body's rig, the racket as a solid in the hand.
   bends within its range, the elbow swings 25° at most, and the racket takes the rest of the turn.
 - Joint names sit on dark labels, sharp at any zoom. The Fix and reel panels resize by dragging
   their left edge. The top bar wraps instead of running under the Fix panel.
+
+## Racket alone in 3D
+
+- **Make racket 3D** (Fix panel → Racket alone in 3D) works out the racket's 3D movement from your
+  racket on the video alone, the body left out. The racket's known size (68.6 cm, head 34 × 26 cm)
+  seen through the video's lens says how far it is from the camera and how it's turned; whether it
+  leans towards the camera or away is chosen so the swing turns smoothly (your keys' lean counts).
+- The lens: the video's own (iPhone videos say), else the lens that best fits the body, else 26 mm.
+- Shown in the panel by itself: the head's path, the grip's, the racket now, the way to the camera.
+  Camera / Side / Top, or drag to turn.
+- **On the stage** shows the racket's own movement on the 3D stage beside the body, not held: the body
+  as the AI had it, the racket where the camera puts it (through the camera fitted to the body). Its
+  handle moves and turns it at the frame shown; let go and that frame's set in 3D, drawn on the video
+  as the camera shows it (replacing that frame's 2D key), and the frames round it worked out again.
+- The racket's head always points out of the body: of the two ways a frame can be read (leaning
+  towards the camera or away), the one that turns it back into the body is taken only if nothing else
+  fits. A frame far nearer or further than those round it starts again from between them.

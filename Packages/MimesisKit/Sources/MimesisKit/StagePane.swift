@@ -148,6 +148,17 @@ struct StagePane: View {
     @AppStorage("fixLive3D") private var fixLive3D = false
     /// The 3D made from the body alone (Make 3D body), not yet with the racket.
     @State private var fixBodyOnly = false
+    /// The racket's 3D movement from the racket on the video alone (no body), and how it's looked at.
+    @State private var fixRacketPath: RacketPath3D?
+    @State private var fixPathYaw = 0.0
+    @State private var fixPathPitch = 0.0
+    @State private var fixPathDrag: CGSize = .zero
+    /// The racket's own 3D movement shown on the stage, beside the body and not held (the hand left as
+    /// the AI had it); frames set there by hand (the stage's space), and the one being dragged.
+    @AppStorage("fixRacketFree") private var fixRacketFree = false
+    @State private var fixFreeSet: [Double: RacketPath3D.Pose] = [:]
+    @State private var fixFreePreview: RacketPath3D.Pose?
+    @State private var fixFreeStart: RacketPath3D.Pose?
     /// The body on the picture at each frame between its 2D keys, as Finish last worked it out.
     @State private var fixBodyBetween: [Double: [String: SIMD2<Float>]] = [:]
     /// The handle last taken (the arrow keys nudge it).
@@ -1770,6 +1781,13 @@ struct StagePane: View {
     private var fixEditing: StageEditing? {
         guard let index = fixing, comparison.clips.indices.contains(index) else { return nil }
         let clip = comparison.clips[index]
+        // The racket's own movement on the stage: its handle to move and turn it at the frame shown.
+        if fixRacketFree, let gizmo = fixFreeGizmo(clip) {
+            return StageEditing(figure: index == 0 ? "A" : "B", pickable: [], pick: { _ in }, drag: { _, _, _ in },
+                                dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: false, edited: [],
+                                editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: false,
+                                gizmo: gizmo, racketChosen: false, chosenColor: Self.color(editedHex))
+        }
         let side = grips[index]
         let joint = fixPick == StageEditing.racket ? nil : fixPick
         // A joint chosen: only its dot (and the racket); else every joint's, to choose one.
@@ -4266,6 +4284,222 @@ struct StagePane: View {
         say2D("Cleared what was worked out: the racket taken away, the body as the AI found it (with your own edits). Your 2D keys stay; Make 3D brings the racket back.")
     }
 
+    /// The racket's 3D movement from the racket on the video (your 2D keys and the frames Finish racket
+    /// worked out between them) alone, the body left out: through the video's lens.
+    private func fixMakeRacketPath(_ clip: Clip) {
+        if fixChanged(clip, since: clip.fix2DDone) > 0 { fixFinishRacket(clip, quiet: true) }
+        guard let size = clip.engine.player?.currentItem?.presentationSize, size.width > 0 else { return }
+        let half = halfFrame(clip)
+        let keys = fix2DKeys(clip)
+        var drawn: [(time: Double, rig: RacketRig2D, key: Bool)] = keys.map { ($0.time, $0.rig, true) }
+        for (t, r) in fixInBetween where !keys.contains(where: { abs($0.time - t) < half }) { drawn.append((t, r, false)) }
+        guard drawn.count >= 2 else { say2D("Draw the racket at two frames or more on the video first."); return }
+        var mm = 26.0, from = "the usual phone lens (the video doesn't say)"
+        if let url = clip.url {
+            if let said = FixLens.mm35[url] ?? nil { mm = said; from = "the video's own lens" }
+            else if let camera = FixLens.cameras[url] ?? nil {
+                mm = camera.focal / (Double(size.width * size.width + size.height * size.height)).squareRoot() * 43.27
+                from = "the lens that best fits the body"
+            }
+        }
+        // (The way out of the body at the hand, from the AI's body: chest to the racket hand, as the
+        // camera sees it. Only to tell which way the head points; the racket isn't put on the body.)
+        let hand: BodyJoint = grips[fixing ?? 0] == .left ? .leftWrist : .rightWrist
+        let outward = { (t: Double) -> SIMD3<Double>? in
+            guard let pose = pose(clip, at: t), let raw = fixRawFit(clip, at: t),
+                  let w = pose.joints[hand], let chest = pose.joints[.centerShoulder] else { return nil }
+            let fit = PictureFit(raw)
+            guard fit.usable else { return nil }
+            let d = SIMD3<Float>(Float(w.x - chest.x), Float(w.y - chest.y), Float(w.z - chest.z))
+            let way = fit.way(d), m = Float(fit.perMetre)
+            return SIMD3(Double(way.x / m), Double(way.y / m), Double(simd_dot(d, fit.depth)))
+        }
+        var stage = clip.url.flatMap { FixLens.cameras[$0] ?? nil }
+        // (No camera fitted to the body: one made from how the body shows in the picture mid-swing, its
+        // ways across and up the picture, the lens chosen, the body as far off as its size there says.)
+        if stage == nil, let mid = drawn.map(\.time).sorted().dropFirst(drawn.count / 2).first,
+           let raw = fixRawFit(clip, at: mid), let pose = pose(clip, at: mid), let w = pose.joints[hand] {
+            let fit = PictureFit(raw)
+            let focal = PictureCamera.focal(mm35: mm, size: size), centre = SIMD2(Double(size.width) / 2, -Double(size.height) / 2)
+            let x = simd_normalize(fit.rx), y0 = fit.ry - x * simd_dot(fit.ry, x)
+            if fit.usable, simd_length(y0) > 1e-9 {
+                let y = simd_normalize(y0), z = simd_cross(x, y)
+                let turn = simd_double3x3(rows: [x, y, z])
+                let v = travel(clip, at: mid)
+                let at = SIMD3(Double(w.x) + v.x, Double(w.y) + v.y, Double(w.z) + v.z)
+                let q = fit(at), depth = focal / fit.perMetre
+                let c = SIMD3((q.x - centre.x) / focal, (q.y - centre.y) / focal, -1) * depth
+                stage = PictureCamera(focal: focal, centre: centre, turn: turn, place: c - turn * at)
+            }
+        }
+        // (Without the body's camera: held round where the racket hand is, on average.)
+        var anchor: SIMD3<Double>?
+        if stage == nil {
+            let hands = drawn.compactMap { d -> SIMD3<Double>? in
+                guard let pose = pose(clip, at: d.time), let w = pose.joints[hand] else { return nil }
+                let v = travel(clip, at: d.time)
+                return SIMD3(Double(w.x) + v.x, Double(w.y) + v.y, Double(w.z) + v.z)
+            }
+            if !hands.isEmpty { anchor = hands.reduce(.zero, +) / Double(hands.count) }
+        }
+        fixFreeSet = fixFreeSet.filter { set in clip.racketDrafts.keys.contains { abs($0 - set.key) < 1e-4 } }
+        guard let path = RacketPath3D.make(drawn, outward: outward, size: size, mm35: mm, lensFrom: from, stage: stage, anchor: anchor, fixed: fixFreeSet) else { say2D("The racket couldn't be worked out in 3D from these drawings."); return }
+        fixRacketPath = path
+        let worst = path.poses.max { $0.miss < $1.miss }
+        Self.fixLog.notice("Racket alone 3D: \(path.poses.count) frames, \(mm, format: .fixed(precision: 0)) mm, mean miss \(path.meanMiss, format: .fixed(precision: 1)) px")
+        say2D(String(format: "The racket alone in 3D at %d frames, through a %.0f mm lens (%@): it lands %.1f px from your drawings on average (most %.1f px at %.2f s).",
+                     path.poses.count, mm, from, path.meanMiss, worst?.miss ?? 0, worst?.time ?? 0))
+    }
+
+    /// The racket's own 3D pose at `t` (the one being dragged, else the path's), the stage's space.
+    private func fixFreePose(_ clip: Clip, _ t: Double) -> RacketPath3D.Pose? {
+        if let p = fixFreePreview, abs(p.time - t) < halfFrame(clip) { return p }
+        return fixRacketPath?.pose(at: t, half: halfFrame(clip))
+    }
+
+    /// That pose in the figure's own space (the stage's less where the body had travelled).
+    private func fixFreeAt(_ clip: Clip, _ t: Double) -> FreeRacket? {
+        guard let p = fixFreePose(clip, t) else { return nil }
+        let v = travel(clip, at: t), by = SIMD3<Double>(v.x, v.y, v.z)
+        func f(_ d: SIMD3<Double>) -> SIMD3<Float> { SIMD3(Float(d.x), Float(d.y), Float(d.z)) }
+        return FreeRacket(butt: f(p.butt - by), along: f(p.along), face: f(p.face))
+    }
+
+    /// The handle on the racket's own movement: the arrows and dot slide it, the arcs turn it about where
+    /// it's held (its own axes: across, along, the strings' way). Let go: set there (`fixFreeSet`).
+    private func fixFreeGizmo(_ clip: Clip) -> StageGizmo? {
+        let t = fixTime(clip)
+        guard let p = fixFreePose(clip, t) else { return nil }
+        let v = travel(clip, at: t), by = SIMD3<Double>(v.x, v.y, v.z)
+        func f(_ d: SIMD3<Double>) -> SIMD3<Float> { SIMD3(Float(d.x), Float(d.y), Float(d.z)) }
+        return StageGizmo(origin: f(p.grip - by), axes: [f(p.across), f(p.along), f(p.face)], moves: true, turns: true, scales: .none,
+                          size: CGFloat(gizmoSize)) { change, ended in
+            let start = fixFreeStart ?? p
+            fixFreeStart = ended ? nil : start
+            var moved = start
+            switch change {
+            case .move(let d):
+                moved.grip = start.grip + SIMD3(Double(d.x), Double(d.y), Double(d.z))
+            case .turn(let axis, let angle):
+                let a = SIMD3(Double(axis.x), Double(axis.y), Double(axis.z))
+                guard simd_length(a) > 1e-9 else { return }
+                let q = simd_quatd(angle: Double(angle), axis: simd_normalize(a))
+                moved.along = simd_normalize(q.act(start.along))
+                let x = q.act(start.across)
+                moved.across = simd_normalize(x - moved.along * simd_dot(x, moved.along))
+            case .scale:
+                return
+            }
+            fixFreePreview = ended ? nil : moved
+            if ended { fixFreeEdit(clip, moved) }
+        }
+    }
+
+    /// A frame of the racket's own movement set in 3D: kept as set, drawn on the video there as the
+    /// camera shows it (that frame's 2D key, replacing the one drawn), the frames round it worked out again.
+    private func fixFreeEdit(_ clip: Clip, _ pose: RacketPath3D.Pose) {
+        guard let path = fixRacketPath else { return }
+        let half = halfFrame(clip), t = pose.time
+        var set = pose
+        set.lean = 0
+        let cam = path.camera
+        func f(_ d: SIMD3<Double>) -> SIMD3<Float> { SIMD3(Float(d.x), Float(d.y), Float(d.z)) }
+        guard let grip = cam.project(pose.grip) else { return }
+        let fit = PictureFit({ cam.project($0) ?? .zero }, at: pose.head)
+        let rig = RacketRig2D.head(grip: SIMD2(Float(grip.x), Float(grip.y)), centre: f(pose.head), along: f(pose.along), face: f(pose.face), size: 1, fit: fit)
+        set.lean = rig.lean
+        for k in clip.racketDrafts.keys where abs(k - t) < half && k != t { clip.racketDrafts[k] = nil }
+        clip.racketDrafts[t] = .rig(rig, fit)
+        fixFreeSet = fixFreeSet.filter { abs($0.key - t) >= half }
+        fixFreeSet[t] = set
+        fixMakeRacketPath(clip)
+        say2D(String(format: "Racket set in 3D at %.2f s, and drawn there on the video; the frames round it worked out again.", t))
+    }
+
+    /// The racket alone in 3D: made from the video's racket, shown turning round with its path.
+    @ViewBuilder private func fixRacketAlone(_ clip: Clip) -> some View {
+        let waiting = fixRacketPath == nil || fixChanged(clip, since: clip.fix2DDone) > 0
+        Text("The racket's 3D movement from your racket on the video alone, the body left out: its known size through the video's lens says how far it is and how it's turned, the swing kept smooth.")
+            .font(.caption2).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        WrapLayout(spacing: 6) {
+            Button { fixMakeRacketPath(clip) } label: { Label(waiting ? "Make racket 3D" : "Racket 3D made", systemImage: "tennis.racket") }
+                .buttonStyle(ChipStyle(active: waiting))
+                .disabled(clip.racketDrafts.isEmpty)
+                .help("Make racket 3D: the racket's 3D movement from your 2D racket (Finish racket first if it's waiting), not attached to the body. Shown here, and with On the stage beside the body.")
+            if fixRacketPath != nil {
+                Toggle("On the stage", isOn: $fixRacketFree).toggleStyle(.button).buttonStyle(ChipStyle(active: fixRacketFree))
+                    .help("Show the racket's own movement on the 3D stage beside the body, not held (the body as the AI had it). Its handle moves and turns it at the frame shown; let go and it's set there in 3D and drawn on the video.")
+                Button { fixPathYaw = 0; fixPathPitch = 0 } label: { Text("Camera") }.buttonStyle(ChipStyle(active: fixPathYaw == 0 && fixPathPitch == 0))
+                    .help("Look from where the camera was: it shows as on the video.")
+                Button { fixPathYaw = .pi / 2; fixPathPitch = 0 } label: { Text("Side") }.buttonStyle(ChipStyle(active: fixPathYaw == .pi / 2 && fixPathPitch == 0))
+                    .help("Look from the side: how far towards and away from the camera the racket goes.")
+                Button { fixPathYaw = 0; fixPathPitch = .pi / 2 } label: { Text("Top") }.buttonStyle(ChipStyle(active: fixPathYaw == 0 && fixPathPitch == .pi / 2))
+                    .help("Look from above.")
+            }
+        }
+        if let path = fixRacketPath {
+            fixRacketPathView(path, at: fixTime(clip), half: halfFrame(clip))
+                .frame(height: 280)
+            Text(String(format: "%.0f mm lens (%@) · %.1f px off your drawings on average · drag to turn", path.mm35, path.lensFrom, path.meanMiss))
+                .font(.caption2).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The racket's path drawn in 3D, turned by `fixPathYaw`/`fixPathPitch` (and a drag): the head's
+    /// path, the grip's, the racket now, and the camera (a small mark) where it is.
+    private func fixRacketPathView(_ path: RacketPath3D, at t: Double, half: Double) -> some View {
+        let yaw = fixPathYaw + Double(fixPathDrag.width) / 120, pitch = min(.pi / 2, max(-.pi / 2, fixPathPitch + Double(fixPathDrag.height) / 120))
+        let points = path.poses.flatMap { [$0.grip, $0.head, $0.butt] }
+        let middle = points.reduce(SIMD3<Double>.zero, +) / Double(max(1, points.count))
+        let extent = max(0.5, points.map { simd_distance($0, middle) }.max() ?? 1)
+        let now = path.pose(at: t, half: half)
+        return Canvas { context, box in
+            let scale = min(box.width, box.height) / 2 / CGFloat(extent * 1.25)
+            func view(_ p: SIMD3<Double>) -> CGPoint {
+                let d = p - middle
+                let x1 = d.x * cos(yaw) - d.z * sin(yaw), z1 = d.x * sin(yaw) + d.z * cos(yaw)
+                let y2 = d.y * cos(pitch) - z1 * sin(pitch)
+                return CGPoint(x: box.width / 2 + CGFloat(x1) * scale, y: box.height / 2 - CGFloat(y2) * scale)
+            }
+            func line(_ ps: [SIMD3<Double>]) -> Path { var p = Path(); p.addLines(ps.map(view)); return p }
+            context.fill(Path(roundedRect: CGRect(origin: .zero, size: box), cornerRadius: 8), with: .color(.black.opacity(0.35)))
+            // The level ground's way: a line under the path.
+            let low = points.map(\.y).min() ?? 0
+            for k in -4...4 {
+                let x = Double(k) * extent / 4
+                context.stroke(line([middle + SIMD3(x, low - middle.y, -extent), middle + SIMD3(x, low - middle.y, extent)]), with: .color(.white.opacity(0.06)))
+                context.stroke(line([middle + SIMD3(-extent, low - middle.y, x), middle + SIMD3(extent, low - middle.y, x)]), with: .color(.white.opacity(0.06)))
+            }
+            context.stroke(line(path.poses.map(\.head)), with: .color(Theme.accent.opacity(0.8)), lineWidth: 1.5)
+            context.stroke(line(path.poses.map(\.grip)), with: .color(.white.opacity(0.45)), lineWidth: 1)
+            // The camera's way (towards it), from the path's middle.
+            let toCamera = simd_normalize(-middle) * extent * 0.9
+            context.stroke(line([middle, middle + toCamera]), with: .color(.yellow.opacity(0.5)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            let eye = view(middle + toCamera)
+            context.draw(Text("camera").font(.caption2).foregroundStyle(.yellow.opacity(0.8)), at: CGPoint(x: eye.x, y: eye.y - 8))
+            if let p = now {
+                let c = p.head
+                let rim = (0...32).map { k -> SIMD3<Double> in
+                    let a = Double(k) / 32 * 2 * .pi
+                    return c + p.along * RacketPath3D.headAlong * cos(a) + p.across * RacketPath3D.headAcross * sin(a)
+                }
+                context.stroke(line([p.butt, c - p.along * RacketPath3D.headAlong]), with: .color(.white), lineWidth: 3)
+                context.stroke(line(rim), with: .color(.white), lineWidth: 2)
+                context.stroke(line([c, c + p.face * 0.15]), with: .color(Theme.accent), lineWidth: 2)
+                context.draw(Text(String(format: "%.2f s · %.1f px off", p.time, p.miss)).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.8)),
+                             at: CGPoint(x: 8, y: 8), anchor: .topLeading)
+            }
+        }
+        .gesture(DragGesture()
+            .onChanged { fixPathDrag = $0.translation }
+            .onEnded { d in
+                fixPathYaw += Double(d.translation.width) / 120
+                fixPathPitch = min(.pi / 2, max(-.pi / 2, fixPathPitch + Double(d.translation.height) / 120))
+                fixPathDrag = .zero
+            })
+        .help("The racket alone in 3D: its head's path (red), the grip's (white), the racket now with the way its strings face, and the way to the camera (yellow). Drag to turn it round.")
+    }
+
     /// Make 3D body: the 3D mannequin alone from your body marks (Finish body first if waiting), no
     /// racket: to see the body right before the racket's put in its hand (Make 3D + racket).
     private func fixMake3DBody(_ clip: Clip) {
@@ -5271,6 +5505,9 @@ struct StagePane: View {
             let checks = fixBodyChecks(clip)
             fixSection("Check the body", summary: checks.isEmpty ? "all seen" : "\(checks.count) to look at") {
             fixBodyCheckList(clip, checks)
+            }
+            fixSection("Racket alone in 3D", summary: fixRacketPath.map { "\($0.poses.count) frames" } ?? "") {
+            fixRacketAlone(clip)
             }
             fixSection("Body", summary: clip.bodySmooth == 0 ? "" : "smoothed ×\(clip.bodySmooth)") {
             Text("Joints").font(.callout.weight(.semibold))
@@ -7102,6 +7339,11 @@ struct StagePane: View {
             // Editing on the video: what's drawn there worked in at once.
             // (Only with Live 3D on: by itself the 3D waits for Make 3D, so editing never bends it.)
             if fixing == items[at].index, fixHeadEditing, fixLive3D { fixLiveApply(&figure, clip) }
+            // The racket's own movement: on its own, the body as the AI had it, the hand not holding it.
+            if fixing == items[at].index, fixRacketFree, let free = fixFreeAt(clip, t) {
+                figure.freeRacket = free
+                figure.placed = nil
+            }
             #endif
             // (A body set by hand kept as set, the racket fitted to it.)
             figure.placed?.keepsBody = clip.keepsBody
