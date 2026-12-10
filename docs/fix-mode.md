@@ -363,6 +363,9 @@ than the old far-off fit, that's kept. The log says which (category "Fix", "Came
   frame. The app draws nothing while it plays, so it can't fall behind.
 - The camera's fitted once per clip, off the main thread (it was fitted on every redraw, which made
   dragging the timeline slow).
+- **Clear results** (by Edit on video, asks first): what Finish and Make 3D worked out goes. That's
+  the "Made from 2D" layer and the racket keys made from 2D keys, so the body is back to as the AI
+  found it and the racket to as detected. Your 2D keys and your own 3D edits stay. ⌘Z undoes it.
 - The floating panel has two rows, sized to what's in it, and drags from any empty part of it.
 
 ### The other hand

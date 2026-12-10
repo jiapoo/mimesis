@@ -38,10 +38,7 @@ final class FixPlayLayerHost {
 
     init(item: AVPlayerItem) {
         sync = AVSynchronizedLayer(playerItem: item)
-        #if !canImport(UIKit)
-        // (y down, as the picture's points are drawn on the screen.)
-        sync.isGeometryFlipped = true
-        #endif
+        // (On the Mac the holding view's flipped, so y runs down as on the screen, as on iOS.)
         for (layer, colour, fill) in [(racket, CGColor(gray: 1, alpha: 1), false), (racketKey, CGColor(red: 1, green: 0.6, blue: 0, alpha: 1), false),
                                       (bones, CGColor(red: 0.3, green: 0.6, blue: 1, alpha: 0.85), false),
                                       (joints, CGColor(red: 0.3, green: 0.6, blue: 1, alpha: 1), true),

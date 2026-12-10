@@ -212,7 +212,7 @@ struct StagePane: View {
     /// The row of the Keys list opened (Edit): what was set there, to delete one by one.
     @State private var fixKeyOpen: Double?
     /// Asked before it's done: finding again (clears every edit) or deleting the chosen keys.
-    private enum FixAsk: Equatable { case findBody, findRacket, delete(Set<Double>) }
+    private enum FixAsk: Equatable { case findBody, findRacket, delete(Set<Double>), clearMade }
     @State private var fixAsk: FixAsk?
     /// The body's layers as they were when last worked into the racket's path (Finish).
     @State private var fixBodyStamp = 0
@@ -476,6 +476,10 @@ struct StagePane: View {
                 switch ask {
                 case .findBody: trackAgain()
                 case .findRacket: findRacket()
+                case .clearMade:
+                    #if DEBUG
+                    if let index = fixing, comparison.clips.indices.contains(index) { fixClearMade(comparison.clips[index]) }
+                    #endif
                 case let .delete(times):
                     #if DEBUG
                     if let index = fixing, comparison.clips.indices.contains(index) { fixDeleteRows(comparison.clips[index], times) }
@@ -520,17 +524,19 @@ struct StagePane: View {
         case .findBody: "Find the body again?"
         case .findRacket: "Find the racket again?"
         case let .delete(times)?: "Delete \(times.count) key frame\(times.count == 1 ? "" : "s")?"
+        case .clearMade?: "Clear what was worked out?"
         case nil: ""
         }
     }
     private var fixAskButton: String {
-        switch fixAsk { case .delete?: "Delete"; case nil: "OK"; default: "Clear and find" }
+        switch fixAsk { case .delete?: "Delete"; case .clearMade?: "Clear"; case nil: "OK"; default: "Clear and find" }
     }
     private var fixAskMessage: String {
         switch fixAsk {
         case .findBody, .findRacket:
             "Every edit is cleared: the racket set on the video and in 3D, and the joints set on the body. ⌘Z brings them back."
         case .delete?: "Everything set at them goes: the racket on the video and in 3D, and the joints. ⌘Z brings it back."
+        case .clearMade?: "What Finish and Make 3D worked out goes: the body back to as the AI found it, the racket back to as detected. Your 2D keys (racket and body) and anything you set in 3D yourself stay. ⌘Z brings it back."
         case nil: ""
         }
     }
@@ -3168,11 +3174,18 @@ struct StagePane: View {
                             guard let q = points[m.joint.rawValue], fixBodyNames || m.joint == picked else { continue }
                             let p = view(q)
                             let chosen = m.joint == picked
-                            let text = Text(chosen ? Self.jointWords(m.joint) : Self.jointShort(m.joint))
-                                .font(.system(size: (chosen ? 11 : 9) * unit, weight: chosen ? .heavy : .semibold))
-                                .foregroundStyle(chosen ? Color.white : Color.white.opacity(0.85))
+                            let words = chosen ? Self.jointWords(m.joint) : Self.jointShort(m.joint)
+                            let font = Font.system(size: (chosen ? 14 : 12) * unit, weight: .heavy, design: .rounded)
                             let right = !m.joint.rawValue.hasPrefix("left")
-                            context.draw(text, at: CGPoint(x: p.x + (right ? 9 : -9) * unit, y: p.y - 7 * unit), anchor: right ? .leading : .trailing)
+                            let at = CGPoint(x: p.x + (right ? 10 : -10) * unit, y: p.y - 8 * unit)
+                            // (Outlined in black, so it reads over any picture.)
+                            let outline = context.resolve(Text(words).font(font).foregroundStyle(Color.black))
+                            let r = 1.6 * unit
+                            for k in 0..<12 {
+                                let a = Double(k) / 12 * 2 * .pi
+                                context.draw(outline, at: CGPoint(x: at.x + r * cos(a), y: at.y + r * sin(a)), anchor: right ? .leading : .trailing)
+                            }
+                            context.draw(Text(words).font(font).foregroundStyle(chosen ? Color.yellow : Color.white), at: at, anchor: right ? .leading : .trailing)
                         }
                     }
                     .allowsHitTesting(false)
@@ -3788,6 +3801,37 @@ struct StagePane: View {
     /// again with the body as set). The 2D keys aren't touched; a key you set in 3D at a frame is kept, not
     /// replaced. (To come: the body and hands solved to the racket, with how far the 3D lands from each 2D
     /// key.)
+    /// Whether Finish or Make 3D left anything worked out.
+    private func fixHasMade(_ clip: Clip) -> Bool {
+        clip.layers.contains { $0.name == Clip.madeLayer } || !clip.racketVideoKeys.isEmpty || !fixInBetween.isEmpty || !fixBodyBetween.isEmpty
+            || !clip.fix2DDone.isEmpty || !clip.fix2DBodyDone.isEmpty
+    }
+
+    /// Clear results: Make 3D's layer and the racket keys it made from 2D keys gone (the body as the AI
+    /// found it, the racket as detected), and Finish's in-betweens. Your 2D keys, and your own 3D keys
+    /// and layers, kept.
+    private func fixClearMade(_ clip: Clip) {
+        let half = halfFrame(clip)
+        if clip.layers.contains(where: { $0.name == Clip.madeLayer }) {
+            let chosen = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer].id : nil
+            clip.layers.removeAll { $0.name == Clip.madeLayer }
+            clip.layer = chosen.flatMap { id in clip.layers.firstIndex { $0.id == id } } ?? 0
+        }
+        let made = clip.racketVideoKeys
+        if !made.isEmpty {
+            clip.racketKeys.removeAll { key in made.contains { abs($0 - key.time) < half } }
+            clip.racketSmoothFrom.removeAll { t in made.contains { abs($0 - t) < half } }
+            clip.racketVideoKeys = []
+        }
+        clip.fix2DDone = [:]; clip.fix3DDone = [:]; clip.fix2DBodyDone = [:]; clip.fix3DBodyDone = [:]
+        clip.fix3DError = [:]; clip.fix3DBodyError = [:]
+        fixInBetween = [:]; fixBodyBetween = [:]
+        fixPlayStamp = ""
+        if !clip.racketSeen.isEmpty { resolveRacket() } else { fixRetrail() }
+        Self.fixLog.notice("Clear results: Make 3D's layer and \(made.count) racket keys made from 2D gone; 2D keys kept")
+        say2D("Cleared what was worked out: the body as the AI found it, the racket as detected. Your 2D keys stay.")
+    }
+
     private func fixMake3D(_ clip: Clip) {
         let frames = fix2DKeys(clip).count, bodyChanged = clip.userLayers.hashValue != fixBodyStamp
         fixMissed = []
@@ -4641,6 +4685,11 @@ struct StagePane: View {
                     .fixedSize()
                     .help(fixHeadEditing ? "Back to the 3D (what's not applied stays till you Apply or Discard)."
                                          : "Put the racket right on the video, frame by frame: the video takes the stage, the racket's drawn over the picture with handles for where the hand holds it, the middle of its head and the edge of its head (its face). Nothing's worked out till Apply.")
+                Button { fixAsk = .clearMade } label: { Label("Clear results", systemImage: "eraser") }
+                    .buttonStyle(ChipStyle(active: false))
+                    .fixedSize()
+                    .disabled(!fixHasMade(clip))
+                    .help("Clear what Finish and Make 3D worked out: the body back to as the AI found it, the racket back to as detected. Your 2D keys on the video (racket and body) and what you set in 3D yourself stay. Asks first.")
                 if !fixHeadDrafts.isEmpty {
                     Text("\(fixHeadDrafts.count) to update").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
                         .help("Frames put right on the video: Finish (at the top, by Fix) makes them keys.")
