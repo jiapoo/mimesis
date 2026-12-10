@@ -4041,7 +4041,7 @@ struct StagePane: View {
     private func stage(_ items: [(index: Int, clip: Clip)]) -> some View {
         HStack(spacing: 1) {
             MotionStage(figures: figures(items), camera: $camera, editing: fixEditing, slides: slides, floor: look.floor,
-                        floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot, overlay: fixTrailOverlay, overlayTaps: fixTrailOverlay != nil)
+                        floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot, court: look.court, overlay: fixTrailOverlay, overlayTaps: fixTrailOverlay != nil)
                 .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                 // While a clip is set by hand: its player cut out over the stage, to set against.
                 .overlay {
@@ -4051,7 +4051,7 @@ struct StagePane: View {
             // The same bodies from another angle, turned by itself.
             if twoAngles {
                 MotionStage(figures: figures(items), camera: $camera2, slides: slides, showsCube: false, floor: look.floor,
-                            floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot)
+                            floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot, court: look.court)
                     .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                     .overlay(alignment: .bottom) { angleBar($camera2).padding(.bottom, 12) }
                     .clipped()
@@ -4922,6 +4922,7 @@ struct StagePane: View {
                 shown.floor = look.floor
                 shown.courtTurn = look.courtTurn
                 shown.courtSpot = look.courtSpot
+                shown.court = look.court
                 let timeline = ReelTimeline(shown, range: reelRange(clip))
                 // With a song or sound effects: the picture first, then the sound laid under it.
                 let music = shown.music.flatMap { FileManager.default.fileExists(atPath: $0.url.path) ? $0 : nil }
@@ -5131,7 +5132,7 @@ struct StagePane: View {
                            safe: CGRect, camera: Binding<StageCamera>) -> some View {
         let figure = index == 0 ? "A" : "B"
         return MotionStage(figures: shown, camera: camera, showsCube: false, floor: look.floor,
-                           floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot) { projection in
+                           floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot, court: look.court) { projection in
             AnyView(ReelMarks(projection: projection, step: step, time: local, figure: figure,
                               history: { seconds in history(clip, seconds) }, scale: scale,
                               hand: (grips[index] ?? clip.racketHand ?? .right) == .left ? "LeftHand" : "RightHand", language: plan.language,

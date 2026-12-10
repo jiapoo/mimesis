@@ -25,6 +25,17 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
     var courtAcross = 0.0
     var courtBack = 1.0
     var courtSpot: SIMD2<Double> { SIMD2(courtAcross, courtBack) }
+    /// The court's surface, and a hard court's colours.
+    var courtSurface = CourtLook.Surface.hard
+    var courtColor = CourtLook.HardColor.darkBlue
+    /// "Mimesis" painted on the ground behind the baseline. Only Mimesis Pro takes it away (its videos
+    /// carry no mark): without it, it's always there.
+    var courtMark = true
+
+    /// The court as drawn: the name on the ground unless it's been taken away with Pro.
+    @MainActor var court: CourtLook {
+        CourtLook(surface: courtSurface, hard: courtColor, mark: courtMark || !ProStore.shared.isPro ? "Mimesis" : nil)
+    }
 
     /// The look the app starts with (and goes back to).
     static let standard = MannequinLook()
@@ -69,7 +80,7 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
         (try? JSONEncoder().encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
-    private enum Keys: String, CodingKey { case skin, colors, lineColors, density, line, floor, courtTurn, courtAcross, courtBack }
+    private enum Keys: String, CodingKey { case skin, colors, lineColors, density, line, floor, courtTurn, courtAcross, courtBack, courtSurface, courtColor, courtMark }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -83,6 +94,9 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
         courtTurn = (try? c.decodeIfPresent(Double.self, forKey: .courtTurn)) ?? made.courtTurn
         courtAcross = (try? c.decodeIfPresent(Double.self, forKey: .courtAcross)) ?? made.courtAcross
         courtBack = (try? c.decodeIfPresent(Double.self, forKey: .courtBack)) ?? made.courtBack
+        courtSurface = (try? c.decodeIfPresent(CourtLook.Surface.self, forKey: .courtSurface)) ?? made.courtSurface
+        courtColor = (try? c.decodeIfPresent(CourtLook.HardColor.self, forKey: .courtColor)) ?? made.courtColor
+        courtMark = (try? c.decodeIfPresent(Bool.self, forKey: .courtMark)) ?? made.courtMark
     }
 
     func encode(to encoder: Encoder) throws {
@@ -96,6 +110,9 @@ struct MannequinLook: Codable, Equatable, RawRepresentable {
         try c.encode(courtTurn, forKey: .courtTurn)
         try c.encode(courtAcross, forKey: .courtAcross)
         try c.encode(courtBack, forKey: .courtBack)
+        try c.encode(courtSurface, forKey: .courtSurface)
+        try c.encode(courtColor, forKey: .courtColor)
+        try c.encode(courtMark, forKey: .courtMark)
     }
 }
 
@@ -164,12 +181,54 @@ struct MannequinPanel: View {
                            : "Turn the studio's light round the player. The same in the 3D, a reel and its video.")
             }
             if look.floor == .court {
+                courtControls
                 slider("Across", value: $look.courtAcross, in: -6...6, step: 0.25, standard: 0, format: "%+.2f",
                        help: "Where the player stands across the court: metres from the centre mark, to the right (facing the net) or the left (minus). The same in the 3D, a reel and its video.")
                 slider("Back", value: $look.courtBack, in: -11...8, step: 0.25, standard: 1, format: "%+.2f",
                        help: "Where the player stands along the court: metres behind the baseline, or inside the court (minus; the service line is −5.5 m). The same in the 3D, a reel and its video.")
             }
         }
+    }
+
+    /// The court's surface; a hard court's colours (the usual ones only); the name on the ground.
+    @ViewBuilder private var courtControls: some View {
+        HStack(spacing: 6) {
+            ForEach(CourtLook.Surface.allCases) { surface in
+                Button(surface.title) { look.courtSurface = surface }
+                    .buttonStyle(ChipStyle(active: look.courtSurface == surface))
+                    .help(surface == .hard ? "A hard court, in one of its usual colours."
+                          : surface == .clay ? "A red clay court, scuffed behind the baseline."
+                          : "A grass court, mown in stripes, worn to the earth behind the baseline.")
+            }
+        }
+        if look.courtSurface == .hard {
+            HStack(spacing: 6) {
+                ForEach(CourtLook.HardColor.allCases) { hard in
+                    let colors = hard.colors
+                    Button { look.courtColor = hard } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 4).fill(Color(red: colors.outside.x, green: colors.outside.y, blue: colors.outside.z))
+                            RoundedRectangle(cornerRadius: 2).fill(Color(red: colors.inside.x, green: colors.inside.y, blue: colors.inside.z))
+                                .padding(5)
+                        }
+                        .frame(width: 30, height: 20)
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(look.courtColor == hard ? Color.white : Color.white.opacity(0.2),
+                                                                           lineWidth: look.courtColor == hard ? 2 : 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(hard.title): the court, and round it.")
+                }
+            }
+        }
+        let pro = ProStore.shared.isPro
+        Toggle(isOn: Binding(get: { look.courtMark || !pro }, set: { look.courtMark = $0 })) {
+            Text("Mimesis on the ground").font(.caption)
+        }
+        .toggleStyle(.switch).controlSize(.mini)
+        .disabled(!pro)
+        .help(pro ? "\"Mimesis\" painted on the court behind the baseline (read from the far end). Off: a plain court, in the 3D, reels and their videos."
+                  : "\"Mimesis\" painted on the court behind the baseline. Mimesis Pro can take it away (its videos carry no mark).")
     }
 
     private var shownBodies: Int { max(1, min(2, bodies)) }

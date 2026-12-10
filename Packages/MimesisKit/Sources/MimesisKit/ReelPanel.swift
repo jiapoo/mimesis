@@ -251,7 +251,7 @@ struct ReelPanel: View {
     static func help(_ floor: StageFloor) -> String {
         switch floor {
         case .grid: "The 3D's own floor: a blue grid, a metre to four squares."
-        case .court: "A blue hard court with its lines, the player behind the baseline."
+        case .court: "A court with its lines (hard, clay or grass), the player behind the baseline."
         case .studio: "A dark studio with a pool of light under the player."
         case .none: "No floor: the player in the dark."
         }

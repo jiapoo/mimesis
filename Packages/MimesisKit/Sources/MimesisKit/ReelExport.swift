@@ -117,7 +117,7 @@ final class ReelExporter {
             var camera = slot.camera == 0 ? plan.view(at: moment) : plan.camera(slot.camera).camera
             camera.distance *= slot.zoom
             lap("draw")
-            let body = try await recorder.render(shown.figures, camera: camera, floor: plan.floor, floorTurn: plan.courtTurn * .pi / 180, floorSpot: plan.courtSpot)
+            let body = try await recorder.render(shown.figures, camera: camera, floor: plan.floor, floorTurn: plan.courtTurn * .pi / 180, floorSpot: plan.courtSpot, court: plan.court)
             lap("render 3D")
             let marks = ReelMarks(projection: recorder.projection(in: slot.rect.size), step: step, time: moment.local, figure: figure,
                                   history: shown.history, scale: slot.markScale, hand: hand, language: plan.language, safe: slot.safe)

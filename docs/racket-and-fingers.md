@@ -118,3 +118,16 @@ on the handle. The whole plan: `docs/fix-mode.md`, *Hands on the racket*.
 - **Look:** frame colour (the body's colour by default), throat, bumper, strings and grip colours. A stencil on the strings says "Mimesis" by default; turn it off, or type your own words and pick their colour.
 - **iPhone/iPad:** tap a point to select it. The **Slide** chip makes a drag slide the view (Shift-drag on a Mac). The A/B arrangement button is Mac-only, because iOS arranges by how it's held.
 - **Video:** in 3D the video can float over the stage. Drag it by its bar; the dock button puts it back.
+
+## The court (10 December 2026)
+
+Look › Floor › **Court** now has a surface: **Hard** (the usual colours only: blue with lighter blue
+round it, dark blue, green with red-brown round it, purple, grey), **Clay** (red, scuffed behind the
+baseline) or **Grass** (mown in stripes, worn to the earth behind the baseline). The same in the 3D, a
+reel and its video.
+
+**"Mimesis" is painted on the ground** behind the player's baseline, its letters facing the far end of
+the court (where a match's camera is, and the Front view). It's a decal on the floor, not raised
+letters. Only Mimesis Pro can switch it off (Pro's videos carry no mark); without Pro it's always on.
+It sits behind the player's own baseline rather than the far one, because the floor is drawn 16 m
+across round the player and the far baseline is 24 m away.

@@ -72,6 +72,8 @@ struct ReelPlan: Codable, Hashable {
     var courtTurn = 0.0
     /// Where the player stands on the court (set from the app's look when the video's made; not kept).
     var courtSpot = StageFloor.standardSpot
+    /// How the court looks (set from the app's look when the video's made; not kept).
+    var court = CourtLook()
     /// One view of the body, two (one above the other), or a small second one in the corner.
     var angles = ReelAngles.one
     var camera = ReelCamera(StageCamera(yaw: 0.6, pitch: 0.12, distance: 4.6))
