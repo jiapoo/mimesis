@@ -51,96 +51,100 @@ struct PictureFit {
     var usable: Bool { simd_length(simd_cross(rx, ry)) > 1e-9 }
 }
 
-/// A racket drawn over the picture to put it right: where the hand holds it, the top of its head (easier
-/// to see than the middle of its strings, and further from the hand, so its way is surer), which way it
-/// leans (towards the camera or away: the picture can't tell), and its strings' turn about its length
-/// (`face`, radians: 0 its strings facing the camera, as near as its lean lets them).
+/// A racket drawn over the picture to put it right: where the hand holds it (`grip`), and its head as
+/// four points on its rim: the top, the bottom (where the shaft comes in), and its sides (`side`: from
+/// the head's middle to its right side; the left mirrored). The head's oval gives the racket's way in 3D,
+/// how its strings face, and how near the camera it is (`Solved.near`: drawn bigger than at the body's
+/// distance, it's nearer), all but one thing the picture can't tell: whether it leans towards the camera
+/// or away (`lean`, ±1), its strings then facing the other side.
 struct RacketRig2D: Equatable {
     var grip: SIMD2<Float>
-    var tip: SIMD2<Float>
+    var top: SIMD2<Float>
+    var bottom: SIMD2<Float>
+    var side: SIMD2<Float>
     var lean: Float
-    var face: Float
 
     /// A racket's head: half its length along the racket and half its width across (metres, at size 1).
     static let headAlong: Float = 0.17, headAcross: Float = 0.13
 
-    /// The way the racket goes in 3D for this picture, the top of its head `reach` from the hand: leaning
-    /// out of the picture as far as its length there says (flat, if it's drawn longer than it is).
-    func along(_ fit: PictureFit, reach: Float) -> SIMD3<Float> {
-        let flat = fit.lifted(tip - grip), length = simd_length(flat)
-        guard length > 1e-6 else { return fit.depth * (lean < 0 ? -1 : 1) }
-        guard length < reach else { return flat / length }
-        return simd_normalize(flat + fit.depth * (lean < 0 ? -1 : 1) * (reach * reach - length * length).squareRoot())
+    /// The middle of the strings, in the picture.
+    var centre: SIMD2<Float> { (top + bottom) / 2 }
+    /// The head's halves in the picture: along it (to the top) and across it (to the right side).
+    var halfAlong: SIMD2<Float> { (top - bottom) / 2 }
+
+    /// The racket in 3D as its head's drawn: its way along (to the head), across its strings (to the
+    /// right side), the way its strings face, and how much bigger it shows than at the body's distance.
+    struct Solved {
+        var along: SIMD3<Float>
+        var across: SIMD3<Float>
+        var face: SIMD3<Float>
+        var near: Float
     }
 
-    /// Drawn longer than the racket reaches (by its picture), so it can't lie there.
-    func tooLong(_ fit: PictureFit, reach: Float) -> Bool { simd_length(fit.lifted(tip - grip)) > reach * 1.03 }
-
-    /// The middle of the strings in the picture, for the racket going `along`.
-    func centre(_ fit: PictureFit, along: SIMD3<Float>, size: Float) -> SIMD2<Float> { tip - fit.way(along * Self.headAlong * size) }
-
-    /// The way the strings face as it shows in the picture (an arrow out of the strings): of the two
-    /// rackets that look alike (`flipped`), on opposite sides.
-    func faceArrow(_ fit: PictureFit, along: SIMD3<Float>, length: Float) -> (way: SIMD2<Float>, towards: Bool) {
-        let n = Self.faceWay(face, along: along, depth: fit.depth)
-        return (fit.way(n * length), simd_dot(n, fit.depth) >= 0)
-    }
-
-    /// The same racket in the picture, leaning the other way (towards the camera or away) with its strings
-    /// as they'd look then: its face arrow goes to the other side.
-    var flipped: RacketRig2D { var r = self; r.lean = -lean; r.face = -face; return r }
-
-    /// The two ways square to the racket the face turns between: nearest the camera, and across.
-    static func axes(along: SIMD3<Float>, depth: SIMD3<Float>) -> (toward: SIMD3<Float>, across: SIMD3<Float>) {
-        var toward = depth - along * simd_dot(depth, along)
-        if simd_length(toward) < 1e-4 {
-            // (Pointing at the camera: any way square to it.)
-            toward = simd_cross(along, abs(along.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0))
+    /// The head's oval taken back to 3D. Its halves along and across are the head's own two halves,
+    /// square to each other, seen by a far camera: three conditions for the three things the picture
+    /// doesn't show (how far each half goes towards the camera, and how near the racket is).
+    func solve(_ fit: PictureFit, size: Float) -> Solved? {
+        let n = fit.depth, a = Self.headAlong * size, b = Self.headAcross * size
+        let u = fit.lifted(halfAlong), v = fit.lifted(side)
+        let p = simd_length_squared(u), q = simd_length_squared(v), c = simd_dot(u, v)
+        guard p > 1e-10 || q > 1e-10 else { return nil }
+        // (a²b²)x² − (a²q + b²p)x + (pq − c²) = 0, x the nearness squared: the larger root (the other leaves
+        // a half shorter than it shows).
+        let A = a * a * b * b, B = a * a * q + b * b * p, C = p * q - c * c
+        let x = (B + max(0, B * B - 4 * A * C).squareRoot()) / (2 * A)
+        let k = x.squareRoot()
+        let sign: Float = lean < 0 ? -1 : 1
+        var alpha = sign * max(0, a * a * x - p).squareRoot()
+        var beta: Float
+        if abs(alpha) > 1e-5 * max(a, 1e-3) {
+            beta = -c / alpha
+        } else {
+            alpha = 0
+            beta = sign * max(0, b * b * x - q).squareRoot()
         }
-        toward = simd_normalize(toward)
-        return (toward, simd_normalize(simd_cross(along, toward)))
+        let along = simd_normalize(u + n * alpha), across = simd_normalize(v + n * beta)
+        // (Its strings face along × across: the side the arrow's drawn.)
+        let face = simd_normalize(simd_cross(along, across))
+        guard along.x.isFinite, across.x.isFinite, face.x.isFinite else { return nil }
+        return Solved(along: along, across: across, face: face, near: k)
     }
 
-    /// The way the strings face, for this rig's face turn.
-    static func faceWay(_ face: Float, along: SIMD3<Float>, depth: SIMD3<Float>) -> SIMD3<Float> {
-        let a = axes(along: along, depth: depth)
-        return simd_normalize(a.toward * cos(face) + a.across * sin(face))
-    }
+    /// The same picture, the racket leaning the other way (towards the camera or away): its strings face
+    /// the other side, its arrow on the other side.
+    var flipped: RacketRig2D { var r = self; r.lean = -lean; return r }
 
-    /// The face turn that faces the strings `face`.
-    static func faceTurn(_ face: SIMD3<Float>, along: SIMD3<Float>, depth: SIMD3<Float>) -> Float {
-        let a = axes(along: along, depth: depth)
-        return atan2(simd_dot(face, a.across), simd_dot(face, a.toward))
-    }
-
-    /// The edge of the head across the strings (where the face's handle is), in the picture.
-    func faceHandle(_ fit: PictureFit, along: SIMD3<Float>, size: Float) -> SIMD2<Float> {
-        let n = Self.faceWay(face, along: along, depth: fit.depth)
-        return centre(fit, along: along, size: size) + fit.way(simd_normalize(simd_cross(n, along)) * Self.headAcross * size)
-    }
-
-    /// The head's rim in the picture (the frame its strings lie in, seen from the camera).
-    func rim(_ fit: PictureFit, along: SIMD3<Float>, size: Float, count: Int = 40) -> [SIMD2<Float>] {
-        let n = Self.faceWay(face, along: along, depth: fit.depth), across = simd_normalize(simd_cross(n, along))
-        let head = centre(fit, along: along, size: size)
+    /// The head's rim in the picture (exact: a far camera keeps an oval's halves its halves).
+    func rim(count: Int = 40) -> [SIMD2<Float>] {
+        let c = centre, u = halfAlong
         return (0...count).map { k in
-            let a = Float(k) / Float(count) * 2 * .pi
-            return head + fit.way(along * (cos(a) * Self.headAlong * size) + across * (sin(a) * Self.headAcross * size))
+            let t = Float(k) / Float(count) * 2 * .pi
+            return c + u * cos(t) + side * sin(t)
         }
     }
 
-    /// The face turn whose handle comes nearest `point` in the picture (the nearer to the turn it has, of
-    /// two that look alike).
-    func faceTurn(towards point: SIMD2<Float>, _ fit: PictureFit, along: SIMD3<Float>, size: Float) -> Float {
-        var best = face, score = Float.infinity
-        for k in 0..<360 {
-            let f = Float(k) * .pi / 180
-            var r = self
-            r.face = f
-            let miss = simd_distance(r.faceHandle(fit, along: along, size: size), point)
-            let turn = abs(remainder(f - face, 2 * .pi))
-            if miss + turn * 2 < score { score = miss + turn * 2; best = f }
-        }
-        return best
+    /// The way the strings face as it shows in the picture (an arrow out of the strings, `length` metres
+    /// as near as the racket is).
+    func faceArrow(_ fit: PictureFit, solved: Solved, length: Float) -> SIMD2<Float> {
+        fit.way(solved.face * length * solved.near)
+    }
+
+    /// Where the handle would be for this head (`reach`: metres from where it's held to the middle of the
+    /// strings), and whether the handle drawn is far from it: the head and the handle can't both be right.
+    func handleFor(_ fit: PictureFit, solved: Solved, reach: Float) -> SIMD2<Float> {
+        centre - fit.way(solved.along * reach * solved.near)
+    }
+
+    func handleOff(_ fit: PictureFit, solved: Solved, reach: Float) -> Bool {
+        let expected = handleFor(fit, solved: solved, reach: reach)
+        return simd_distance(expected, grip) > max(simd_length(halfAlong), 4) * 0.9
+    }
+
+    /// The head as the 3D racket has it: its middle at `centre` (stage space), its ways, size and lean.
+    static func head(grip: SIMD2<Float>, centre: SIMD3<Float>, along: SIMD3<Float>, face: SIMD3<Float>, size: Float, fit: PictureFit) -> RacketRig2D {
+        let across = simd_normalize(simd_cross(face, along))
+        let a = along * headAlong * size, b = across * headAcross * size
+        let leanWay = abs(simd_dot(along, fit.depth)) > 1e-3 ? simd_dot(along, fit.depth) : simd_dot(across, fit.depth)
+        return RacketRig2D(grip: grip, top: fit.point(centre + a), bottom: fit.point(centre - a), side: fit.way(b), lean: leanWay < 0 ? -1 : 1)
     }
 }
