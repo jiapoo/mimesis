@@ -191,6 +191,8 @@ struct StagePane: View {
     }
     /// Rows of Fix's Keys list chosen (their times), to delete together.
     @State private var fixKeysChosen: Set<Double> = []
+    /// The floating panel's size, to keep it on the picture and above the timeline.
+    @State private var fixBarSize = CGSize(width: 620, height: 90)
     /// The row chosen last (a click, or ⌘-click): Shift-click chooses from it to the row clicked.
     @State private var fixKeysAnchor: Double?
     /// The row of the Keys list opened (Edit): what was set there, to delete one by one.
@@ -206,6 +208,9 @@ struct StagePane: View {
     @State private var fixKept3D: [Double] = []
     /// The racket on the picture at each frame between the 2D keys, as Finish last worked it out.
     @State private var fixInBetween: [Double: RacketRig2D] = [:]
+    /// The racket on the picture at every frame of the swing, for playing (and what it was worked out from).
+    @State private var fixPlayRigs: [(time: Double, rig: RacketRig2D?)] = []
+    @State private var fixPlayStamp = ""
     @AppStorage(MimesisSettings.fixShowsJointsKey) private var jointsByDefault = false
     @AppStorage("stageDotColor") private var dotHex = "#33CCFF"
     @AppStorage("stageDotSize") private var dotSize = 9.0
@@ -2991,6 +2996,70 @@ struct StagePane: View {
         }
     }
 
+    /// The picture's fit at `t` (Fix mode): the 3D body matched to where Vision saw it over ±0.75 s.
+    private func fixPictureFit(_ clip: Clip, at t: Double) -> PictureFit? {
+        let near = clip.racketSeen.filter { $0.body != nil && abs($0.time - t) <= 0.75 }
+        let samples: [(pose: Pose3D, shift: SIMD3<Double>, body: [String: SIMD2<Float>], weight: Double)] = near.compactMap { m in
+            guard let p = pose(clip, at: m.time), let body = m.body else { return nil }
+            let d = (m.time - t) / 0.3, v = travel(clip, at: m.time)
+            return (p, SIMD3(v.x, v.y, v.z), body, exp(-d * d / 2))
+        }
+        guard let raw = Self.fitPicture(samples) else { return nil }
+        let fit = PictureFit(raw)
+        return fit.usable ? fit : nil
+    }
+
+    /// What changes the racket drawn while playing: when it does, it's worked out again.
+    private func fixPlayKey(_ clip: Clip) -> String {
+        "\(clip.racketDrafts.hashValue)|\(clip.racket2DFollow)|\(fixInBetween.count)|\(clip.foundRacket.count)|\(clip.racketKeys.hashValue)|\(fixSpan(clip))|\(clip.racketMarks.count)"
+    }
+
+    /// The racket on the picture at every frame of the swing, for playing: your 2D keys as drawn, the
+    /// frames between as Finish worked them out, the rest as the 3D has it. Once, till something changes.
+    private func fixPreparePlayback(_ clip: Clip) {
+        let key = fixPlayKey(clip)
+        guard key != fixPlayStamp else { return }
+        var fit: PictureFit?
+        for draft in clip.racketDrafts.values { if case let .rig(_, f) = draft { fit = f; break } }
+        if fit == nil { fit = fixPictureFit(clip, at: now(clip)) }
+        let span = fixSpan(clip), half = halfFrame(clip)
+        fixPlayRigs = fixTimes(clip).filter { span.contains($0) }.map { t in
+            switch fixHeadDraft(clip, at: t) {
+            case let .rig(r, _)?: return (t, r)
+            case .hidden?: return (t, nil)
+            default: break
+            }
+            if Self.isOut(clip.racketMarks.first { abs($0.time - t) < half && !$0.kind.isBeside }?.kind) { return (t, nil) }
+            if let r = fixInBetweenAt(clip, t) { return (t, r) }
+            guard let fit else { return (t, nil) }
+            let v = travel(clip, at: t)
+            return (t, fixRigBase(clip, at: t, fit: fit, shift: SIMD3(v.x, v.y, v.z))?.rig)
+        }
+        fixPlayStamp = key
+    }
+
+    /// Playing while editing on the video: the racket at the frame the player's showing (asked of it each
+    /// time the screen's drawn), from the frames worked out before (`fixPreparePlayback`); keys orange.
+    private func fixPlayLayer(_ clip: Clip, size: CGSize) -> some View {
+        TimelineView(.animation) { _ in
+            let t = clip.engine.player.map { $0.currentTime().seconds } ?? now(clip)
+            let frame = fixPlayRigs.min { abs($0.time - t) < abs($1.time - t) }
+            let isKey: Bool = { if case .rig? = frame.flatMap({ fixHeadDraft(clip, at: $0.time) }) { return true }; return false }()
+            Canvas { context, box in
+                guard let rig = frame?.rig, abs((frame?.time ?? 0) - t) < 0.05 else { return }
+                let scale = min(box.width / size.width, box.height / size.height)
+                let ox = (box.width - size.width * scale) / 2, oy = (box.height - size.height * scale) / 2
+                let view = { (q: SIMD2<Float>) -> CGPoint in CGPoint(x: ox + CGFloat(q.x) * scale, y: oy - CGFloat(q.y) * scale) }
+                let color: Color = isKey ? .orange : .white
+                var rim = Path(); rim.addLines(rig.rim().map(view))
+                context.stroke(rim, with: .color(color), lineWidth: 2)
+                var shaft = Path(); shaft.move(to: view(rig.grip)); shaft.addLine(to: view(rig.bottom))
+                context.stroke(shaft, with: .color(color), lineWidth: 2)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
     /// The 3D as it is now drawn over the clip's video (Fix mode): the body fitted to where Vision saw it
     /// in the picture at this moment (a straight projection, the camera taken as far off), the racket and
     /// its path drawn with the same fit, and the head the finder saw, to see what to put right.
@@ -3009,7 +3078,12 @@ struct StagePane: View {
             }
             let here = shifted(t)
             let fit = Self.fitPicture(samples)
-            if fixHeadEditing {
+            if fixHeadEditing && clip.engine.isPlaying {
+                // Playing: the racket drawn from each frame's as worked out before, in step with the frame
+                // the video shows (nothing worked out while it plays).
+                fixPlayLayer(clip, size: size)
+                    .onAppear { fixPreparePlayback(clip) }
+            } else if fixHeadEditing {
                 fixHeadLayer(clip, size: size, fit: fit, shifted: shifted, zoom: videoZooms[item.index])
             } else if let pose = pose(clip, at: t), let fit {
                 // (No racket on the video, nor its choices: only the body and the path of its head.)
@@ -3255,6 +3329,7 @@ struct StagePane: View {
         }
         fixInBetween = cache
         clip.fix2DDone = clip.racketDrafts
+        fixPreparePlayback(clip)
         Self.fixLog.notice("Finish (2D): \(keys.count) keys, \(cache.count) frames worked out between them")
         say2D(keys.count < 2 ? "Finished: \(keys.count) 2D key\(keys.count == 1 ? "" : "s") — two or more to work out the frames between."
                              : "Finished in 2D: \(cache.count) frames between your \(keys.count) keys, the keys as you drew them. Step through to check; Make 3D when it's right.")
@@ -3799,8 +3874,11 @@ struct StagePane: View {
     /// (left) to wherever it's out of the way; it stays there next time.
     private func fixFloatingBar(_ clip: Clip, zoom: CGFloat, zoomed: @escaping (CGFloat) -> Void, in box: CGSize) -> some View {
         let panel = CGSize(width: 620, height: 70)
-        let x = min(max(0, fixBarX + fixBarDrag.width), max(0, box.width - 80))
-        let y = min(max(0, fixBarY + fixBarDrag.height), max(0, box.height - 40))
+        // (Kept wholly on the picture and above the timeline, which runs under the bottom of it.)
+        let maxX = max(0, box.width - fixBarSize.width - 4)
+        let maxY = max(0, box.height - Self.timelineInset - 28 - fixBarSize.height - 8)
+        let x = min(max(0, fixBarX + fixBarDrag.width), maxX)
+        let y = min(max(0, fixBarY + fixBarDrag.height), maxY)
         return HStack(alignment: .center, spacing: 8) {
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 12, weight: .bold))
@@ -3809,8 +3887,8 @@ struct StagePane: View {
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { fixBarDrag = $0.translation }
                     .onEnded { drag in
-                        fixBarX = min(max(0, fixBarX + drag.translation.width), max(0, box.width - 80))
-                        fixBarY = min(max(0, fixBarY + drag.translation.height), max(0, box.height - 40))
+                        fixBarX = min(max(0, fixBarX + drag.translation.width), maxX)
+                        fixBarY = min(max(0, fixBarY + drag.translation.height), maxY)
                         fixBarDrag = .zero
                     })
                 .help("Drag the panel to wherever it's out of the way (it stays there).")
@@ -3837,6 +3915,7 @@ struct StagePane: View {
         .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.15)))
         .shadow(radius: 6)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { fixBarSize = $0 }
         .offset(x: x, y: y)
     }
 
@@ -5983,6 +6062,14 @@ struct StagePane: View {
 
     /// Where the other hand holds the racket for a stretch, and how it's turned against it: taken once,
     /// from the body at the stretch's start (kept till what it's taken from changes).
+    /// Why the other hand isn't on the racket, in the app's log (each said once a run).
+    private static var supportSaid: Set<String> = []
+    private static func supportSay(_ why: String) {
+        guard !supportSaid.contains(why) else { return }
+        supportSaid.insert(why)
+        Logger(subsystem: "com.ljworkshop.mimesis", category: "Support").error("Other hand: \(why, privacy: .public)")
+    }
+
     private func supportHold(_ clip: Clip, _ stretch: SupportStretch, side: BodySide, hold: HandGrip) -> SupportHold? {
         let key = "\(ObjectIdentifier(clip))|\(stretch.id)|\(stretch.start)|\(stretch.along ?? -1)|\(side)|\(hold.hashValue)|\(clip.layers.hashValue)|\(clip.racketKeys.hashValue)|\(clip.foundRacket.count)|\(clip.trimStart)"
         if let kept = SupportHolds.kept[key] { return kept }
@@ -6033,6 +6120,13 @@ struct StagePane: View {
                     .compactMap { pose(clip, at: t + $0 / 30) }
             }
             // The other hand on the racket, as set for the stretch it's in (eased on and off at its ends).
+            if let stretch = clip.supports.at(t) {
+                if figure.grip == nil { Self.supportSay("a stretch on the racket at \(String(format: "%.2f", t)) s, but no hand grips (choose Lefty or Righty)") }
+                else if figure.racket == nil { Self.supportSay("a stretch on the racket at \(String(format: "%.2f", t)) s, but no racket shown there\(fixHeadEditing ? " (editing on the video hides it)" : "")") }
+                else if let side = figure.grip, let hold = figure.racket, supportHold(clip, stretch, side: side, hold: hold) == nil {
+                    Self.supportSay("no hold worked out at the stretch's start (\(String(format: "%.2f", stretch.start)) s): no body or racket there")
+                }
+            }
             if let side = figure.grip, let hold = figure.racket, let stretch = clip.supports.at(t),
                let support = supportHold(clip, stretch, side: side, hold: hold), let character = figure.character {
                 figure.support = support
