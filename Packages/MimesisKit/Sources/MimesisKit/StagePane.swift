@@ -146,6 +146,8 @@ struct StagePane: View {
     @AppStorage("fixBodyNames") private var fixBodyNames = true
     /// Editing on the video, the 3D worked out at once from what's drawn (off: the 3D waits for Make 3D).
     @AppStorage("fixLive3D") private var fixLive3D = false
+    /// The 3D made from the body alone (Make 3D body), not yet with the racket.
+    @State private var fixBodyOnly = false
     /// The body on the picture at each frame between its 2D keys, as Finish last worked it out.
     @State private var fixBodyBetween: [Double: [String: SIMD2<Float>]] = [:]
     /// The handle last taken (the arrow keys nudge it).
@@ -3989,7 +3991,12 @@ struct StagePane: View {
         let still = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         var made: [String: [TurnKey]] = [:]
         var frames = 0, flipped: [Double] = [], hips = 0
-        for (u, marks) in clip.bodyDrafts.sorted(by: { $0.key < $1.key }) {
+        // (Your marked frames, and the frames between them as Finish body worked them out on the video:
+        // the 3D follows your corrections frame by frame, not only at your marks.)
+        let half = halfFrame(clip)
+        var frameMarks = clip.bodyDrafts
+        for (u, between) in fixBodyBetween where !frameMarks.keys.contains(where: { abs($0 - u) < half }) { frameMarks[u] = between }
+        for (u, marks) in frameMarks.sorted(by: { $0.key < $1.key }) {
             let before = clip.edits(at: u)
             guard let solved = fixBodyFrame(clip, at: u, marks: marks, before: before) else { continue }
             let e = solved.edits
@@ -4201,12 +4208,19 @@ struct StagePane: View {
             .help("Finish body (⌥⌘↩), in 2D: the joints worked out on the video at the frames between your body marks. Your marks stay just as put; nothing in 3D changes.")
         }
         @ViewBuilder func make() -> some View {
-            Button { fixMake3D(clip) } label: { Label(waiting3D == 0 ? "3D made" : "Make 3D", systemImage: "cube") }
-                .buttonStyle(ChipStyle(active: waiting3D > 0))
+            let bodyWaiting3D = fixBodyChanged(clip, since: clip.fix3DBodyDone) + (clip.userLayers.hashValue != fixBodyStamp ? 1 : 0)
+            Button { fixMake3DBody(clip) } label: { Label(bodyWaiting3D == 0 && (fixBodyOnly || waiting3D == 0) ? "3D body made" : "Make 3D body", systemImage: "figure.stand") }
+                .buttonStyle(ChipStyle(active: bodyWaiting3D > 0))
+                .fixedSize()
+                .disabled(clip.bodyDrafts.isEmpty && clip.userLayers.hashValue == fixBodyStamp)
+                .keyboardShortcut(.return, modifiers: [.command, .shift, .option])
+                .help("Make 3D body (⌥⇧⌘↩): the 3D mannequin alone, from your body marks (Finish body first if it's waiting), no racket. Each joint moves only as far as you moved its dot; the rest is as the AI had it. Then Make 3D + racket puts the racket in its hand.")
+            Button { fixMake3D(clip) } label: { Label(waiting3D == 0 && !fixBodyOnly ? "3D + racket made" : "Make 3D + racket", systemImage: "tennis.racket") }
+                .buttonStyle(ChipStyle(active: waiting3D > 0 || fixBodyOnly))
                 .fixedSize()
                 .disabled(fix2DKeys(clip).isEmpty && clip.bodyDrafts.isEmpty && clip.userLayers.hashValue == fixBodyStamp)
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
-                .help("Make 3D (⇧⌘↩): the 3D from your 2D keys, the body onto its marks, the racket in the hand as drawn. Your 2D keys stay as drawn, and what you set in 3D yourself is kept.")
+                .help("Make 3D + racket (⇧⌘↩): the 3D body from your marks as Make 3D body makes it, then the racket from your 2D racket keys put in its hand (the body moved no more than a touch to hold it). Finishes the body and racket on the video first if they're waiting. Your 2D keys stay as drawn, and what you set in 3D yourself is kept.")
             if fixWorking { ProgressView().controlSize(.mini) }
         }
         return ViewThatFits(in: .horizontal) {
@@ -4252,7 +4266,31 @@ struct StagePane: View {
         say2D("Cleared what was worked out: the racket taken away, the body as the AI found it (with your own edits). Your 2D keys stay; Make 3D brings the racket back.")
     }
 
+    /// Make 3D body: the 3D mannequin alone from your body marks (Finish body first if waiting), no
+    /// racket: to see the body right before the racket's put in its hand (Make 3D + racket).
+    private func fixMake3DBody(_ clip: Clip) {
+        if fixBodyChanged(clip, since: clip.fix2DBodyDone) > 0, !clip.bodyDrafts.isEmpty { fixFinishBody(clip, quiet: true) }
+        if clip.layers.contains(where: { $0.name == Clip.madeLayer }) {
+            let chosen = clip.layers.indices.contains(clip.layer) ? clip.layers[clip.layer].id : nil
+            clip.layers.removeAll { $0.name == Clip.madeLayer }
+            clip.layer = chosen.flatMap { id in clip.layers.firstIndex { $0.id == id } } ?? 0
+        }
+        let body = fixSolveBody(clip)
+        clip.fix3DBodyDone = clip.bodyDrafts
+        fixBodyWorkedIn(clip)
+        clip.showsFoundRacket = false
+        fixBodyOnly = true
+        var said = [body.frames > 0
+            ? String(format: "Made the 3D body at %d frame%@: each joint moved as you moved its dot (within %.0f px), the rest as the AI had it", body.frames, body.frames == 1 ? "" : "s", clip.fix3DBodyError.values.max() ?? 0)
+            : "No body marks yet: the 3D body is as the AI found it"]
+        if !body.flipped.isEmpty { said.append("an elbow or knee would have bent the wrong way at " + body.flipped.map { String(format: "%.2f s", $0) }.joined(separator: ", ") + ": left as it was") }
+        said.append("no racket yet: Make 3D + racket puts it in the hand")
+        say2D(said.joined(separator: "; ") + ".")
+        if fixHeadEditing { fixHeadEditing = false }
+    }
+
     private func fixMake3D(_ clip: Clip) {
+        fixBodyOnly = false
         // One go: the body and the racket finished on the video first where they're waiting (the frames
         // between your keys worked out), then the 3D from all of it.
         if fixBodyChanged(clip, since: clip.fix2DBodyDone) > 0, !clip.bodyDrafts.isEmpty { fixFinishBody(clip, quiet: true) }
