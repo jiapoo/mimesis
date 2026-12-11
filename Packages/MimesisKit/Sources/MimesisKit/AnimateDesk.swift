@@ -243,10 +243,13 @@ struct AnimateDock: View {
     var keys = true
     /// Fix's own buttons, at the start of the bar.
     var fixButtons: AnyView? = nil
+    /// At the bar's two ends: the buttons for the panels on that side.
+    var leading: AnyView? = nil
+    var trailing: AnyView? = nil
 
     var body: some View {
         VStack(spacing: 0) {
-            AnimateToolbar(desk: desk, clip: clip, host: host, tools: tools, keys: keys, fixButtons: fixButtons)
+            AnimateToolbar(desk: desk, clip: clip, host: host, tools: tools, keys: keys, fixButtons: fixButtons, leading: leading, trailing: trailing)
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
             AnimateTimeline(desk: desk, clip: clip, host: host)
         }
@@ -307,6 +310,8 @@ struct AnimateSide: View {
     var otherHand: AnyView? = nil
     /// At the top: Fix's own sections (the steps, the player, the view, what was detected, the racket's look).
     var top: AnyView? = nil
+    /// ✕: the panel hidden (nil: Fix left).
+    var hide: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -315,9 +320,9 @@ struct AnimateSide: View {
                 Text("Fix · \(title)").font(.system(size: 13, weight: .bold))
                 if host.working { ProgressView().controlSize(.mini) }
                 Spacer()
-                Button { host.close() } label: { Image(systemName: "xmark") }
+                Button { if let hide { hide() } else { host.close() } } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain)
-                    .help("Leave Fix mode (everything set is kept with the clip).")
+                    .help(hide == nil ? "Leave Fix mode (everything set is kept with the clip)." : "Hide this panel (◨ at the right end of the bar over the timeline shows it again).")
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 12).padding(.vertical, 10)
@@ -501,10 +506,13 @@ private struct AnimateToolbar: View {
     /// The keys (Space, arrows, I, ⌫…) taken here: not while the video's being edited.
     var keys = true
     var fixButtons: AnyView? = nil
+    var leading: AnyView? = nil
+    var trailing: AnyView? = nil
 
     var body: some View {
         HStack(spacing: 6) {
-            if let fixButtons { fixButtons }
+            if let leading { leading; divider }
+            if let fixButtons { fixButtons; divider }
             transport
             TimelineView(.animation(minimumInterval: 1 / 15, paused: !clip.engine.isPlaying)) { _ in
                 let t = AnimateLook.now(clip)
@@ -547,30 +555,24 @@ private struct AnimateToolbar: View {
                     ForEach(AnimateBodyGroup.allCases) { g in
                         Toggle(g.rawValue, isOn: Binding(get: { desk.keyGroups.contains(g) }, set: { on in if on { desk.keyGroups.insert(g) } else { desk.keyGroups.remove(g) } }))
                     }
+                    Divider()
+                    Toggle("Racket's 3D made again after its keys change here", isOn: $desk.autoRefit)
                 } label: { chipLabel("Keying", "key", on: false) }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .help("What I keys when no row is chosen, and what ⌥⌘C copies: the racket's 3D, and these body groups.")
+                    .help("What I keys when no row is chosen, and what ⌥⌘C copies: the racket's 3D, and these body groups. Also: whether the racket's 3D is made again at once after its keys are moved, deleted or added on the timeline.")
             }
             Spacer(minLength: 8)
             if host.working { ProgressView().controlSize(.mini) }
             Text(desk.status).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1).frame(maxWidth: 300, alignment: .trailing)
                 .help(desk.status)
-            if tools {
-                Button { desk.autoRefit.toggle() } label: {
-                    Label("Auto refit", systemImage: desk.autoRefit ? "checkmark.square.fill" : "square").font(.caption2.weight(.semibold))
-                }
-                .buttonStyle(.plain).foregroundStyle(desk.autoRefit ? .white : Theme.secondary).fixedSize()
-                .help("After the racket's keys are moved, deleted or added here, work its 3D out again over the whole swing (Finish 3D).")
-            }
-            Button { host.refit() } label: { Label("Finish 3D", systemImage: "cube").font(.caption.weight(.semibold)) }
-                .buttonStyle(ChipStyle(active: true)).fixedSize()
-                .keyboardShortcut(.return, modifiers: [.option, .command]).disabled(host.working)
-                .help("Finish 3D (⌥⌘↩): the racket's 3D over the whole swing again, from your 2D keys and the frames set in 3D.")
+            if let trailing { divider; trailing }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background { if keys { shortcuts } }
     }
+
+    private var divider: some View { Rectangle().fill(Color.white.opacity(0.15)).frame(width: 1, height: 16) }
 
     private func chipLabel(_ title: String, _ icon: String, on: Bool) -> some View {
         Label(title, systemImage: icon)

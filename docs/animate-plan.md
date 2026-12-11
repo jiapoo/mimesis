@@ -22,7 +22,7 @@ Fix mode is Animate mode: one mode, on the 3D stage and its views.
 │ smoothing    │                                          │ checks · racket ·  │
 │ marks        │                                          │ swing · pose ·     │
 │              │                                          │ other hand         │
-├ ◧ ◨ │ Righty View Look │ Gizmo Own-3D Edit-on-video Blur Find-racket │ ⏮◀▶▶⏭ f · s │ Phases Auto-key AI Onion Keying … ┤
+├ ◧ │ Righty View Look │ Gizmo Own-3D Edit-on-video Blur Find-racket │ ⏮◀▶▶⏭ f · s │ Phases Auto-key AI Onion Keying … status │ ◨ ┤
 ├ Dope sheet | Graph ── Swing/Whole clip ── zoom ── legend ───────────────────┤
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -32,16 +32,20 @@ Fix mode is Animate mode: one mode, on the 3D stage and its views.
 - **Mannequin** opens the mannequin's look in a panel down the left of the stage, clear of the bodies.
 - **Racket** (stage bar, beside Fix): the racket shown or not.
 - **The bar over the timeline:**
-  - **◧ ◨:** hide or show the left (body) and right (Fix) panels.
+  - **◧** (left end) and **◨** (right end): hide or show the body panel and the Fix panel. Each panel's ✕ hides it too (Fix is left by the Fix button on the stage bar).
   - **Righty / Lefty**, **View**, **Look:** each opens a popover: Player and grip; the View (the path: None, Near, Swing, Whole, coloured by speed by default; its stretch; what shows); the racket's look.
   - **Gizmo** (H): the handles to edit what's chosen. **Own 3D** is what's drawn: the racket's own 3D, free of the body. With both on, the gizmo sits on that racket. **Double-click an axis** (its arrow or arc) to turn the racket half a turn about it.
   - **Edit on video:** put the racket right on the video where it's shown; the layout stays (with the 3D alone, the video floats over it while editing).
   - **Blur:** the racket's motion blur. **Find racket**, then playing, then Animate's tools.
 - **Left panel:** the body, every joint (the tree), the hands, smoothing and the marks.
-- **Right panel:** the racket / body switch for the gizmo; then the steps, **Detected**; then Animate's key chosen, checks, racket, swing, pose and other hand.
-- **Detected:** labelled rows. **Racket:** Finish 2D, Finish 3D, and ⋯ (clear 2D, clear 3D). **Face:** the four ways the racket's face can be at this frame (towards or away, as seen or turned over; • the AI saw it), click (or 1–4) to mark one. **Body:** Make 3D + racket, Clear. **Path:** the spots to edit at, and **Edit here**.
-- **The path** (View › Path): on the racket's own 3D, over the stretch chosen, coloured by how fast its head goes; your keys marked on it (yellow dots your 2D keys, cyan diamonds frames set in 3D); click a mark to edit the racket there.
-- **Finish 3D** does it all: the racket's own 3D fitted to your 2D keys over the whole swing, the frames you set in 3D keeping how they're turned, smoothed; then its handle put at the mannequin's racket hand in every frame, held at its bottom (the butt just inside the hand), each frame's posture kept. What the 2D keys say for sure is the posture, not where it is; the hand says where. It's still the racket's own 3D, not bound to the hand, and the mannequin is only read, never changed. Press it again each time the racket or the body changes. ⌘Z takes it back. On Alcaraz's forehand: the handle in the hand in all 357 frames, the path smoother (jolt 0.9 cm a frame, was 2.0), but about 80 px off the drawings, because the body is off the picture (step 1 below fixes that).
+- **Right panel:** **Racket / Body** at the top: what the gizmo and clicks take. Racket: the racket's own 3D. Body: the joints show as dots (even with Own 3D on); click one to choose it. Then the steps, **Detected**; then Animate's key chosen, checks, racket, swing, pose and other hand.
+- **The floating panel** (bottom right of the stage): the racket's numbers (Up, Round, Face; the handle's way off the hand in cm; whether there's a 3D key here), or the chosen joint's (Bend, Side, Twist from as found; how bent the elbow or knee is). The pencil switches to typing numbers (a key at the frame shown). Racket: **Flip 180°** about Across, Along or Face. Joint: **Straight** (the elbow or knee in line), **↺ ↻** (the elbow or knee swung 10° round the shoulder-to-wrist line, the hand left where it is), and **Pins** for each hand and foot.
+- **Detected:** labelled rows. **Racket:** Finish 2D, Finish 3D, and ⋯ (clear 2D, clear 3D). **Face:** the four ways the racket's face can be at this frame (towards or away, as seen or turned over; • the AI saw it), click (or 1–4) to mark one. **Body:** **Finish** (a smooth movement through the body's keys: one curve through them, each as set), Make 3D + racket, Clear. **Path:** the spots to edit at, and **Edit here**.
+- **Keys:** three kinds, each on its own: 2D racket (drawn on the video), 3D racket (set in 3D), body (joints). Working anything out only goes between keys of its own kind, and never changes a key.
+  - A 2D key set (or let go of after a drag) is brought into 3D at once: its 3D key there, the racket turned as drawn, its handle at the hand's grip.
+  - A 3D key set is drawn back on the video: the 2D key there gets its head and turn; the handle stays where it was drawn.
+- **The path** (View › Path): the top of the racket's head (as on the video), on its own 3D, over the stretch chosen, coloured by how fast it goes; your keys marked on it (yellow dots your 2D keys, cyan diamonds frames set in 3D); click a mark to edit the racket there.
+- **Finish 3D:** the racket's own 3D at every frame through its 3D keys alone, each just as set. A 2D key with no 3D key yet is brought in first. Between keys: one smooth curve of turns, never the long way round, and the racket's two faces taken as the same (turned half over about its length it looks the same), so it never flips and its face turns as little as it can. The handle goes with the hand's grip (where the body holds a racket), each key's own way off the hand carried between. It no longer touches the 2D. The mannequin is only read. Quick, so a key set in 3D remakes it at once.
 - Drag the line above the timeline to give it more room or less; drag the body panel's edge to size it.
 
 ### Looking
@@ -277,7 +281,7 @@ Beyond the joint arm-and-racket solve, what's missing, most important first for 
 - The racket and the arms not going through the body or each other.
 - Shown in Checks, and kept by the posing tools (step 6) so a pose can't go past them.
 
-### 6. Posing like Cascadeur
+### 6. Posing like Cascadeur (started 11 Dec 2026: pins, IK, elbow direction, Straight; Auto-posing still to do)
 - **Pins:** keep a hand or a foot where it is while the rest of the body is posed.
 - **IK chains:** drag the wrist and the arm follows, with control over where the elbow points; the same for the legs.
 - **Auto-posing:** move a few control points (hands, feet, hips, head) and the rest of the body follows plausibly.

@@ -133,15 +133,42 @@ struct RacketFitTests {
         let far = Dictionary(uniqueKeysWithValues: poses.map { ($0.time, SIMD3(0.4, 1.0, -3.6)) })
         let held = try #require(path.held(by: far))
         #expect(held.frames == 20 && held.worst < 1e-9)
-        // (Held at the bottom: the butt just inside the hand, along the racket.)
-        for (a, b) in zip(path.poses, held.path.poses) {
-            #expect(simd_distance(b.butt + b.along * RacketPath3D.palmFromButt, far[a.time]!) < 1e-9)
-        }
+        for (a, b) in zip(path.poses, held.path.poses) { #expect(simd_distance(b.grip, far[a.time]!) < 1e-9) }
         let near = try #require(path.held(by: far, within: 0.1))
         #expect(near.worst <= 0.1 + 1e-9 && near.after > 0.09)
         for (a, b) in zip(path.poses, held.path.poses) { #expect(a.along == b.along && a.across == b.across) }
         let close = Dictionary(uniqueKeysWithValues: poses.map { ($0.time, $0.grip + SIMD3(0.03, 0, 0)) })
         let left = try #require(path.held(by: close, within: 0.1))
         for (a, b) in zip(path.poses, left.path.poses) { #expect(simd_distance(a.grip, b.grip) < 1e-9) }
+    }
+
+    /// Through the keys set in 3D: each key just as set, the handle with the hand between, and the face
+    /// never flipping between two keys that look the same (one turned half over about its length).
+    @Test func throughTheKeysWithoutFlipping() {
+        let camera = PictureCamera(focal: 1500, centre: SIMD2(960, -540), turn: matrix_identity_double3x3, place: .zero)
+        _ = camera
+        func pose(_ t: Double, _ a: Double, flip: Bool) -> RacketPath3D.Pose {
+            let along = SIMD3(sin(a), cos(a), 0.0), across = SIMD3(cos(a), -sin(a), 0.0) * (flip ? -1 : 1)
+            return RacketPath3D.Pose(time: t, grip: SIMD3(0, 1, -3), along: along, across: across, miss: 0, lean: 1)
+        }
+        // (The middle key is the same look turned half over: between, the face mustn't swing round.)
+        let keys = [pose(0, 0, flip: false), pose(0.5, 0.6, flip: true), pose(1, 1.2, flip: false)]
+        let hand = { (t: Double) -> SIMD3<Double>? in SIMD3(t, 1, -3) }
+        let times = stride(from: 0.0, through: 1.0, by: 1.0 / 60).map { $0 }
+        let out = RacketPath3D.through(keys, times: times, hand: hand)
+        #expect(out.count == times.count)
+        for k in keys {
+            let p = out.first { abs($0.time - k.time) < 1e-6 }!
+            #expect(p == k)
+        }
+        for (a, b) in zip(out, out.dropFirst()) {
+            // (Its strings' way, up to the look-alike half turn: never more than a few degrees a frame.)
+            let turn = acos(min(1, abs(simd_dot(a.face, b.face)))) * 180 / .pi
+            #expect(turn < 5)
+            #expect(simd_distance(simd_normalize(a.along), simd_normalize(b.along)) < 0.05)
+        }
+        // (Between keys, the handle follows the hand: the keys were at it, so it stays at it.)
+        let mid = out.first { abs($0.time - 0.25) < 1e-6 }!
+        #expect(simd_distance(mid.grip, hand(0.25)! + SIMD3(-0.0, 0, 0) - SIMD3(0.25, 0, 0) + SIMD3(0.25, 0, 0)) < 0.3)
     }
 }

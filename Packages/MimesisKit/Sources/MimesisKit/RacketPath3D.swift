@@ -28,6 +28,22 @@ struct RacketPath3D: Equatable, Codable {
         var face: SIMD3<Double> { simd_normalize(simd_cross(along, across)) }
         var head: SIMD3<Double> { grip + along * RacketPath3D.reach }
         var butt: SIMD3<Double> { grip - along * RacketPath3D.below }
+        /// The top of the head: its furthest point from the handle (what the path follows, as on the video).
+        var tip: SIMD3<Double> { head + along * RacketPath3D.headAlong }
+        /// How it's turned, as one turn from the stage's ways (x across, y along, z the back of its face:
+        /// right-handed).
+        var turn: simd_quatd {
+            let x = simd_normalize(across), y = simd_normalize(along)
+            return simd_quatd(simd_double3x3(columns: (x, y, simd_normalize(simd_cross(x, y)))))
+        }
+        /// Turned to `q` (the stage's ways to the racket's), where it's held kept.
+        func turned(to q: simd_quatd) -> Pose {
+            var p = self
+            p.along = simd_normalize(q.act(SIMD3(0, 1, 0)))
+            let x = q.act(SIMD3(1, 0, 0))
+            p.across = simd_normalize(x - p.along * simd_dot(x, p.along))
+            return p
+        }
     }
 
     var poses: [Pose]
@@ -61,12 +77,8 @@ struct RacketPath3D: Equatable, Codable {
     /// How close to the hand Match the hand brings the handle (metres): 0, at it (the racket still its
     /// own 3D, not bound to the hand).
     static let nearHand = 0.0
-    /// Where the hand closes on the handle, from its butt end (metres): at the bottom, the butt just
-    /// inside the hand, nothing of the handle showing under it.
-    static let palmFromButt = 0.03
-
-    /// The racket's handle brought near the hand in every frame, held at its bottom (the hand
-    /// `palmFromButt` up from the butt): a frame whose grip is further than
+    /// The racket's handle brought near the hand in every frame (`hands`: where the hand's grip closes,
+    /// as the body holds a racket): a frame whose grip is further than
     /// `within` from where `hands` says the hand is then (the stage's space) is moved towards it till
     /// it's that far, the rest left; evened out over a few frames so the racket doesn't jerk, then kept
     /// within again. Each frame's posture is kept (where the head points, which way the strings face).
@@ -74,11 +86,8 @@ struct RacketPath3D: Equatable, Codable {
     /// from the hand on average; `worst`: the furthest after (metres).
     func held(by hands: [Double: SIMD3<Double>], within: Double = RacketPath3D.nearHand) -> (path: RacketPath3D, frames: Int, before: Double, after: Double, worst: Double)? {
         var out = self
-        // (Where the grip goes for the hand to be at the handle's bottom: up the racket from the hand by as
-        // much as the grip is above the butt, less the hand's own way up from it.)
-        let up = RacketPath3D.below - RacketPath3D.palmFromButt
         let at: [Int: SIMD3<Double>] = Dictionary(uniqueKeysWithValues: poses.indices.compactMap { k in
-            hands.first(where: { abs($0.key - poses[k].time) < 1e-4 }).map { (k, $0.value + poses[k].along * up) } })
+            hands.first(where: { abs($0.key - poses[k].time) < 1e-4 }).map { (k, $0.value) } })
         guard !at.isEmpty else { return nil }
         func clamp(_ g: SIMD3<Double>, _ hand: SIMD3<Double>) -> SIMD3<Double> {
             let d = g - hand, n = simd_length(d)
@@ -637,5 +646,64 @@ extension RacketPath3D {
             x[i] = s / l[i][0]
         }
         return x
+    }
+}
+
+// MARK: Through the keys set in 3D
+
+extension RacketPath3D {
+    /// The racket at `times` through the keys set in 3D (`keys`), and only those: each key just as set;
+    /// between two, turned in one smooth curve through the keys (Catmull-Rom on the turns), never the long
+    /// way round, and with the racket's two faces taken as the same (a racket turned half over about its
+    /// length looks the same), so it never flips between keys: the face turns as little as it can. Where
+    /// it's held: by the hand (`hand`, where the hand's grip closes then), with each key's own way off the
+    /// hand carried smoothly between keys (none, for keys set at the hand). Outside the keys: nothing.
+    static func through(_ keys: [Pose], times: [Double], hand: (Double) -> SIMD3<Double>?) -> [Pose] {
+        let keys = keys.sorted { $0.time < $1.time }
+        guard let first = keys.first, let last = keys.last else { return [] }
+        // Each key's turn: of its two looks-the-same turns, the one nearer the key before's.
+        var q: [simd_quatd] = []
+        for k in keys {
+            let a = k.turn, b = a * simd_quatd(angle: .pi, axis: SIMD3(0, 1, 0))
+            guard let prev = q.last else { q.append(a); continue }
+            func gap(_ x: simd_quatd) -> Double { 1 - abs(simd_dot(x.vector, prev.vector)) }
+            var pick = gap(b) < gap(a) - 1e-9 ? b : a
+            if simd_dot(pick.vector, prev.vector) < 0 { pick = simd_quatd(vector: -pick.vector) }
+            q.append(pick)
+        }
+        let offsets = keys.map { k in hand(k.time).map { k.grip - $0 } }
+        let t = keys.map(\.time)
+        func towards(_ a: simd_quatd, _ b: simd_quatd, _ s: Double) -> simd_quatd {
+            var b = b
+            if simd_dot(a.vector, b.vector) < 0 { b = simd_quatd(vector: -b.vector) }
+            let d = simd_normalize(a.inverse * b), angle = 2 * atan2(simd_length(d.imag), d.real)
+            guard angle > 1e-9 else { return a }
+            return simd_normalize(a * simd_quatd(angle: angle * s, axis: simd_normalize(d.imag)))
+        }
+        func s(_ x: Double, _ from: Double, _ to: Double) -> Double { to - from > 1e-12 ? (x - from) / (to - from) : 0 }
+        func spline<T>(_ p: [T], _ x: Double, a: Int, b: Int, mix: (T, T, Double) -> T) -> T {
+            let t0 = a > 0 ? t[a - 1] : t[a] - (t[b] - t[a]), p0 = a > 0 ? p[a - 1] : p[a]
+            let t3 = b + 1 < t.count ? t[b + 1] : t[b] + (t[b] - t[a]), p3 = b + 1 < p.count ? p[b + 1] : p[b]
+            let a1 = mix(p0, p[a], s(x, t0, t[a])), a2 = mix(p[a], p[b], s(x, t[a], t[b])), a3 = mix(p[b], p3, s(x, t[b], t3))
+            let b1 = mix(a1, a2, s(x, t0, t[b])), b2 = mix(a2, a3, s(x, t[a], t3))
+            return mix(b1, b2, s(x, t[a], t[b]))
+        }
+        var out: [Pose] = []
+        for x in times where x >= first.time - 1e-4 && x <= last.time + 1e-4 {
+            if let k = keys.first(where: { abs($0.time - x) < 1e-4 }) { out.append(k); continue }
+            guard let b = keys.firstIndex(where: { $0.time > x }), b > 0 else { continue }
+            let a = b - 1
+            var p = keys[abs(x - t[a]) <= abs(t[b] - x) ? a : b].turned(to: spline(q, x, a: a, b: b, mix: towards))
+            p.time = x
+            p.miss = 0
+            p.blur = nil
+            if let h = hand(x), offsets.allSatisfy({ $0 != nil }) {
+                p.grip = h + spline(offsets.map { $0! }, x, a: a, b: b) { $0 + ($1 - $0) * $2 }
+            } else {
+                p.grip = spline(keys.map(\.grip), x, a: a, b: b) { $0 + ($1 - $0) * $2 }
+            }
+            out.append(p)
+        }
+        return out
     }
 }

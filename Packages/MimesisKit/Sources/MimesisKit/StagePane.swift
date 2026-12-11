@@ -49,6 +49,12 @@ struct StagePane: View {
     @AppStorage("stageReferenceViews") private var savedViewsJSON = ""
     /// What was set when a drag on a handle began: the joints then, and the racket.
     @State private var gizmoFrom: (edits: JointEdits, placed: RacketPlacement?)?
+    /// Hands and feet pinned (Cascadeur's pins): kept where they are while the rest of the body is posed.
+    @AppStorage("fixPins") private var fixPinsStored = ""
+    /// Where the pinned ones were when a drag began.
+    @State private var fixPinStart: [String: SIMD3<Float>]?
+    /// The floating panel over the stage: typing numbers (on) or reading them (off).
+    @State private var fixInfoEditing = false
     /// The racket being dragged: shown where it's put even if that's in the body, until let go.
     @State private var racketMoving = false
     /// The clip whose racket is being found in the video (`findRacket`) and how far through, while it
@@ -181,6 +187,7 @@ struct StagePane: View {
     private var fixEditing: StageEditing? { nil }
     private var fixTrailOverlay: ((StageProjection) -> AnyView)? { nil }
     private func fixChoose(_ name: String) { if name != StageEditing.racket { choose(name) } }
+    private var fixInfoPanel: some View { EmptyView() }
     #endif
     /// For A and B: the camera moved while it was filmed (so it isn't made 3D); being checked.
     @State private var cameraMoving = [false, false]
@@ -470,6 +477,7 @@ struct StagePane: View {
                         }
                     }
                     .overlay(alignment: .leading) { lookPanel }
+                    .overlay(alignment: .bottomTrailing) { fixInfoPanel.padding(12) }
                     .overlay(alignment: .top) { controls.padding(10) }
                     .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
                     .overlay { status }
@@ -608,6 +616,7 @@ struct StagePane: View {
     private func stageDecorated(_ stage: some View) -> some View {
         stage
             .overlay(alignment: .leading) { lookPanel }
+            .overlay(alignment: .bottomTrailing) { fixInfoPanel.padding(12) }
             .overlay(alignment: .top) { controls.padding(10) }
             .overlay(alignment: .bottomLeading) { readings.padding(.leading, 12).padding(.bottom, 150) }
             .overlay { status }
@@ -1618,7 +1627,8 @@ struct StagePane: View {
                 // posing, the other hand).
                 AnimateSide(desk: AnimateDesk.shared, clip: comparison.clips[index], host: animateHost(comparison.clips[index], index: index),
                             title: index == 0 ? "A" : "B", otherHand: AnyView(fixSupports(comparison.clips[index]).foregroundStyle(.white)),
-                            top: AnyView(fixCard(comparison.clips[index], index: index)))
+                            top: AnyView(fixCard(comparison.clips[index], index: index)),
+                            hide: { withAnimation(.snappy) { fixShowsRight = false } })
                 #else
                 ScrollView {
                     fixCard(comparison.clips[index], index: index).padding(8)
@@ -1824,7 +1834,8 @@ struct StagePane: View {
         guard let index = fixing, comparison.clips.indices.contains(index) else { return nil }
         let clip = comparison.clips[index]
         // The racket's own movement on the stage: its handle to move and turn it at the frame shown.
-        if fixRacketFree, fixHandles, let gizmo = fixFreeGizmo(clip) {
+        // (Body chosen: the joints, even with the racket's own 3D shown.)
+        if fixRacketFree, fixHandles, !showsJoints, let gizmo = fixFreeGizmo(clip) {
             return StageEditing(figure: index == 0 ? "A" : "B", pickable: [], pick: { _ in }, drag: { _, _, _ in },
                                 dotColor: Self.color(dotHex), dotSize: CGFloat(dotSize), showsDots: false, edited: [],
                                 editedColor: Self.color(editedHex), originalColor: Self.color(originalHex), showsOriginal: false,
@@ -1859,7 +1870,7 @@ struct StagePane: View {
     /// A joint (its point) or the racket chosen to put right: its group of joints opened.
     private func fixChoose(_ name: String) {
         fixPick = name
-        if name != StageEditing.racket { choose(name); showsJoints = true }
+        if name != StageEditing.racket { choose(name); showsJoints = true } else { showsJoints = false }
     }
 
     /// The handle on a joint chosen in Fix (as in Adjust): turned, it and everything beyond it turn; slid,
@@ -1876,6 +1887,9 @@ struct StagePane: View {
         return StageGizmo(origin: at, axes: axes, moves: character.parent(of: joint) != nil, turns: true, scales: .none, size: CGFloat(gizmoSize)) { change, ended in
             let from = gizmoFrom ?? (clip.edits(at: now(clip)), nil)
             gizmoFrom = ended ? nil : from
+            // (The pinned hands and feet where they were when the drag began.)
+            let pins = fixPinStart ?? fixPinPlaces(clip, side: side)
+            fixPinStart = ended ? nil : pins
             switch change {
             case .turn(let axis, let by):
                 let shown = shownEdits(clip, side: side, edits: from.edits)
@@ -1890,8 +1904,253 @@ struct StagePane: View {
             case .scale:
                 break
             }
+            fixKeepPins(clip, pins, moved: joint, side: side)
         }
     }
+
+    private var fixPins: Set<String> {
+        get { Set(fixPinsStored.split(separator: ",").map(String.init)) }
+        nonmutating set { fixPinsStored = newValue.sorted().joined(separator: ",") }
+    }
+
+    /// The pinnable ends: hands and feet.
+    private static let pinnable = ["LeftHand", "RightHand", "LeftFoot", "RightFoot"]
+
+    /// A limb's chain from the body out (top, middle, end) for an end, or for a joint on it.
+    private static func limb(of name: String) -> (top: String, middle: String, end: String)? {
+        for side in ["Left", "Right"] {
+            if [side + "Arm", side + "ForeArm", side + "Hand"].contains(name) { return (side + "Arm", side + "ForeArm", side + "Hand") }
+            if [side + "UpLeg", side + "Leg", side + "Foot"].contains(name) { return (side + "UpLeg", side + "Leg", side + "Foot") }
+        }
+        return nil
+    }
+
+    /// Where each pinned hand and foot is now (the skin's space).
+    private func fixPinPlaces(_ clip: Clip, side: BodySide?) -> [String: SIMD3<Float>] {
+        guard !fixPins.isEmpty, let character = BodyCharacter.mannequin, let pose = pose(clip) else { return [:] }
+        let hold = side == nil ? nil : held(clip), edits = clip.edits(at: now(clip))
+        var out: [String: SIMD3<Float>] = [:]
+        for pin in fixPins { out[pin] = character.place(of: pin, pose, grip: side, hold: hold, edits: edits) }
+        return out
+    }
+
+    /// The pinned hands and feet put back where they were (`places`), each by its own arm or leg, after
+    /// `moved` was turned: not one whose own limb was the one turned.
+    private func fixKeepPins(_ clip: Clip, _ places: [String: SIMD3<Float>], moved: String, side: BodySide?) {
+        guard !places.isEmpty, let character = BodyCharacter.mannequin, let pose = pose(clip) else { return }
+        let hold = side == nil ? nil : held(clip)
+        for (pin, place) in places {
+            if let chain = Self.limb(of: pin), [chain.top, chain.middle, chain.end].contains(moved) { continue }
+            let edits = clip.edits(at: now(clip))
+            guard let at = character.place(of: pin, pose, grip: side, hold: hold, edits: edits), simd_distance(at, place) > 1e-4,
+                  let back = character.moveJoint(pin, to: place, pose, grip: side, hold: hold, edits: edits) else { continue }
+            for (name, turn) in back where edits[name] != turn { setJoint(clip, name, total: turn) }
+        }
+    }
+
+    /// The elbow or knee of `name`'s limb straightened: the part below it in line with the part above.
+    private func fixStraighten(_ clip: Clip, _ name: String, side: BodySide?) {
+        guard let chain = Self.limb(of: name), let character = BodyCharacter.mannequin, let pose = pose(clip) else { return }
+        let hold = side == nil ? nil : held(clip), edits = clip.edits(at: now(clip)), shown = shownEdits(clip, side: side)
+        guard let a = character.place(of: chain.top, pose, grip: side, hold: hold, edits: shown),
+              let m = character.place(of: chain.middle, pose, grip: side, hold: hold, edits: shown),
+              let e = character.place(of: chain.end, pose, grip: side, hold: hold, edits: shown) else { return }
+        let upper = simd_normalize(m - a), lower = simd_normalize(e - m), axis = simd_cross(lower, upper)
+        let angle = acos(max(-1, min(1, simd_dot(upper, lower))))
+        guard simd_length(axis) > 1e-5, angle > 1e-4 else { return }
+        let pins = fixPinPlaces(clip, side: side)
+        guard let total = character.turnJoint(chain.middle, about: simd_normalize(axis), pose, grip: side, hold: hold, edits: shown, by: angle) else { return }
+        setJoint(clip, chain.middle, total: kept(total, chain.middle, edits: edits, shown: shown))
+        fixKeepPins(clip, pins, moved: chain.middle, side: side)
+    }
+
+    /// The elbow or knee of `name`'s limb swung round the line from the shoulder (hip) to the wrist (ankle)
+    /// by `degrees`: where it points, the hand or foot left where it is.
+    private func fixSwivel(_ clip: Clip, _ name: String, side: BodySide?, degrees: Float) {
+        guard let chain = Self.limb(of: name), let character = BodyCharacter.mannequin, let pose = pose(clip) else { return }
+        let hold = side == nil ? nil : held(clip), edits = clip.edits(at: now(clip)), shown = shownEdits(clip, side: side)
+        guard let a = character.place(of: chain.top, pose, grip: side, hold: hold, edits: shown),
+              let e = character.place(of: chain.end, pose, grip: side, hold: hold, edits: shown), simd_distance(a, e) > 1e-4,
+              let total = character.turnJoint(chain.top, about: simd_normalize(e - a), pose, grip: side, hold: hold, edits: shown, by: degrees * .pi / 180)
+        else { return }
+        setJoint(clip, chain.top, total: kept(total, chain.top, edits: edits, shown: shown))
+    }
+
+    /// How bent the elbow or knee of `name`'s limb is (degrees; 0 straight).
+    private func fixBend(_ clip: Clip, _ name: String, side: BodySide?) -> Double? {
+        guard let chain = Self.limb(of: name), let character = BodyCharacter.mannequin, let pose = pose(clip) else { return nil }
+        let hold = side == nil ? nil : held(clip), shown = shownEdits(clip, side: side)
+        guard let a = character.place(of: chain.top, pose, grip: side, hold: hold, edits: shown),
+              let m = character.place(of: chain.middle, pose, grip: side, hold: hold, edits: shown),
+              let e = character.place(of: chain.end, pose, grip: side, hold: hold, edits: shown) else { return nil }
+        return Double(acos(max(-1, min(1, simd_dot(simd_normalize(m - a), simd_normalize(e - m)))))) * 180 / .pi
+    }
+
+    /// The racket's own 3D as numbers: Up (how far above level the head points), Round (seen from above,
+    /// 0° towards the Front view), Face (its strings turned about the handle), and the handle's way off the
+    /// hand (cm, the stage's x, y, z).
+    private static func racketNumbers(_ p: RacketPath3D.Pose, hand: SIMD3<Double>?) -> (up: Double, round: Double, face: Double, off: SIMD3<Double>?) {
+        let a = simd_normalize(p.along)
+        let up = asin(max(-1, min(1, a.y))) * 180 / .pi, round = atan2(a.x, a.z) * 180 / .pi
+        let (e1, e2) = faceWays(a)
+        let face = atan2(simd_dot(p.face, e2), simd_dot(p.face, e1)) * 180 / .pi
+        return (up, round, face, hand.map { (p.grip - $0) * 100 })
+    }
+
+    /// Two ways square to the racket's length, to read its face's turn from: level, and the one above it.
+    private static func faceWays(_ a: SIMD3<Double>) -> (SIMD3<Double>, SIMD3<Double>) {
+        var e1 = simd_cross(SIMD3(0, 1, 0), a)
+        if simd_length(e1) < 1e-6 { e1 = SIMD3(1, 0, 0) }
+        e1 = simd_normalize(e1)
+        return (e1, simd_cross(a, e1))
+    }
+
+    /// The racket's pose made from numbers (as `racketNumbers` reads them); where it's held from `off`.
+    private static func racketPose(_ p: RacketPath3D.Pose, up: Double, round: Double, face: Double, off: SIMD3<Double>?, hand: SIMD3<Double>?) -> RacketPath3D.Pose {
+        let u = up * .pi / 180, r = round * .pi / 180, f = face * .pi / 180
+        let a = SIMD3(cos(u) * sin(r), sin(u), cos(u) * cos(r))
+        let (e1, e2) = faceWays(a)
+        let n = e1 * cos(f) + e2 * sin(f)
+        var out = p
+        out.along = a
+        out.across = simd_normalize(simd_cross(n, a))
+        if let off, let hand { out.grip = hand + off / 100 }
+        return out
+    }
+
+    /// The racket's own 3D turned half over about one of its axes (0 across, 1 along, 2 its face), set.
+    private func fixFlip(_ clip: Clip, axis: Int) {
+        guard let p = fixFreePose(clip, fixTime(clip)) else { return }
+        let way = [p.across, p.along, p.face][axis]
+        let q = simd_quatd(angle: .pi, axis: simd_normalize(way))
+        var out = p
+        out.along = simd_normalize(q.act(p.along))
+        out.across = simd_normalize(q.act(p.across))
+        fixFreeEdit(clip, out)
+    }
+
+    /// The floating panel over the stage: the racket's numbers, or the joint chosen's, read (or typed,
+    /// with the pencil on); its flips, and the body's quick poses and pins.
+    @ViewBuilder private var fixInfoPanel: some View {
+        #if DEBUG && os(macOS)
+        if let index = fixing, comparison.clips.indices.contains(index), fixHandles, !fixDrawing {
+            let clip = comparison.clips[index], side = grips[index]
+            let joint = showsJoints && fixPick != StageEditing.racket ? fixPick : nil
+            let t = fixTime(clip)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: joint == nil ? "tennis.racket" : "figure.stand").foregroundStyle(Theme.accent)
+                    Text(joint.map { Self.label(BodyCharacter.mannequin?.parent(of: $0) ?? $0) } ?? "Racket")
+                        .font(.caption.weight(.bold))
+                    Text(String(format: "f %d", Int((t / clip.frameLength).rounded()))).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    Spacer(minLength: 8)
+                    Button { fixInfoEditing.toggle() } label: { Image(systemName: fixInfoEditing ? "pencil.circle.fill" : "pencil.circle") }
+                        .buttonStyle(.plain)
+                        .help(fixInfoEditing ? "Stop typing numbers: they're only shown." : "Type numbers: set it exactly, at the frame shown (a key there).")
+                }
+                if let joint { fixJointInfo(clip, point: joint, side: side) } else { fixRacketInfo(clip) }
+            }
+            .padding(10)
+            .frame(width: 270, alignment: .leading)
+            .foregroundStyle(.white)
+            .background(.ultraThinMaterial.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.12)))
+            .environment(\.colorScheme, .dark)
+        }
+        #endif
+    }
+
+    #if DEBUG && os(macOS)
+    @ViewBuilder private func fixRacketInfo(_ clip: Clip) -> some View {
+        let t = fixTime(clip), half = halfFrame(clip)
+        if let p = fixFreePose(clip, t) {
+            let hand = fixHandGrip(clip, at: t), n = Self.racketNumbers(p, hand: hand)
+            let keyed = clip.racket3DSet.keys.contains { abs($0 - t) < half }
+            let set = { (up: Double, round: Double, face: Double, off: SIMD3<Double>?) in
+                var q = Self.racketPose(p, up: up, round: round, face: face, off: off, hand: hand)
+                q.time = p.time
+                fixFreeEdit(clip, q)
+            }
+            if fixInfoEditing {
+                HStack(spacing: 6) {
+                    fixAngle("Up", value: n.up, range: -90...90, help: "How far above level the head points (degrees; below level less than 0). Type or step 1°: set here, a key in 3D.") { set($0, n.round, n.face, n.off) }
+                    fixAngle("Round", value: n.round, range: -180...180, help: "Which way it points seen from above (degrees; 0 towards the Front view). Type or step 1°.") { set(n.up, $0, n.face, n.off) }
+                    fixAngle("Face", value: n.face, range: -180...180, help: "How its strings are turned about the handle (degrees; 0 facing level). Type or step 1°.") { set(n.up, n.round, $0, n.off) }
+                }
+                if let off = n.off {
+                    HStack(spacing: 6) {
+                        fixAngle("X", value: off.x, range: -60...60, help: "The handle's way off the hand's grip, across the stage (cm).") { set(n.up, n.round, n.face, SIMD3($0, off.y, off.z)) }
+                        fixAngle("Y", value: off.y, range: -60...60, help: "The handle's way off the hand's grip, up (cm).") { set(n.up, n.round, n.face, SIMD3(off.x, $0, off.z)) }
+                        fixAngle("Z", value: off.z, range: -60...60, help: "The handle's way off the hand's grip, towards the front (cm).") { set(n.up, n.round, n.face, SIMD3(off.x, off.y, $0)) }
+                    }
+                }
+            } else {
+                Text(String(format: "Up %.1f°   Round %.1f°   Face %.1f°", n.up, n.round, n.face)).font(.caption.monospacedDigit())
+                if let off = n.off {
+                    Text(String(format: "Off the hand %.1f cm  (x %.1f, y %.1f, z %.1f)", simd_length(off), off.x, off.y, off.z))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
+                }
+                Text(keyed ? "A key in 3D here." : "Between keys in 3D.").font(.caption2).foregroundStyle(keyed ? Color.cyan : Theme.secondary)
+            }
+            HStack(spacing: 4) {
+                Text("Flip 180°").font(.caption2).foregroundStyle(Theme.secondary)
+                ForEach(Array(["Across", "Along", "Face"].enumerated()), id: \.offset) { i, name in
+                    Button { fixFlip(clip, axis: i) } label: { Text(name).font(.caption2.weight(.semibold)) }
+                        .buttonStyle(ChipStyle(active: false)).fixedSize()
+                        .help("Turn the racket half over about \(i == 0 ? "the line across its strings (red)" : i == 1 ? "its length (green)" : "the way its strings face (blue)"): set here, a key in 3D. (Or double-click that axis on the gizmo.)")
+                }
+            }
+        } else {
+            Text("No racket in 3D here: Finish 3D first, or turn Own 3D on.").font(.caption2).foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private func fixJointInfo(_ clip: Clip, point: String, side: BodySide?) -> some View {
+        let character = BodyCharacter.mannequin
+        let joint = character?.parent(of: point) ?? point
+        if fixInfoEditing {
+            fixJointFields(clip, point: point, side: side)
+        } else if let character, let pose = pose(clip),
+                  let read = character.jointTurnByHand(joint, end: point, pose, grip: side, hold: side == nil ? nil : held(clip), edits: shownEdits(clip, side: side)) {
+            Text(String(format: "Bend %.1f°   Side %.1f°   Twist %.1f°", read.bend, read.side, read.twist)).font(.caption.monospacedDigit())
+            Text("Turned by hand, from as the AI found it.").font(.caption2).foregroundStyle(Theme.secondary)
+        }
+        if let chain = Self.limb(of: point) ?? Self.limb(of: joint) {
+            if let bend = fixBend(clip, chain.middle, side: side) {
+                Text(String(format: "%@ bent %.0f°", chain.middle.contains("Leg") ? "Knee" : "Elbow", bend)).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
+            }
+            HStack(spacing: 4) {
+                Button { fixStraighten(clip, chain.middle, side: side) } label: { Label("Straight", systemImage: "line.diagonal").font(.caption2.weight(.semibold)) }
+                    .buttonStyle(ChipStyle(active: false)).fixedSize()
+                    .help("Straighten the \(chain.middle.contains("Leg") ? "knee" : "elbow"): the part below in line with the part above, at the frame shown (a key).")
+                Button { fixSwivel(clip, chain.middle, side: side, degrees: -10) } label: { Image(systemName: "arrow.counterclockwise").font(.caption2.weight(.semibold)) }
+                    .buttonStyle(ChipStyle(active: false)).fixedSize()
+                    .help("Swing the \(chain.middle.contains("Leg") ? "knee" : "elbow") 10° one way round the line from the \(chain.middle.contains("Leg") ? "hip to the ankle" : "shoulder to the wrist"): where it points, the \(chain.middle.contains("Leg") ? "foot" : "hand") left where it is.")
+                Button { fixSwivel(clip, chain.middle, side: side, degrees: 10) } label: { Image(systemName: "arrow.clockwise").font(.caption2.weight(.semibold)) }
+                    .buttonStyle(ChipStyle(active: false)).fixedSize()
+                    .help("Swing the \(chain.middle.contains("Leg") ? "knee" : "elbow") 10° the other way round, the \(chain.middle.contains("Leg") ? "foot" : "hand") left where it is.")
+            }
+        }
+        HStack(spacing: 4) {
+            Text("Pins").font(.caption2).foregroundStyle(Theme.secondary)
+            ForEach(Self.pinnable, id: \.self) { pin in
+                let on = fixPins.contains(pin)
+                Button {
+                    var pins = fixPins
+                    if on { pins.remove(pin) } else { pins.insert(pin) }
+                    fixPins = pins
+                } label: {
+                    Label(pin.replacingOccurrences(of: "Left", with: "L ").replacingOccurrences(of: "Right", with: "R "), systemImage: on ? "pin.fill" : "pin")
+                        .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(ChipStyle(active: on)).fixedSize()
+                .help(on ? "Unpin the \(pin.contains("Left") ? "left" : "right") \(pin.contains("Hand") ? "hand" : "foot")." : "Pin the \(pin.contains("Left") ? "left" : "right") \(pin.contains("Hand") ? "hand" : "foot"): it stays where it is while you pose the rest of the body (its own \(pin.contains("Hand") ? "arm" : "leg") bends to keep it).")
+            }
+        }
+    }
+    #endif
 
     /// The joint chosen in Fix: its turn by hand at the frame shown about its own three ways (Bend,
     /// Side, Twist: the gizmo's red, blue and green when it's on its own axes), each typed or stepped a
@@ -1925,8 +2184,10 @@ struct StagePane: View {
                       let axes = character.jointAxes(joint, end: point, pose, grip: side, hold: hold, edits: shown) {
                 let set = { (axis: SIMD3<Float>, was: Float, to: Double) in
                     let by = (Float(to) - was) * .pi / 180
+                    let pins = fixPinPlaces(clip, side: side)
                     guard abs(by) > 1e-5, let total = character.turnJoint(joint, about: axis, pose, grip: side, hold: hold, edits: shown, by: by) else { return }
                     setJoint(clip, joint, total: kept(total, joint, edits: edits, shown: shown))
+                    fixKeepPins(clip, pins, moved: joint, side: side)
                 }
                 HStack(spacing: 6) {
                     fixAngle("Bend", value: Double(read.bend), range: -180...180, help: "Bent forwards or back (about the line across the body): the gizmo's red ring on Own axes. Degrees from as found; type or step 1°.") {
@@ -3223,6 +3484,34 @@ struct StagePane: View {
         }
     }
 
+    /// The racket's face at this frame: the four ways it can be (leaning towards or away from the camera,
+    /// its strings as its points showed or turned over), the AI's readings marked.
+    @ViewBuilder private func fixFaceRow(_ clip: Clip) -> some View {
+        let half = halfFrame(clip)
+        let frame = fixFrame(clip)
+        let mark = clip.racketMarks.first { abs($0.time - fixTime(clip)) < half && !$0.kind.isBeside }?.kind
+        fixRow("Face") {
+            let ways: [(towards: Bool, flipped: Bool)] = [(true, false), (true, true), (false, false), (false, true)]
+            ForEach(Array(ways.enumerated()), id: \.offset) { i, way in
+                let seen = frame?.choices.firstIndex { $0.towards == way.towards && ($0.flipped ?? false) == way.flipped }
+                let marked: Bool = {
+                    if case let .choice(towards, flipped) = mark { return towards == way.towards && flipped == way.flipped }
+                    return false
+                }()
+                Button {
+                    fixMark(.choice(towards: way.towards, flipped: way.flipped), clip: clip)
+                } label: {
+                    Text("\(i + 1) \(way.towards ? "Towards" : "Away")\(way.flipped ? " ⟲" : "")\(marked ? " ✓" : seen != nil ? " •" : "")")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(ChipStyle(active: marked || (mark == nil && seen != nil && frame?.picked == seen)))
+                .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [])
+                .disabled(frame == nil)
+                .help("Face \(i + 1): the racket leaning \(way.towards ? "towards" : "away from") the camera, its strings \(way.flipped ? "turned the other way from how its points showed" : "as its points showed").\(seen != nil ? " The AI saw this one (•)." : "") Click (or \(i + 1)) to mark it right at this frame: the frames round it are worked out again to fit.")
+            }
+        }
+    }
+
     @ViewBuilder private func fixFinishRow(_ clip: Clip) -> some View {
         let waiting2D = fixChanged(clip, since: clip.fix2DDone)
         let waitingPath = clip.racket3D == nil || clip.fixPathDone.map { fixChanged(clip, since: $0) > 0 } == true
@@ -3252,7 +3541,21 @@ struct StagePane: View {
                 .font(.caption2).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 56)
         }
+        fixFaceRow(clip)
         fixRow("Body") {
+            let at = clip.layers.indices.contains(layer(clip)) ? layer(clip) : nil
+            let smooth = at.map { clip.layers[$0].smoothTurns } ?? false
+            Button {
+                guard let at else { return }
+                clip.layers[at].smoothTurns.toggle()
+                say2D(clip.layers[at].smoothTurns
+                      ? "The body's movement finished: smooth from one key to the next, through each just as set (not easing to a stop at each)."
+                      : "The body's movement as before: easing in and out at each key.")
+            } label: { Label(smooth ? "Body finished" : "Finish", systemImage: "waveform.path") }
+                .buttonStyle(ChipStyle(active: !smooth))
+                .disabled(at == nil)
+                .help(smooth ? "The body goes smoothly through its keys (one curve through them all). Click to go back to easing in and out at each key. Your keys aren't changed either way."
+                             : "Finish the body: a smooth movement through the keys you set on its joints, one curve through them all, each key just as set (only the body's keys count; the racket's don't).")
             Button { fixMake3D(clip) } label: { Label(waitingMade == 0 && fixHasMade(clip) ? "3D + racket made" : "Make 3D + racket", systemImage: "figure.tennis") }
                 .buttonStyle(ChipStyle(active: waitingMade > 0 || !fixHasMade(clip)))
                 .disabled(!has2D)
@@ -3266,40 +3569,62 @@ struct StagePane: View {
         }
     }
 
-    /// The racket's handle at the mannequin's racket hand in every frame, held at its bottom, each
-    /// frame's posture kept (where the head points, which way the strings face): Finish 3D's last step.
-    /// What the drawings say for sure is the posture; where the racket is, the hand says. It stays the
-    /// racket's own 3D, not bound to the hand; the mannequin (as shown now: the AI's, with your turns) is
-    /// only read, never changed. The frames matched (nil: no body to match to); how far each frame then
-    /// lands from your drawings is kept in its miss.
-    private func fixHoldAtHand(_ clip: Clip, _ path: inout RacketPath3D) -> Int? {
-        guard let index = fixing, let character = BodyCharacter.mannequin else { return nil }
+    /// Where the mannequin's racket hand closes its grip at `t`, in the stage's space (as the body's
+    /// drawn: moved as it travels, kept on its planted foot): where the racket's own 3D is held. The
+    /// mannequin's only read, never changed.
+    private func fixHandGrip(_ clip: Clip, at t: Double) -> SIMD3<Double>? {
+        guard let index = fixing, let character = BodyCharacter.mannequin, let body = pose(clip, at: t) else { return nil }
         let side = grips[index] ?? clip.racketHand ?? .right
-        let p = side == .left ? "Left" : "Right"
-        // (The middle of the palm: a little past the wrist, on along the forearm.)
-        let palm = 0.07
+        guard let g = character.heldGrip(body, side: side, hold: held(clip), edits: clip.edits(at: t)) else { return nil }
+        let v = travel(clip, at: t) + clip.plantOffset(at: t)
+        return SIMD3(Double(g.x) + v.x, Double(g.y) + v.y, Double(g.z) + v.z)
+    }
+
+    /// A 2D key brought into 3D: the racket turned as the drawing shows it (where its head points, which
+    /// way the strings face, as drawn and read through the camera), held in the mannequin's hand.
+    private func fixLift(_ clip: Clip, _ rig: RacketRig2D, at t: Double, camera: PictureCamera) -> RacketPath3D.Pose? {
+        guard var p = RacketPath3D.single(rig, lean: rig.lean, time: t, camera: camera) else { return nil }
+        if let hand = fixHandGrip(clip, at: t) { p.grip = hand }
+        if let q = RacketPath3D.shown(p.grip, p.along, p.across, camera) {
+            p.miss = zip(q, RacketPath3D.drawn(rig)).reduce(0) { $0 + simd_distance($1.0, $1.1) } / 5
+        }
+        return p
+    }
+
+    /// A 2D key just set on the video, brought into 3D at once (its 3D key there made again from it), so
+    /// Finish 3D has nothing to work out for it; the 3D between keys then made again round it.
+    private func fixLift2DKey(_ clip: Clip, at t: Double) {
+        let half = halfFrame(clip)
+        guard let path = clip.racket3D, let key = fix2DKeys(clip).first(where: { abs($0.time - t) < half }),
+              let pose = fixLift(clip, key.rig, at: key.time, camera: path.camera) else { return }
+        clip.racket3DSet = clip.racket3DSet.filter { abs($0.key - key.time) >= half }
+        clip.racket3DSet[key.time] = pose
+        fixRebuild3D(clip, camera: path.camera, mm35: path.mm35, lensFrom: path.lensFrom)
+    }
+
+    /// The racket's 3D at every frame made again through its keys set in 3D (and those alone): each key as
+    /// set, the frames between turned smoothly from one to the next, held by the hand.
+    @discardableResult
+    private func fixRebuild3D(_ clip: Clip, camera: PictureCamera, mm35: Double, lensFrom: String) -> RacketPath3D? {
+        let keys = Array(clip.racket3DSet.values)
+        guard !keys.isEmpty else { return nil }
+        let times = fixTimes(clip)
         var hands: [Double: SIMD3<Double>] = [:]
-        for pose in path.poses {
-            guard let body = self.pose(clip, at: pose.time) else { continue }
-            let edits = clip.edits(at: pose.time)
-            guard let wrist = character.place(of: p + "Hand", body, grip: nil, hold: nil, edits: edits),
-                  let elbow = character.place(of: p + "ForeArm", body, grip: nil, hold: nil, edits: edits) else { continue }
-            let w = SIMD3<Double>(Double(wrist.x), Double(wrist.y), Double(wrist.z)), e = SIMD3<Double>(Double(elbow.x), Double(elbow.y), Double(elbow.z))
-            // (Where the stage draws the body: moved as it travels, and kept on its planted foot.)
-            let v = travel(clip, at: pose.time) + clip.plantOffset(at: pose.time)
-            hands[pose.time] = w + simd_normalize(w - e) * palm + SIMD3(v.x, v.y, v.z)
+        for t in times { hands[t] = fixHandGrip(clip, at: t) }
+        for k in keys where hands[k.time] == nil { hands[k.time] = fixHandGrip(clip, at: k.time) }
+        var poses = RacketPath3D.through(keys, times: times, hand: { t in hands[t] ?? hands.first { abs($0.key - t) < 1e-4 }?.value })
+        guard poses.count >= 2 else { return nil }
+        let blur = RacketPath3D.blurs(poses, camera: camera)
+        for k in poses.indices where blur.indices.contains(k) { poses[k].blur = blur[k] > 0 ? blur[k] : nil }
+        let half = halfFrame(clip), drawn = fix2DKeys(clip)
+        for k in poses.indices {
+            guard let rig = drawn.first(where: { abs($0.time - poses[k].time) < half })?.rig,
+                  let q = RacketPath3D.shown(poses[k].grip, poses[k].along, poses[k].across, camera) else { continue }
+            poses[k].miss = zip(q, RacketPath3D.drawn(rig)).reduce(0) { $0 + simd_distance($1.0, $1.1) } / 5
         }
-        guard let held = path.held(by: hands) else { return nil }
-        path = held.path
-        let keys = fix2DKeys(clip)
-        for k in path.poses.indices {
-            guard let rig = keys.first(where: { abs($0.time - path.poses[k].time) < 1e-6 })?.rig,
-                  let q = RacketPath3D.shown(path.poses[k].grip, path.poses[k].along, path.poses[k].across, path.camera) else { continue }
-            path.poses[k].miss = zip(q, RacketPath3D.drawn(rig)).reduce(0) { $0 + simd_distance($1.0, $1.1) } / 5
-        }
-        let total = path.poses.count, before = held.before
-        Self.fixLog.notice("Held at the hand: \(held.frames) of \(total) frames, handle \(before, format: .fixed(precision: 2)) m off before")
-        return held.frames
+        let path = RacketPath3D(poses: poses, camera: camera, mm35: mm35, lensFrom: lensFrom)
+        clip.racket3D = path
+        return path
     }
 
     /// Whether Make 3D + racket left anything worked out.
@@ -3645,6 +3970,8 @@ struct StagePane: View {
         for key in fixHeadDrafts.keys where abs(key - t) < half { fixHeadDrafts[key] = nil }
         if let draft { fixHeadDrafts[t] = draft }
         fixHeadApplied = false
+        // (Set at once, not by a drag: brought into 3D now; a drag is when it's let go.)
+        if !fixRigDragging, case .rig? = draft { fixLift2DKey(clip, at: t) }
     }
 
     /// A step to undo: what's set on the video now, kept.
@@ -3674,7 +4001,13 @@ struct StagePane: View {
     /// A drag of the racket on the video begun or ended (one step to undo).
     private func fixRigDrag(_ on: Bool) {
         fixRigDragging = on
-        if !on { fixRigStepTaken = false }
+        if !on {
+            fixRigStepTaken = false
+            if let index = fixing, comparison.clips.indices.contains(index) {
+                let clip = comparison.clips[index]
+                fixLift2DKey(clip, at: fixTime(clip))
+            }
+        }
     }
 
     /// On (or back) `by` frames: stopping at a key on the way.
@@ -3925,103 +4258,39 @@ struct StagePane: View {
         return (mm, from, outward, stage, anchor)
     }
 
-    /// Finish 3D: the racket's own 3D movement over the whole swing at once, the body left out
-    /// (`RacketPath3D.fit`): your 2D keys counting fully, and between them, where the stretch follows
-    /// what was detected, what the AI saw counting a little (smooth stretches: the movement alone). Frames
-    /// set in 3D held as set. Worked out away from the main thread; then the racket on the video between
-    /// your keys is the 3D's, drawn through the camera, so the video and the 3D agree.
+    /// Finish 3D: the racket's own 3D at every frame, through its keys set in 3D and those alone, each key
+    /// just as set (nothing worked out changes a key). A 2D key with no 3D key yet is brought into 3D first
+    /// (the racket turned as drawn, held in the hand: as a 2D key set from now on is at once). Between
+    /// keys: turned in one smooth curve, never flipping, the handle with the hand. The 2D is left as it is.
     private func fixMakeRacketPath(_ clip: Clip) {
         guard !fixWorking, let size = clip.engine.player?.currentItem?.presentationSize, size.width > 0 else { return }
         let half = halfFrame(clip)
         let keys = fix2DKeys(clip)
-        guard let first = keys.first?.time, let last = keys.last?.time, keys.count >= 2 else {
-            say2D("Draw the racket at two frames or more on the video first.")
+        guard !keys.isEmpty || !clip.racket3DSet.isEmpty else {
+            say2D("Draw the racket at a frame or more on the video first (or set it in 3D).")
             return
         }
-        var frames: [RacketPath3D.Frame] = []
-        for t in fixTimes(clip) where t >= first - half && t <= last + half {
-            if let k = keys.first(where: { abs($0.time - t) < half }) {
-                frames.append(RacketPath3D.Frame(time: k.time, rig: k.rig, weight: 1, key: true))
-                continue
-            }
-            let from = keys.last { $0.time < t }?.time
-            let follows = from.map { f in clip.racket2DFollow.contains { abs($0 - f) < half } } ?? false
-            let seen = clip.racketSeen.filter { abs($0.time - t) < half }.min { abs($0.time - t) < abs($1.time - t) }
-            // (Between your keys: the AI's outline where you said to follow it, else Finish 2D's in-between:
-            // a light guide the smooth movement leans on, never held to.)
-            let rig = follows && seen?.filled == false ? fixSeenRig(clip, at: t)
-                : RacketRig2D.between(keys, follow: Set(clip.racket2DFollow), at: t, base: { fixSeenRig(clip, at: $0) })
-            frames.append(RacketPath3D.Frame(time: t, rig: rig, weight: follows ? 0.15 : 0.08, key: false))
+        // The camera: the body's, the lens read from the video.
+        var camera = clip.racket3D?.camera, mm = clip.racket3D?.mm35 ?? 26, from = clip.racket3D?.lensFrom ?? "kept"
+        if let lens = fixRacketLens(clip, keys.map(\.time) + Array(clip.racket3DSet.keys), size: size), let stage = lens.stage {
+            camera = stage; mm = lens.mm; from = lens.from
         }
-        // Animate's eases and contact: smoothing let go at a sharp key and round contact; a held 3D key
-        // kept still till the next key.
-        let contactAt = clip.animate.contact
-        for k in frames.indices {
-            let t = frames[k].time
-            if clip.animate.ease.contains(where: { abs($0.key - t) < half && $0.value == .sharp }) { frames[k].jolt = 0.05 }
-            if let c = contactAt, abs(c - t) < 3 * half { frames[k].jolt = min(frames[k].jolt, 0.15) }
+        guard let camera else { say2D("No camera to read the drawings through: the body isn't found in 3D here."); return }
+        var added = 0
+        for k in keys where !clip.racket3DSet.keys.contains(where: { abs($0 - k.time) < half }) {
+            if let p = fixLift(clip, k.rig, at: k.time, camera: camera) { clip.racket3DSet[k.time] = p; added += 1 }
         }
-        var fixedPoses = clip.racket3DSet
-        for (t, pose) in clip.racket3DSet where clip.animate.ease.contains(where: { abs($0.key - t) < half && $0.value == .hold }) {
-            let next = (keys.map(\.time) + clip.racket3DSet.keys).filter { $0 > t + half }.min() ?? (frames.last?.time ?? t)
-            for f in frames where f.time > t + half && f.time < next - half {
-                var held = pose
-                held.time = f.time
-                fixedPoses[f.time] = held
-            }
+        guard let path = fixRebuild3D(clip, camera: camera, mm35: mm, lensFrom: from) else {
+            say2D("The racket needs two keys or more in 3D to go between.")
+            return
         }
-        guard let lens = fixRacketLens(clip, frames.filter { $0.rig != nil }.map(\.time), size: size) else { return }
-        let (mm, from, stage, anchor) = (lens.mm, lens.from, lens.stage, lens.anchor)
-        // (The way out of the body, worked out here, for the fit away from the main thread.)
-        var outs: [Double: SIMD3<Double>] = [:]
-        for f in frames where f.rig != nil { if let o = lens.outward(f.time) { outs[f.time] = o } }
-        let fixed = fixedPoses, drafts = clip.racketDrafts, ways = outs, swing = frames
-        fixWorking = true
-        say2D("Working out the racket's 3D over the whole swing…")
-        Task { @MainActor in
-            let fitted = await Task.detached(priority: .userInitiated) { () -> RacketPath3D? in
-                // (The frames set in 3D keep how they're turned; where they are is worked out with the rest
-                // from the drawings first: they were set where the hand had the racket, not where the
-                // picture has it.)
-                var posture = fixed
-                if !fixed.isEmpty, let first = RacketPath3D.fit(swing, outward: { ways[$0] }, size: size, mm35: mm, lensFrom: from, stage: stage, anchor: anchor) {
-                    for (t, pose) in fixed { if let q = first.interpolated(at: t) { var p = pose; p.grip = q.grip; posture[t] = p } }
-                }
-                return RacketPath3D.fit(swing, outward: { ways[$0] }, size: size, mm35: mm, lensFrom: from, stage: stage, anchor: anchor, fixed: posture)
-            }.value
-            fixWorking = false
-            guard var path = fitted else { say2D("The racket couldn't be worked out in 3D from these drawings."); return }
-            // Then its handle at the mannequin's hand, frame by frame (each frame's posture kept; the
-            // mannequin only read).
-            let held = fixHoldAtHand(clip, &path)
-            clip.racket3D = path
-            clip.fixPathDone = drafts
-            // The video between your keys: the 3D's racket, through the camera.
-            var between: [Double: RacketRig2D] = [:]
-            let cam = path.camera
-            func f(_ d: SIMD3<Double>) -> SIMD3<Float> { SIMD3(Float(d.x), Float(d.y), Float(d.z)) }
-            for p in path.poses where !keys.contains(where: { abs($0.time - p.time) < half }) {
-                guard let grip = cam.project(p.grip) else { continue }
-                let fit = PictureFit({ cam.project($0) ?? .zero }, at: p.head)
-                between[p.time] = RacketRig2D.head(grip: SIMD2(Float(grip.x), Float(grip.y)), centre: f(p.head), along: f(p.along), face: f(p.face), size: 1, fit: fit)
-            }
-            fixInBetween = between
-            clip.fix2DDone = drafts
-            fixPlayStamp = ""
-            fixPreparePlayback(clip)
-            let worstKey = path.poses.filter { p in keys.contains { abs($0.time - p.time) < half } }.max { $0.miss < $1.miss }
-            let blurred = path.poses.filter { ($0.blur ?? 0) > 0 }.count
-            Self.fixLog.notice("Finish 3D: \(path.poses.count) frames, \(mm, format: .fixed(precision: 0)) mm, keys within \(worstKey?.miss ?? 0, format: .fixed(precision: 1)) px, \(blurred) blurred")
-            if let held {
-                fixRacketFree = true
-                clip.showsFoundRacket = true
-                say2D(String(format: "The racket's 3D over the whole swing: %d frames, through a %.0f mm lens (%@), %d blurred, smoothed, its handle at the %@ hand in %d frames (held at its bottom; the mannequin as it was). Each frame's posture from your keys and what you set in 3D.",
-                             path.poses.count, mm, from, blurred, (grips[fixing ?? 0] ?? .right) == .left ? "left" : "right", held))
-            } else {
-                say2D(String(format: "The racket's 3D over the whole swing: %d frames, through a %.0f mm lens (%@). Your keys within %.1f px (most at %.2f s); %d frames blurred. (No body to match the hand to.)",
-                             path.poses.count, mm, from, worstKey?.miss ?? 0, worstKey?.time ?? 0, blurred))
-            }
-        }
+        clip.fixPathDone = clip.racketDrafts
+        fixRacketFree = true
+        clip.showsFoundRacket = true
+        let blurred = path.poses.filter { ($0.blur ?? 0) > 0 }.count
+        Self.fixLog.notice("Finish 3D: \(path.poses.count) frames through \(clip.racket3DSet.count) keys (\(added) brought from 2D), \(blurred) blurred")
+        say2D(String(format: "The racket's 3D at %d frames through your %d keys in 3D%@, each just as set; between them turned smoothly, never flipping, the handle in the hand. Your 2D is as it was.",
+                     path.poses.count, clip.racket3DSet.count, added > 0 ? String(format: " (%d brought in from your 2D keys)", added) : ""))
     }
 
     /// The racket's own 3D pose at `t` (the one being dragged, else the path's), the stage's space.
@@ -4093,8 +4362,35 @@ struct StagePane: View {
         set.lean = rig.lean
         clip.racket3DSet = clip.racket3DSet.filter { abs($0.key - t) >= half }
         clip.racket3DSet[t] = set
-        fixMakeRacketPath(clip)
-        say2D(String(format: "Racket set in 3D at %.2f s and kept; the frames round it worked out again. Your 2D key there is as you drew it.", t))
+        fixRebuild3D(clip, camera: cam, mm35: path.mm35, lensFrom: path.lensFrom)
+        let drew = fixDraw3DOn2D(clip, set, camera: cam)
+        say2D(String(format: "Racket set in 3D at %.2f s and kept; the frames between its keys made again.%@", t,
+                     drew ? " On the video: its head and turn drawn as set, the handle where you drew it." : ""))
+    }
+
+    /// A key set in 3D shown on the video: the 2D key there gets the racket's head and turn as set in 3D,
+    /// its handle where it's drawn (a frame with no 2D key gets one, its handle where the 2D had it).
+    @discardableResult
+    private func fixDraw3DOn2D(_ clip: Clip, _ pose: RacketPath3D.Pose, camera cam: PictureCamera) -> Bool {
+        let half = halfFrame(clip), t = pose.time
+        func f(_ d: SIMD3<Double>) -> SIMD3<Float> { SIMD3(Float(d.x), Float(d.y), Float(d.z)) }
+        let hereKey = clip.racketDrafts.first { abs($0.key - t) < half }
+        var drawnFit: PictureFit?
+        if case let .rig(_, fit)? = hereKey?.value { drawnFit = fit }
+        if drawnFit == nil { for draft in clip.racketDrafts.values { if case let .rig(_, fit) = draft { drawnFit = fit; break } } }
+        guard let drawnFit else { return false }
+        // (The handle as drawn there; else where the 2D had it; else where the 3D's shows.)
+        var handle: SIMD2<Float>?
+        if case let .rig(r, _)? = hereKey?.value { handle = r.grip }
+        if handle == nil { handle = (fixInBetweenAt(clip, t) ?? fixSeenRig(clip, at: t))?.grip }
+        if handle == nil, let g = cam.project(pose.grip) { handle = SIMD2(Float(g.x), Float(g.y)) }
+        guard let handle else { return false }
+        let fit = PictureFit({ cam.project($0) ?? .zero }, at: pose.head)
+        var rig = RacketRig2D.head(grip: handle, centre: f(pose.head), along: f(pose.along), face: f(pose.face), size: 1, fit: fit)
+        rig.grip = handle
+        let key = hereKey?.key ?? t
+        clip.racketDrafts[key] = .rig(rig, drawnFit)
+        return true
     }
 
     private func fixMake3D(_ clip: Clip) {
@@ -4872,11 +5168,11 @@ struct StagePane: View {
                 Spacer()
                 // What the gizmo takes on the stage: the racket, or the body's joints (as dots to click).
                 HStack(spacing: 2) {
-                    Button { fixChoose(StageEditing.racket); showsJoints = false } label: { Label("Racket", systemImage: "tennis.racket").font(.caption2.weight(.semibold)) }
+                    Button { fixChoose(StageEditing.racket); fixHandles = true } label: { Label("Racket", systemImage: "tennis.racket").font(.caption2.weight(.semibold)) }
                         .buttonStyle(ChipStyle(active: fixPick == StageEditing.racket && !showsJoints))
                         .fixedSize()
                         .help("Racket: the gizmo on the racket (or click the racket on the stage); the body's dots hidden.")
-                    Button { showsJoints = true } label: { Label("Body", systemImage: "figure.stand").font(.caption2.weight(.semibold)) }
+                    Button { showsJoints = true; fixHandles = true } label: { Label("Body", systemImage: "figure.stand").font(.caption2.weight(.semibold)) }
                         .buttonStyle(ChipStyle(active: showsJoints))
                         .fixedSize()
                         .help("Body: the body's joints show as dots on the stage: click one to turn it with the gizmo, or drag it. Its turns are keyed in your layer (and show on the timeline's Body rows).")
@@ -4913,28 +5209,6 @@ struct StagePane: View {
                 }
             } else {
             fixFinishRow(clip)
-            // The racket's face at this frame: the four ways it can be (leaning towards or away from the
-            // camera, its strings as its points showed or turned over), the AI's readings marked.
-            fixRow("Face") {
-                let ways: [(towards: Bool, flipped: Bool)] = [(true, false), (true, true), (false, false), (false, true)]
-                ForEach(Array(ways.enumerated()), id: \.offset) { i, way in
-                    let seen = frame?.choices.firstIndex { $0.towards == way.towards && ($0.flipped ?? false) == way.flipped }
-                    let marked: Bool = {
-                        if case let .choice(towards, flipped) = mark { return towards == way.towards && flipped == way.flipped }
-                        return false
-                    }()
-                    Button {
-                        fixMark(.choice(towards: way.towards, flipped: way.flipped), clip: clip)
-                    } label: {
-                        Text("\(i + 1) \(way.towards ? "Towards" : "Away")\(way.flipped ? " ⟲" : "")\(marked ? " ✓" : seen != nil ? " •" : "")")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(ChipStyle(active: marked || (mark == nil && seen != nil && frame?.picked == seen)))
-                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [])
-                    .disabled(frame == nil)
-                    .help("Face \(i + 1): the racket leaning \(way.towards ? "towards" : "away from") the camera, its strings \(way.flipped ? "turned the other way from how its points showed" : "as its points showed").\(seen != nil ? " The AI saw this one (•)." : "") Click (or \(i + 1)) to mark it right at this frame: the frames round it are worked out again to fit.")
-                }
-            }
             #if os(macOS)
             // The racket's path on the stage, and its spots to edit at.
             animatePathPanel(clip)
@@ -5429,6 +5703,9 @@ struct StagePane: View {
                         Text("Body · \(index == 0 ? "A" : "B")").font(.system(size: 13, weight: .bold))
                         Spacer()
                         if clip.bodySmooth > 0 { Text("smoothed ×\(clip.bodySmooth)").font(.caption2).foregroundStyle(Theme.secondary) }
+                        Button { withAnimation(.snappy) { fixShowsLeft = false } } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain)
+                            .help("Hide this panel (◧ at the left end of the bar over the timeline shows it again).")
                     }
                     Text("Joints").font(.callout.weight(.semibold))
                     jointTree(clip, side: grips[index], edited: editedJoints(clip, side: grips[index]))
@@ -5474,13 +5751,6 @@ struct StagePane: View {
     #if DEBUG && os(macOS)
     /// Fix's own buttons, on the bar over the timeline: the gizmo, the racket shown or not, finding it.
     @ViewBuilder private func fixBarButtons(_ clip: Clip) -> some View {
-        Button { withAnimation(.snappy) { fixShowsLeft.toggle() } } label: { Image(systemName: "sidebar.left").font(.caption.weight(.semibold)) }
-            .buttonStyle(ChipStyle(active: fixShowsLeft)).fixedSize()
-            .help(fixShowsLeft ? "Hide the body panel on the left." : "Show the body panel on the left: every joint, the hands, smoothing, the marks.")
-        Button { withAnimation(.snappy) { fixShowsRight.toggle() } } label: { Image(systemName: "sidebar.right").font(.caption.weight(.semibold)) }
-            .buttonStyle(ChipStyle(active: fixShowsRight)).fixedSize()
-            .help(fixShowsRight ? "Hide the Fix panel on the right." : "Show the Fix panel on the right: the steps, the player, the view, what was detected, the key chosen, the swing, posing.")
-        Rectangle().fill(Color.white.opacity(0.15)).frame(width: 1, height: 16)
         if let index = fixing {
             fixBarPopover("player", title: grips[index] == .left ? "Lefty" : "Righty", icon: "hand.raised",
                           help: "Player and grip: which hand holds the racket (lefty or righty), and the grip.") {
@@ -5578,7 +5848,13 @@ struct StagePane: View {
                             }.onEnded { _ in fixDockStart = nil })
                     }
                     .help("Drag to give the timeline more room or less.")
-                AnimateDock(desk: AnimateDesk.shared, clip: clip, host: animateHost(clip, index: index), tools: true, keys: !fixHeadEditing, fixButtons: AnyView(fixBarButtons(clip)))
+                AnimateDock(desk: AnimateDesk.shared, clip: clip, host: animateHost(clip, index: index), tools: true, keys: !fixHeadEditing, fixButtons: AnyView(fixBarButtons(clip)),
+                            leading: AnyView(Button { withAnimation(.snappy) { fixShowsLeft.toggle() } } label: { Image(systemName: "sidebar.left").font(.caption.weight(.semibold)) }
+                                .buttonStyle(ChipStyle(active: fixShowsLeft)).fixedSize()
+                                .help(fixShowsLeft ? "Hide the body panel on the left." : "Show the body panel on the left: every joint, the hands, smoothing, the marks.")),
+                            trailing: AnyView(Button { withAnimation(.snappy) { fixShowsRight.toggle() } } label: { Image(systemName: "sidebar.right").font(.caption.weight(.semibold)) }
+                                .buttonStyle(ChipStyle(active: fixShowsRight)).fixedSize()
+                                .help(fixShowsRight ? "Hide the Fix panel on the right." : "Show the Fix panel on the right: the steps, what was detected, the key chosen, the swing, posing.")))
             }
             .frame(height: fixDockHeight)
             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -7195,7 +7471,8 @@ struct StagePane: View {
         path.poses = shown.map { whole.poses[$0] }
         let speeds = shown.map { allSpeeds.indices.contains($0) ? allSpeeds[$0] : 0 }
         let v = travel(clip, at: t) + clip.plantOffset(at: t), by = SIMD3<Double>(v.x, v.y, v.z)
-        let heads = path.poses.map { p -> SIMD3<Float> in let h = p.head - by; return SIMD3(Float(h.x), Float(h.y), Float(h.z)) }
+        // (The top of the head, as the path on the video follows.)
+        let heads = path.poses.map { p -> SIMD3<Float> in let h = p.tip - by; return SIMD3(Float(h.x), Float(h.y), Float(h.z)) }
         let nowIndex = path.poses.indices.min { abs(path.poses[$0].time - t) < abs(path.poses[$1].time - t) } ?? 0
         // (The spots to edit at: your 2D keys and the frames set in 3D.)
         let spots = animateSpots(clip).filter { range.contains($0.time) }
