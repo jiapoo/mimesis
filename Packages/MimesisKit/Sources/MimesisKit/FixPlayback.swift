@@ -175,6 +175,56 @@ final class FixLiveCache {
     var free: FreeRacket?
 }
 
+/// The Views button in the top bar (with 3D on): how the video and the 3D share the space.
+struct StageViewsButton: View {
+    @AppStorage("stageLayout") private var stageLayout = StageLayout.side
+    @AppStorage("stageShowsVideo") private var showsVideo = true
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            Label("Views", systemImage: stageLayout.icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.85))
+                .padding(.horizontal, 10)
+                .frame(minHeight: 30)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $open, arrowEdge: .bottom) { chooser }
+        .help("How the video and the 3D share the space: side by side, stacked, the video floating, the 3D floating, two views of the 3D, the video alone or the 3D alone. Now: \(stageLayout.name.lowercased()).")
+    }
+
+    private var chooser: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Views").font(.headline)
+            ForEach(StageLayout.allCases, id: \.self) { layout in
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { stageLayout = layout; showsVideo = true }
+                    open = false
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: layout.icon).font(.title3).frame(width: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(layout.name).font(.callout.weight(.semibold))
+                            Text(layout.said).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        if stageLayout == layout { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(stageLayout == layout ? Theme.accent.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(layout.said)
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+    }
+}
+
 /// How the videos and the 3D share the space (the Views button).
 enum StageLayout: String, CaseIterable {
     case side, stacked, videoFloat, stageFloat, twoViews, only2D, only3D

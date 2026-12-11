@@ -1,55 +1,55 @@
 # Animate
 
-Animate is a workspace for designing the racket's and the body's movement by hand, laid out like 3D tools: Blender's dope sheet and graph editor, and Cascadeur's posing and trajectories. It opens inside the main window, over the 3D, and is built on Fix mode's own code: the same stage, figures, racket handle, trail and Finish 3D.
+Animate is for designing the racket's and the body's movement by hand, laid out like 3D tools: Blender's dope sheet and graph editor, and Cascadeur's posing and trajectories. It isn't a window of its own: it's part of Fix mode, on the same 3D stage and views, built on Fix's own code (the same stage, figures, racket handle, trail and Finish 3D).
 
-- **Code:** `Packages/MimesisKit/Sources/MimesisKit/AnimateDesk.swift` (macOS, the workspace) and `AnimateData.swift` (what's saved). The stage pane hosts it through `AnimateHost` (`StagePane.animateWorkspace`).
+- **Code:** `Packages/MimesisKit/Sources/MimesisKit/AnimateDesk.swift` (macOS: `AnimateDock`, the timeline; `AnimateSide`, the inspector) and `AnimateData.swift` (what's saved). The stage pane lends them what they need through `AnimateHost` (`StagePane.animateHost`, `fixDock`).
 - **Availability:** Debug builds only for now, like Fix mode.
 
 ---
 
 ## How to use it
 
-### Open and close
-1. Open a project, go to 3D, and start **Fix** on the clip.
-2. Draw your 2D keys and press **Finish 3D**, so the racket has its 3D movement.
-3. In the Fix panel's **Body** group, press **Animate…**.
-4. To go back to Fix mode, press **✕**, **Tab**, or **Esc** with no keys chosen.
+### The layout
 
-### The screen
+Fix mode is Animate mode: one mode, on the 3D stage and its views.
 
 ```
-┌ toolbar ────────────────────────────────────────────────────────────────────┐
-├ outliner ──────┬ viewport ──────────────────────────────┬ inspector ─────────┤
-│ Player groups  │ the stage (Free/Front/Side/Top)        │ Key chosen (ease)  │
-│ Racket rows    │ or Camera: the video with the 3D       │ Check              │
-│ Camera (lens)  │ racket through its lens                │ Racket · Swing     │
-│ Layers         │                                        │ Pose · Body        │
-├ Dope sheet | Graph ── Swing/Whole clip ── zoom ─────────────────────────────┤
-│ ruler with phase flags and blur strip; one row per channel                  │
+┌ top bar: … A | B | Overlay | 3D | Views ────────────────────────────────────┐
+├ stage bar: Front Side Behind Top ¾ … Mannequin Reel Again Racket Fix ───────┤
+├ Body (left) ─┬ the 3D stage (as the Views show it) ─────┬ Fix (right) ───────┤
+│ joints' tree │                                          │ steps · Detected · │
+│ hands        │  path, its spots to click, the gizmo     │ key chosen ·       │
+│ smoothing    │                                          │ checks · racket ·  │
+│ marks        │                                          │ swing · pose ·     │
+│              │                                          │ other hand         │
+├ ◧ ◨ │ Righty View Look │ Gizmo Own-3D Edit-on-video Blur Find-racket │ ⏮◀▶▶⏭ f · s │ Phases Auto-key AI Onion Keying … ┤
+├ Dope sheet | Graph ── Swing/Whole clip ── zoom ── legend ───────────────────┤
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
+- **3D** (top bar) turns the 3D on; **Views** beside it sets how the video and the 3D share the space (side by side, stacked, video floating, 3D floating, two 3D views, 2D alone, 3D alone).
+- **Fix** (stage bar) opens the mode. The stage and its views stay as they are. ✕ at the top of the right panel leaves it.
+- **Mannequin** opens the mannequin's look in a panel down the left of the stage, clear of the bodies.
+- **Racket** (stage bar, beside Fix): the racket shown or not.
+- **The bar over the timeline:**
+  - **◧ ◨:** hide or show the left (body) and right (Fix) panels.
+  - **Righty / Lefty**, **View**, **Look:** each opens a popover: Player and grip; the View (the path: None, Near, Swing, Whole, coloured by speed by default; its stretch; what shows); the racket's look.
+  - **Gizmo** (H): the handles to edit what's chosen. **Own 3D** is what's drawn: the racket's own 3D, free of the body. With both on, the gizmo sits on that racket. **Double-click an axis** (its arrow or arc) to turn the racket half a turn about it.
+  - **Edit on video:** put the racket right on the video where it's shown; the layout stays (with the 3D alone, the video floats over it while editing).
+  - **Blur:** the racket's motion blur. **Find racket**, then playing, then Animate's tools.
+- **Left panel:** the body, every joint (the tree), the hands, smoothing and the marks.
+- **Right panel:** the racket / body switch for the gizmo; then the steps, **Detected**; then Animate's key chosen, checks, racket, swing, pose and other hand.
+- **Detected:** labelled rows. **Racket:** Finish 2D, Finish 3D, and ⋯ (clear 2D, clear 3D). **Face:** the four ways the racket's face can be at this frame (towards or away, as seen or turned over; • the AI saw it), click (or 1–4) to mark one. **Body:** Make 3D + racket, Clear. **Path:** the spots to edit at, and **Edit here**.
+- **The path** (View › Path): on the racket's own 3D, over the stretch chosen, coloured by how fast its head goes; your keys marked on it (yellow dots your 2D keys, cyan diamonds frames set in 3D); click a mark to edit the racket there.
+- **Finish 3D** does it all: the racket's own 3D fitted to your 2D keys over the whole swing, the frames you set in 3D keeping how they're turned, smoothed; then its handle put at the mannequin's racket hand in every frame, held at its bottom (the butt just inside the hand), each frame's posture kept. What the 2D keys say for sure is the posture, not where it is; the hand says where. It's still the racket's own 3D, not bound to the hand, and the mannequin is only read, never changed. Press it again each time the racket or the body changes. ⌘Z takes it back. On Alcaraz's forehand: the handle in the hand in all 357 frames, the path smoother (jolt 0.9 cm a frame, was 2.0), but about 80 px off the drawings, because the body is off the picture (step 1 below fixes that).
+- Drag the line above the timeline to give it more room or less; drag the body panel's edge to size it.
+
 ### Looking
-- **Views** are in the toolbar or on Blender's number-pad keys:
-
-  | Key | View |
-  |---|---|
-  | 0 | Camera |
-  | 1 | Front |
-  | 3 | Side |
-  | 7 | Top |
-  | 5 | Free |
-
-  Drag the stage to turn round it.
-- **Camera** shows your video with the 3D racket drawn through the lens it was worked out with.
-  - Your 2D key at the frame shows dashed in yellow.
-  - Red ticks show how far each point you drew is from where the 3D racket lands.
-  - **Blur**, **Drawn** and **Misses** switch these on and off.
-- **Trail:** the racket head's path over the swing.
-- **Speed:** colours the trail by how fast the head goes (blue slow, red fast) and rings the frame shown.
-- **AI:** the AI's body alone, faint, beside yours.
-- **Onion:** the body and racket a few frames before (blue) and after (orange).
-- **Play:** Space plays. ← / → step a frame. ↑ / ↓ go to the next or previous key: of the chosen row, or of any row.
+- The stage's own view buttons (Front, Side, Behind, Top, ¾), dragging to turn round, and the Views in the top bar.
+- **Path** (bar › View): the racket head's path, on its own 3D when that's shown, coloured by speed (blue slow, red fast) unless turned off there. The frame shown is ringed.
+- **AI**: the AI's body alone, faint, beside yours.
+- **Onion**: the body and racket a few frames before (blue) and after (orange).
+- **Play:** Space plays. ← / → step a frame. ⌥↑ / ⌥↓ go to the next or previous key: of the chosen row, or of any row (↑ / ↓ step the Detected list). While editing on the video, its own keys step its frames.
 
 ### The dope sheet
 Each row is a channel; the marks show where each key came from:
@@ -165,15 +165,15 @@ The checks count your turns on top of the AI's body (and the mix).
 |---|---|
 | Space | Play / pause |
 | ← → | A frame |
-| ↑ ↓ | Next / previous key |
-| 0 1 3 7 5 | Camera, Front, Side, Top, Free |
+| ⌥↑ ⌥↓ | Next / previous key |
 | I | Add key |
 | ⌫ / ⌥I | Delete keys chosen |
 | ⌘A | Choose all in the row |
 | G | Handle |
 | ⌥⌘↩ | Finish 3D |
 | ⌥⌘C / ⌥⌘V | Copy / paste a pose |
-| Tab, Esc | Back to Fix |
+| H | Gizmo on / off |
+| Esc | Let go of the keys chosen |
 
 ---
 
@@ -196,7 +196,7 @@ The checks count your turns on top of the AI's body (and the mix).
 ### Phase 1: look ✅
 - [x] Workspace: outliner, viewport, inspector, dope sheet, graph.
 - [x] Number-pad views.
-- [x] Camera view with misses and blur.
+- [x] ~~Camera view with misses and blur.~~ Dropped when Animate joined the stage (11 Dec 2026): the Views in the top bar show the video beside the 3D.
 - [x] Inspector readouts.
 - [x] Key marks by source.
 - [x] Transport keys.
@@ -241,8 +241,61 @@ The checks count your turns on top of the AI's body (and the mix).
 - [x] Zoom on the dope sheet and graph.
 - [x] Shortcuts: G, ⌥I, Tab, ⌥⌘C / ⌥⌘V.
 - [x] Auto key off (preview, then Add key).
-- [ ] Decide: replace Fix mode's Keys tabs with the dope sheet, or keep both.
+- [x] Fix mode's Keys tabs replaced by the dope sheet: Animate is part of Fix, on the same stage (11 Dec 2026).
 - [ ] Release builds: Animate outside DEBUG, once Fix mode ships.
+
+## Next: towards a perfect racket and body movement
+
+Beyond the joint arm-and-racket solve, what's missing, most important first for a tennis swing filmed with one camera. The order matters: everything after step 1 is held back by the camera.
+
+### 1. A proper camera, from the court
+- Today the lens is guessed and the camera is made from how the body shows; on Alcaraz's forehand the body sits about 67 px off the picture. That's why the racket at the hand (Finish 3D) lands 80 px off your drawings.
+- A court has known measurements (baseline, service lines, singles lines, centre mark, net height). Mark a few lines or corners on one frame and work out the lens, where the camera stands and the true scale.
+- Then the body and the racket both get their depth and size from the court, not from a guess.
+- Done when: the body and the racket land within a few pixels of the video, frame by frame.
+
+### 2. The ball, and contact
+- Find the ball in the video (it's small, fast and blurred: a detector, or marks by hand at a few frames) and fit its flight in 3D with gravity.
+- Contact is where the ball changes direction: that fixes when it happens and where. The racket's face has to meet the ball there, facing roughly along the ball's way out.
+- This pins the hardest part of the swing: the blurred frames round contact, where the drawn keys are least sure.
+- Done when: contact time and place come from the ball, and the racket's face meets it.
+
+### 3. Feet on the ground, and balance
+- Today Feet planted moves the whole body so the standing foot doesn't slide. Instead: keep each foot on the ground while it's planted by bending the leg (IK), the body staying where it is.
+- Work out the body's centre of mass and show it against the feet (the support area): a frame leaning further than it could stand is flagged.
+- As in Cascadeur's physics tools: the centre of mass's path should carry its momentum through, not jerk.
+- Done when: no foot slides while planted, and the centre of mass stays plausible over the feet.
+
+### 4. The kinetic chain
+- A good forehand speeds up in order: hips, then trunk, shoulder, elbow, wrist, and the racket head last, each peaking just after the one before.
+- Graph each part's speed on the timeline (the graph tab), mark each one's peak, and flag the chain out of order.
+- This catches a racket path that looks smooth but isn't driven by the body.
+- Done when: the peaks show in order, and out-of-order ones are flagged in Checks.
+
+### 5. Joint limits and collisions
+- Real ranges for each joint: the forearm's turn, the wrist's bend, the shoulder, the spine's twist, as well as the elbow and knees checked today.
+- The racket and the arms not going through the body or each other.
+- Shown in Checks, and kept by the posing tools (step 6) so a pose can't go past them.
+
+### 6. Posing like Cascadeur
+- **Pins:** keep a hand or a foot where it is while the rest of the body is posed.
+- **IK chains:** drag the wrist and the arm follows, with control over where the elbow points; the same for the legs.
+- **Auto-posing:** move a few control points (hands, feet, hips, head) and the rest of the body follows plausibly.
+- Switching between turning joints one by one (FK) and dragging an end (IK), per arm and leg.
+
+### 7. Curve editing
+- Bezier handles on the graph's keys (ease in and out), not only points.
+- Rotation curves that don't flip or wrap (the turns kept continuous).
+- Retiming: slide when things happen (a stretch faster or slower) without changing the poses.
+- The racket's path edited as a path: drag the head's path on the stage and the frames follow.
+- A path for any joint (the wrist, the elbow), not just the racket.
+
+### 8. Checked against the video
+- The body and the racket drawn back on the video every frame, with how far each point lands from the picture.
+- A confidence for each frame (the AI's, the fit's), shown on the timeline.
+- Then it's clear where the 3D is wrong, not just where it looks smooth.
+
+---
 
 ## Tests
 `AnimateEditTests` checks that:

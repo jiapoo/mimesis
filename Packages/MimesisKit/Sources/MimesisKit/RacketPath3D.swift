@@ -58,6 +58,79 @@ struct RacketPath3D: Equatable, Codable {
         return [r.grip, r.top, r.bottom, c + s, c - s].map { SIMD2(Double($0.x), Double($0.y)) }
     }
 
+    /// How close to the hand Match the hand brings the handle (metres): 0, at it (the racket still its
+    /// own 3D, not bound to the hand).
+    static let nearHand = 0.0
+    /// Where the hand closes on the handle, from its butt end (metres): at the bottom, the butt just
+    /// inside the hand, nothing of the handle showing under it.
+    static let palmFromButt = 0.03
+
+    /// The racket's handle brought near the hand in every frame, held at its bottom (the hand
+    /// `palmFromButt` up from the butt): a frame whose grip is further than
+    /// `within` from where `hands` says the hand is then (the stage's space) is moved towards it till
+    /// it's that far, the rest left; evened out over a few frames so the racket doesn't jerk, then kept
+    /// within again. Each frame's posture is kept (where the head points, which way the strings face).
+    /// Not held: the racket stays its own 3D, beside the body. `before`, `after`: how far the handle is
+    /// from the hand on average; `worst`: the furthest after (metres).
+    func held(by hands: [Double: SIMD3<Double>], within: Double = RacketPath3D.nearHand) -> (path: RacketPath3D, frames: Int, before: Double, after: Double, worst: Double)? {
+        var out = self
+        // (Where the grip goes for the hand to be at the handle's bottom: up the racket from the hand by as
+        // much as the grip is above the butt, less the hand's own way up from it.)
+        let up = RacketPath3D.below - RacketPath3D.palmFromButt
+        let at: [Int: SIMD3<Double>] = Dictionary(uniqueKeysWithValues: poses.indices.compactMap { k in
+            hands.first(where: { abs($0.key - poses[k].time) < 1e-4 }).map { (k, $0.value + poses[k].along * up) } })
+        guard !at.isEmpty else { return nil }
+        func clamp(_ g: SIMD3<Double>, _ hand: SIMD3<Double>) -> SIMD3<Double> {
+            let d = g - hand, n = simd_length(d)
+            return n > within ? hand + d * (within / n) : g
+        }
+        var grips = poses.map(\.grip)
+        for (k, hand) in at { grips[k] = clamp(grips[k], hand) }
+        var even = grips
+        for k in grips.indices where at[k] != nil {
+            let near = (max(0, k - 2)...min(grips.count - 1, k + 2)).filter { at[$0] != nil }
+            even[k] = near.map { grips[$0] }.reduce(.zero, +) / Double(near.count)
+        }
+        var before = 0.0, after = 0.0, worst = 0.0
+        for (k, hand) in at {
+            before += simd_distance(poses[k].grip, hand)
+            out.poses[k].grip = clamp(even[k], hand)
+            let d = simd_distance(out.poses[k].grip, hand)
+            after += d; worst = max(worst, d)
+        }
+        let n = Double(at.count)
+        return (out, at.count, before / n, after / n, worst)
+    }
+
+    /// The path moved as one piece to lie along `hands` (where the hand is at each time, the stage's
+    /// space): sized about the camera (`size`, so each frame still lands on the picture where it did) and
+    /// shifted (`shift`), least squares. Each frame's posture stays; the racket isn't put in the hand.
+    /// `before` and `after`: how far the handle is from the hand, on average (metres).
+    /// `onDrawings`: sized only, no shift, so every frame stays exactly where it lands on the picture
+    /// (only how far off the racket is changes).
+    func matched(to hands: [Double: SIMD3<Double>], onDrawings: Bool = false) -> (path: RacketPath3D, size: Double, shift: SIMD3<Double>, before: Double, after: Double)? {
+        let pairs = poses.compactMap { p in hands.first { abs($0.key - p.time) < 1e-4 }.map { (grip: p.grip, hand: $0.value) } }
+        guard pairs.count >= 3 else { return nil }
+        let eye = -(camera.turn.transpose * camera.place)
+        let a = pairs.map { $0.grip - eye }, b = pairs.map { $0.hand - eye }
+        let am = a.reduce(.zero, +) / Double(a.count), bm = b.reduce(.zero, +) / Double(b.count)
+        var num = 0.0, den = 0.0
+        for (x, y) in zip(a, b) { num += simd_dot(x - am, y - bm); den += simd_length_squared(x - am) }
+        var size = min(2, max(0.5, den > 1e-9 ? num / den : 1)), shift = bm - am * size
+        if onDrawings {
+            // (Sized alone: s·(grip − eye) on the hand, least squares.)
+            var n = 0.0, d = 0.0
+            for (x, y) in zip(a, b) { n += simd_dot(x, y); d += simd_length_squared(x) }
+            size = min(2, max(0.5, d > 1e-9 ? n / d : 1))
+            shift = .zero
+        }
+        var out = self
+        for k in out.poses.indices { out.poses[k].grip = eye + (poses[k].grip - eye) * size + shift }
+        let before = pairs.map { simd_distance($0.grip, $0.hand) }.reduce(0, +) / Double(pairs.count)
+        let after = zip(a, b).map { simd_distance($0 * size + shift, $1) }.reduce(0, +) / Double(pairs.count)
+        return (out, size, shift, before, after)
+    }
+
     /// The same five points of a racket in 3D, through `camera` (nil: one behind it).
     static func shown(_ grip: SIMD3<Double>, _ along: SIMD3<Double>, _ across: SIMD3<Double>, _ camera: PictureCamera) -> [SIMD2<Double>]? {
         let c = grip + along * reach, a = along * headAlong, b = across * headAcross

@@ -30,7 +30,6 @@ public final class AnimateDesk {
     /// The key chosen in the dope sheet (the last clicked), and all the keys chosen.
     var chosenKey: AnimateKey?
     var selected: Set<AnimateKey> = []
-    var view: AnimateView = .free
     /// What was last done, said in the toolbar.
     var status = ""
     /// The racket worked out again (Finish 3D) after its keys change.
@@ -59,6 +58,8 @@ public final class AnimateDesk {
     var preview: AnimatePreview?
     /// The racket's own trail on the stage, coloured by speed.
     var speedTrail = true
+    /// The racket's path coloured by how fast its head goes (else plain), its key spots marked.
+    var pathBySpeed = true
     var tab: AnimateTab = .dope
     var range: AnimateRange = .swing
     /// What the viewport shows.
@@ -169,29 +170,6 @@ enum AnimateCurve: String, CaseIterable, Identifiable {
     }
 }
 
-enum AnimateView: String, CaseIterable, Identifiable {
-    case camera = "Camera", front = "Front", side = "Side", top = "Top", free = "Free"
-    var id: Self { self }
-    /// Blender's numpad keys: 0 camera, 1 front, 3 side, 7 top; 5 free.
-    var key: KeyEquivalent {
-        switch self {
-        case .camera: "0"
-        case .front: "1"
-        case .side: "3"
-        case .top: "7"
-        case .free: "5"
-        }
-    }
-    var stage: StageCamera? {
-        switch self {
-        case .front: .front
-        case .side: .side
-        case .top: .top
-        case .free, .camera: nil
-        }
-    }
-}
-
 enum AnimateTab: String, CaseIterable, Identifiable {
     case dope = "Dope sheet", graph = "Graph"
     var id: Self { self }
@@ -246,33 +224,107 @@ struct AnimateKey: Hashable {
 // MARK: - The workspace
 
 /// Animate: outliner | viewport | inspector over the dope sheet and graph.
-struct AnimateWorkspace: View {
+extension View {
+    /// A keyboard shortcut, only when `on`.
+    @ViewBuilder func key(_ on: Bool, _ key: KeyEquivalent, _ modifiers: EventModifiers = []) -> some View {
+        if on { keyboardShortcut(key, modifiers: modifiers) } else { self }
+    }
+}
+
+/// Fix mode's timeline, under the stage the whole width: playing and Finish 3D, Animate's tools with
+/// Animate on, and the dope sheet or graph of every key.
+struct AnimateDock: View {
     @Bindable var desk: AnimateDesk
     let clip: Clip
     let host: AnimateHost
+    /// Animate on: its tools in the bar.
+    let tools: Bool
+    /// Its keys taken (not while the video's being edited).
+    var keys = true
+    /// Fix's own buttons, at the start of the bar.
+    var fixButtons: AnyView? = nil
 
     var body: some View {
         VStack(spacing: 0) {
-            AnimateToolbar(desk: desk, clip: clip, host: host)
-            Divider()
-            VSplitView {
-                HSplitView {
-                    AnimateOutliner(desk: desk, clip: clip)
-                        .frame(minWidth: 190, idealWidth: 220, maxWidth: 320)
-                    AnimateViewport(desk: desk, clip: clip, host: host)
-                        .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                    AnimateInspector(desk: desk, clip: clip, host: host)
-                        .frame(minWidth: 230, idealWidth: 260, maxWidth: 360)
+            AnimateToolbar(desk: desk, clip: clip, host: host, tools: tools, keys: keys, fixButtons: fixButtons)
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+            AnimateTimeline(desk: desk, clip: clip, host: host)
+        }
+        .background(Color.black)
+        .environment(\.colorScheme, .dark)
+        // (A loop set here ends with Fix: back to the clip's own stretch.)
+        .onDisappear { clip.engine.setPlaybackBounds(clip.trimStart...max(clip.trimStart, clip.end)) }
+    }
+}
+
+/// A section of Animate's inspector, as the Fix panel's: a folding card, its title in small capitals.
+struct AnimatePanelSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+    @State private var open = true
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(.snappy) { open.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .heavy))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text(title.uppercased()).font(.system(size: 10, weight: .heavy)).tracking(1.2)
+                    Spacer()
                 }
-                .frame(minHeight: 360, maxHeight: .infinity)
-                AnimateTimeline(desk: desk, clip: clip, host: host)
-                    .frame(minHeight: 170, idealHeight: 230, maxHeight: 420)
+                .foregroundStyle(Theme.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(open ? "Fold this section away." : "Open this section.")
+            if open {
+                VStack(alignment: .leading, spacing: 6) { content }
+                    .font(.caption)
+                    .controlSize(.small)
             }
         }
-        .background(Color(white: 0.11))
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.08)))
+    }
+}
+
+/// Animate's inspector, in the Fix panel's place down the right (Animate on): the key chosen, checks,
+/// the racket, the swing, posing the body.
+struct AnimateSide: View {
+    @Bindable var desk: AnimateDesk
+    let clip: Clip
+    let host: AnimateHost
+    let title: String
+    /// Under Pose: the stage's own Other hand controls.
+    var otherHand: AnyView? = nil
+    /// At the top: Fix's own sections (the steps, the player, the view, what was detected, the racket's look).
+    var top: AnyView? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.accent)
+                Text("Fix · \(title)").font(.system(size: 13, weight: .bold))
+                if host.working { ProgressView().controlSize(.mini) }
+                Spacer()
+                Button { host.close() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .help("Leave Fix mode (everything set is kept with the clip).")
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            AnimateInspector(desk: desk, clip: clip, host: host, otherHand: otherHand, top: top)
+        }
+        .background(Color.black)
         .environment(\.colorScheme, .dark)
-        // (A loop set here ends with Animate: back to the clip's own stretch.)
-        .onDisappear { clip.engine.setPlaybackBounds(clip.trimStart...max(clip.trimStart, clip.end)) }
     }
 }
 
@@ -444,96 +496,94 @@ private struct AnimateToolbar: View {
     @Bindable var desk: AnimateDesk
     let clip: Clip
     let host: AnimateHost
+    /// Animate's own tools too (Animate on), not just playing and Finish 3D.
+    var tools = true
+    /// The keys (Space, arrows, I, ⌫…) taken here: not while the video's being edited.
+    var keys = true
+    var fixButtons: AnyView? = nil
 
     var body: some View {
-        HStack(spacing: 14) {
-            Button { host.close() } label: { Image(systemName: "xmark.circle.fill") }
-                .buttonStyle(.borderless).help("Close Animate, back to the stage and Fix mode (Esc with no keys chosen).")
-            Text("Animate").font(.headline)
-            Text(clip.url?.lastPathComponent ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Divider().frame(height: 18)
-            Picker("View", selection: $desk.view) {
-                ForEach(AnimateView.allCases) { v in Text(v.rawValue).tag(v) }
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 300)
-            .help("How the viewport looks at it: through the video's own lens with the video behind (0), from the front (1), the side (3), above (7), or turned freely (5).")
-            // The numpad keys, as in Blender.
-            ForEach(AnimateView.allCases) { v in
-                Button("") {
-                    desk.view = v
-                    if let c = v.stage { host.camera.wrappedValue = c }
-                }
-                .keyboardShortcut(v.key, modifiers: []).frame(width: 0).opacity(0).accessibilityHidden(true)
-            }
-            Menu {
-                let phases = AnimateLook.phases(clip)
-                ForEach(AnimatePhase.allCases.filter { phases[$0] != nil }) { phase in
-                    Button("Go to \(phase.rawValue)") { AnimateLook.seek(clip, to: phases[phase]!); AnimateLook.settle(clip, at: phases[phase]!) }
-                }
-                Divider()
-                let order = AnimatePhase.allCases.filter { phases[$0] != nil }
-                ForEach(Array(zip(order, order.dropFirst())), id: \.0) { a, b in
-                    Button("Loop \(a.rawValue) → \(b.rawValue)") { loop(phases[a]!, phases[b]!) }
-                }
-                Button("Loop the whole clip") { loop(clip.trimStart, clip.end) }
-                Divider()
-                Button("Phases worked out again (forget those moved)") {
-                    clip.animate.phases = [:]
-                    AnimateEdit.setContact(desk, clip, nil, host: host)
-                }
-            } label: { Label("Phases", systemImage: "flag") }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("The swing's phases (Ready, Take-back, Drop, Contact, Finish): go to one, or loop the playback between two. Move them by dragging their flags on the dope sheet's ruler.")
-            Toggle(isOn: $desk.speedTrail) { Label("Speed", systemImage: "speedometer") }
-                .toggleStyle(.button).controlSize(.small)
-                .help("The racket head's own path over the swing on the stage, coloured by its speed: blue slow, yellow, red at its fastest. The frame shown is ringed.")
-            Toggle(isOn: $desk.autoKey) { Label("Auto key", systemImage: "record.circle") }
-                .toggleStyle(.button).controlSize(.small)
-                .help("Auto key on: turning a joint keys it as you drag. Off: the turn's only shown, till I keys it (moving to another frame lets it go).")
-            Toggle(isOn: host.trail) { Label("Trail", systemImage: "scribble") }
-                .toggleStyle(.button).controlSize(.small)
-                .help("The racket's trail on the stage (its head and grip over the swing, your keys marked).")
-            Toggle(isOn: $desk.showsGhost) { Label("AI", systemImage: "person.fill.questionmark") }
-                .toggleStyle(.button).controlSize(.small)
-                .help("The AI's body alone, faint, beside yours: to see what your turns change.")
-            Menu {
-                Picker("Onion skins", selection: $desk.onion) { ForEach(0...4, id: \.self) { Text($0 == 0 ? "Off" : "\($0) either side").tag($0) } }
-                Picker("Every", selection: $desk.onionStep) { ForEach([1, 2, 3, 5], id: \.self) { Text("\($0) frame\($0 == 1 ? "" : "s")").tag($0) } }
-            } label: { Label(desk.onion == 0 ? "Onion" : "Onion \(desk.onion)", systemImage: "square.3.layers.3d") }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("Onion skins: the body and racket a few frames before (blue) and after (orange), faint.")
-            Menu {
-                Toggle("Racket (set in 3D)", isOn: $desk.keyRacket)
-                Divider()
-                ForEach(AnimateBodyGroup.allCases) { g in
-                    Toggle(g.rawValue, isOn: Binding(get: { desk.keyGroups.contains(g) }, set: { on in if on { desk.keyGroups.insert(g) } else { desk.keyGroups.remove(g) } }))
-                }
-            } label: { Label("Keying", systemImage: "key") }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("What I keys when no row is chosen, and what ⌥⌘C copies: the racket's 3D, and these body groups.")
-            Toggle(isOn: host.handle) { Label("Handle", systemImage: "move.3d") }
-                .toggleStyle(.button).controlSize(.small)
-                .help("The handle on the racket's own 3D at the frame shown (W-style arrows to move it, arcs to turn it). Let go: that frame's set in 3D (a ◆ key), your 2D key there not touched, and the swing worked out again.")
-            Spacer()
+        HStack(spacing: 6) {
+            if let fixButtons { fixButtons }
             transport
-            Spacer()
-            if host.working { ProgressView().controlSize(.mini) }
-            Text(desk.status).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 320, alignment: .trailing)
-                .help(desk.status)
-            Toggle("Auto refit", isOn: $desk.autoRefit).toggleStyle(.checkbox).controlSize(.small)
-                .help("After the racket's keys are moved, deleted or added here, work its 3D out again over the whole swing (Finish 3D).")
-            Button { host.refit() } label: { Label("Finish 3D", systemImage: "cube") }
-                .controlSize(.small).keyboardShortcut(.return, modifiers: [.option, .command]).disabled(host.working)
-                .help("Finish 3D (⌥⌘↩): the racket's 3D over the whole swing again, from your 2D keys and the frames set in 3D.")
             TimelineView(.animation(minimumInterval: 1 / 15, paused: !clip.engine.isPlaying)) { _ in
                 let t = AnimateLook.now(clip)
                 Text(String(format: "f %d · %.3f s", Int((t / clip.frameLength).rounded()), t))
-                    .monospacedDigit().font(.callout).foregroundStyle(.secondary).frame(width: 140, alignment: .trailing)
+                    .monospacedDigit().font(.caption).foregroundStyle(Theme.secondary).frame(width: 104, alignment: .leading)
             }
+            if tools {
+                Menu {
+                    let phases = AnimateLook.phases(clip)
+                    ForEach(AnimatePhase.allCases.filter { phases[$0] != nil }) { phase in
+                        Button("Go to \(phase.rawValue)") { AnimateLook.seek(clip, to: phases[phase]!); AnimateLook.settle(clip, at: phases[phase]!) }
+                    }
+                    Divider()
+                    let order = AnimatePhase.allCases.filter { phases[$0] != nil }
+                    ForEach(Array(zip(order, order.dropFirst())), id: \.0) { a, b in
+                        Button("Loop \(a.rawValue) → \(b.rawValue)") { loop(phases[a]!, phases[b]!) }
+                    }
+                    Button("Loop the whole clip") { loop(clip.trimStart, clip.end) }
+                    Divider()
+                    Button("Phases worked out again (forget those moved)") {
+                        clip.animate.phases = [:]
+                        AnimateEdit.setContact(desk, clip, nil, host: host)
+                    }
+                } label: { chipLabel("Phases", "flag", on: false) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .help("The swing's phases (Ready, Take-back, Drop, Contact, Finish): go to one, or loop the playback between two. Move them by dragging their flags on the ruler.")
+                chip("Auto key", "record.circle", on: $desk.autoKey,
+                     help: "Auto key on: turning a joint keys it as you drag. Off: the turn's only shown, till I keys it (moving to another frame lets it go).")
+                chip("AI", "person.fill.questionmark", on: $desk.showsGhost,
+                     help: "The AI's body alone, faint, beside yours: to see what your turns change.")
+                Menu {
+                    Picker("Onion skins", selection: $desk.onion) { ForEach(0...4, id: \.self) { Text($0 == 0 ? "Off" : "\($0) either side").tag($0) } }
+                    Picker("Every", selection: $desk.onionStep) { ForEach([1, 2, 3, 5], id: \.self) { Text("\($0) frame\($0 == 1 ? "" : "s")").tag($0) } }
+                } label: { chipLabel(desk.onion == 0 ? "Onion" : "Onion \(desk.onion)", "square.3.layers.3d", on: desk.onion > 0) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .help("Onion skins: the body and racket a few frames before (blue) and after (orange), faint.")
+                Menu {
+                    Toggle("Racket (set in 3D)", isOn: $desk.keyRacket)
+                    Divider()
+                    ForEach(AnimateBodyGroup.allCases) { g in
+                        Toggle(g.rawValue, isOn: Binding(get: { desk.keyGroups.contains(g) }, set: { on in if on { desk.keyGroups.insert(g) } else { desk.keyGroups.remove(g) } }))
+                    }
+                } label: { chipLabel("Keying", "key", on: false) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .help("What I keys when no row is chosen, and what ⌥⌘C copies: the racket's 3D, and these body groups.")
+            }
+            Spacer(minLength: 8)
+            if host.working { ProgressView().controlSize(.mini) }
+            Text(desk.status).font(.caption).foregroundStyle(Theme.secondary).lineLimit(1).frame(maxWidth: 300, alignment: .trailing)
+                .help(desk.status)
+            if tools {
+                Button { desk.autoRefit.toggle() } label: {
+                    Label("Auto refit", systemImage: desk.autoRefit ? "checkmark.square.fill" : "square").font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain).foregroundStyle(desk.autoRefit ? .white : Theme.secondary).fixedSize()
+                .help("After the racket's keys are moved, deleted or added here, work its 3D out again over the whole swing (Finish 3D).")
+            }
+            Button { host.refit() } label: { Label("Finish 3D", systemImage: "cube").font(.caption.weight(.semibold)) }
+                .buttonStyle(ChipStyle(active: true)).fixedSize()
+                .keyboardShortcut(.return, modifiers: [.option, .command]).disabled(host.working)
+                .help("Finish 3D (⌥⌘↩): the racket's 3D over the whole swing again, from your 2D keys and the frames set in 3D.")
         }
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .onChange(of: desk.view) { _, v in if let c = v.stage { host.camera.wrappedValue = c } }
-        .background { shortcuts }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background { if keys { shortcuts } }
+    }
+
+    private func chipLabel(_ title: String, _ icon: String, on: Bool) -> some View {
+        Label(title, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 9).frame(height: 24)
+            .background(Color.white.opacity(on ? 0.18 : 0.08), in: Capsule())
+            .foregroundStyle(.white)
+    }
+
+    private func chip(_ title: String, _ icon: String, on: Binding<Bool>, help: String) -> some View {
+        Button { on.wrappedValue.toggle() } label: { Label(title, systemImage: icon).font(.caption.weight(.semibold)) }
+            .buttonStyle(ChipStyle(active: on.wrappedValue)).fixedSize()
+            .help(help)
     }
 
     /// The editing keys: ⌫ deletes the keys chosen, I adds one on the row chosen at the frame shown,
@@ -547,12 +597,11 @@ private struct AnimateToolbar: View {
                 desk.selected = Set((desk.chosen.flatMap { all[$0] } ?? all.filter { $0.key != .seen && $0.key != .checks }.values.flatMap { $0 }).filter { !$0.kind.fixed })
             }.keyboardShortcut("a", modifiers: .command)
             Button("") {
-                if desk.selected.isEmpty { host.close() } else { desk.selected = []; desk.chosenKey = nil }
+                desk.selected = []; desk.chosenKey = nil
             }.keyboardShortcut(.escape, modifiers: [])
             // Blender's: G the handle, ⌥I deletes a key, Tab back to Fix mode; ⌥⌘C / ⌥⌘V copy and paste a pose.
             Button("") { host.handle.wrappedValue.toggle() }.keyboardShortcut("g", modifiers: [])
             Button("") { AnimateEdit.delete(desk, clip, host: host) }.keyboardShortcut("i", modifiers: .option)
-            Button("") { host.close() }.keyboardShortcut(.tab, modifiers: [])
             Button("") { AnimateEdit.copy(desk, clip, at: AnimateLook.now(clip)) }.keyboardShortcut("c", modifiers: [.option, .command])
             Button("") { AnimateEdit.paste(desk, clip, at: AnimateLook.now(clip), host: host) }.keyboardShortcut("v", modifiers: [.option, .command])
         }
@@ -561,18 +610,23 @@ private struct AnimateToolbar: View {
 
     private var transport: some View {
         HStack(spacing: 4) {
+            // (⌥↑ ⌥↓: ↑ ↓ are the Detected list's. None while the video's being edited: it steps its own frames.)
             Button { jumpKey(-1) } label: { Image(systemName: "backward.end.fill") }
-                .keyboardShortcut(.downArrow, modifiers: []).help("Back to the key before (↓).")
+                .key(keys, .downArrow, .option).help("Back to the key before (⌥↓).")
             Button { step(-1) } label: { Image(systemName: "backward.frame.fill") }
-                .keyboardShortcut(.leftArrow, modifiers: []).help("Back a frame (←).")
+                .key(keys, .leftArrow).help("Back a frame (←).")
             Button { clip.engine.togglePlayPause() } label: { Image(systemName: clip.engine.isPlaying ? "pause.fill" : "play.fill").frame(width: 18) }
-                .keyboardShortcut(.space, modifiers: []).help("Play or pause (Space).")
+                .key(keys, .space).help("Play or pause (Space).")
             Button { step(1) } label: { Image(systemName: "forward.frame.fill") }
-                .keyboardShortcut(.rightArrow, modifiers: []).help("On a frame (→).")
+                .key(keys, .rightArrow).help("On a frame (→).")
             Button { jumpKey(1) } label: { Image(systemName: "forward.end.fill") }
-                .keyboardShortcut(.upArrow, modifiers: []).help("On to the next key (↑).")
+                .key(keys, .upArrow, .option).help("On to the next key (⌥↑).")
         }
-        .buttonStyle(.borderless)
+        .font(.system(size: 12))
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).frame(height: 24)
+        .background(Color.white.opacity(0.08), in: Capsule())
     }
 
     /// Plays round and round between two moments.
@@ -605,246 +659,36 @@ private struct AnimateToolbar: View {
     }
 }
 
-// MARK: - Outliner
-
-private struct AnimateOutliner: View {
-    @Bindable var desk: AnimateDesk
-    let clip: Clip
-
-    var body: some View {
-        let keys = AnimateLook.keys(clip)
-        List {
-            Section {
-                row(.body(.spine), "Spine & hips", "figure.stand", keys)
-                ForEach(AnimateBodyGroup.allCases.filter { $0 != .spine }) { g in row(.body(g), g.rawValue, "circle.dotted", keys, indent: true) }
-            } header: {
-                header("Player", on: nil, help: "")
-            }
-            Section {
-                row(.racket2D, "2D keys (video)", "pencil.and.outline", keys)
-                row(.racket3D, "Set in 3D", "cube", keys)
-                row(.fitted, clip.racket3D == nil ? "3D movement (Finish 3D)" : "3D movement · \(clip.racket3D?.poses.count ?? 0) frames", "point.topleft.down.to.point.bottomright.curvepath", keys)
-                row(.seen, "AI detected", "sparkles", keys)
-            } header: {
-                header("Racket", on: $desk.showsRacket, help: "Show the racket in the Camera view.")
-            }
-            Section("Camera") {
-                Label(clip.racket3D.map { String(format: "Video lens · %.0f mm", $0.mm35) } ?? "Video lens (after Finish 3D)", systemImage: "video")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .help(clip.racket3D.map { "The lens the racket's 3D is worked out through: \($0.lensFrom)." } ?? "Finish 3D works the lens out.")
-            }
-            Section("Layers") {
-                Label("AI body", systemImage: "lock.fill").font(.callout)
-                    .help("The AI's body: never changed here; the layers below turn it.")
-                ForEach(clip.layers) { layer in
-                    HStack {
-                        Label(layer.name, systemImage: layer.name == Clip.madeLayer ? "wand.and.stars" : "square.stack.3d.up")
-                        Spacer()
-                        Text("\(keys[.layer(layer.id)]?.count ?? 0)").monospacedDigit().foregroundStyle(.secondary)
-                        Image(systemName: layer.on ? "eye" : "eye.slash").foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
-                    .contentShape(Rectangle())
-                    .background(desk.chosen == .layer(layer.id) ? Theme.accent.opacity(0.25) : .clear)
-                    .onTapGesture { desk.chosen = desk.chosen == .layer(layer.id) ? nil : .layer(layer.id) }
-                    .help("A layer of turns by hand on top of the AI's body: \(keys[.layer(layer.id)]?.count ?? 0) keys. (Turned on and off in Fix mode.)")
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    private func header(_ title: String, on: Binding<Bool>?, help: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            if let on {
-                Button { on.wrappedValue.toggle() } label: { Image(systemName: on.wrappedValue ? "eye" : "eye.slash") }
-                    .buttonStyle(.borderless).help(help)
-            }
-        }
-    }
-
-    private func row(_ channel: AnimateChannel, _ title: String, _ icon: String, _ keys: [AnimateChannel: [AnimateKey]], indent: Bool = false) -> some View {
-        HStack {
-            Label(title, systemImage: icon).padding(.leading, indent ? 12 : 0)
-            Spacer()
-            if let n = keys[channel]?.count, n > 0 { Text("\(n)").monospacedDigit().foregroundStyle(.secondary) }
-        }
-        .font(.callout)
-        .contentShape(Rectangle())
-        .listRowBackground(desk.chosen == channel ? Theme.accent.opacity(0.25) : Color.clear)
-        .onTapGesture { desk.chosen = desk.chosen == channel ? nil : channel }
-        .help("Choose this row: its keys light up in the dope sheet, and ↑ ↓ jump between them.")
-    }
-}
-
-// MARK: - Viewport
-
-private struct AnimateViewport: View {
-    @Bindable var desk: AnimateDesk
-    let clip: Clip
-    let host: AnimateHost
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            if desk.view == .camera {
-                AnimateCameraView(desk: desk, clip: clip)
-            } else {
-                // The Fix stage itself: the same figures, racket, blur, handle and trail.
-                host.viewport
-            }
-            overlays.padding(8)
-        }
-        .background(Color.black)
-    }
-
-    private var overlays: some View {
-        HStack(spacing: 6) {
-            if desk.view == .camera {
-                chip("Blur", on: $desk.showsBlur, help: "Motion blur: where the racket moves fast enough to blur the video, its 3D is blurred too.")
-                chip("Drawn", on: $desk.showsDrawn, help: "Your 2D key at this frame, dashed, over the video.")
-                chip("Misses", on: $desk.showsMisses, help: "Red ticks from each point you drew to where the 3D racket lands on the picture.")
-            }
-        }
-    }
-
-    private func chip(_ title: String, on: Binding<Bool>, help: String) -> some View {
-        Toggle(title, isOn: on).toggleStyle(.button).controlSize(.small).help(help)
-    }
-}
-
-/// Through the video's own lens: the video, the racket's 3D drawn over it through the camera it was
-/// worked out with, your 2D key at the frame dashed, and red ticks for how far each drawn point is off.
-private struct AnimateCameraView: View {
-    @Bindable var desk: AnimateDesk
-    let clip: Clip
-
-    var body: some View {
-        GeometryReader { space in
-            let size = clip.engine.player?.currentItem?.presentationSize ?? .zero
-            let fit = Self.fit(size, in: space.size)
-            ZStack {
-                if let player = clip.engine.player { AnimatePlayerLayer(player: player) }
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: !clip.engine.isPlaying)) { _ in
-                    let t = AnimateLook.now(clip)
-                    Canvas { ctx, _ in draw(&ctx, at: t, fit: fit) }
-                }
-                if clip.racket3D == nil {
-                    Text("Finish 3D first: the camera is the one the racket's 3D was worked out through.")
-                        .font(.callout).padding(8).background(.black.opacity(0.6), in: .rect(cornerRadius: 6))
-                }
-            }
-        }
-    }
-
-    /// Where the picture sits in the view: its scale and top-left corner.
-    static func fit(_ size: CGSize, in view: CGSize) -> (scale: Double, origin: CGPoint) {
-        guard size.width > 0, size.height > 0 else { return (1, .zero) }
-        let s = min(view.width / size.width, view.height / size.height)
-        return (s, CGPoint(x: (view.width - size.width * s) / 2, y: (view.height - size.height * s) / 2))
-    }
-
-    /// A picture point (pixels, y up from the top: the picture's own) on the view.
-    private func at(_ p: SIMD2<Double>, _ fit: (scale: Double, origin: CGPoint)) -> CGPoint {
-        CGPoint(x: fit.origin.x + p.x * fit.scale, y: fit.origin.y - p.y * fit.scale)
-    }
-
-    private func draw(_ ctx: inout GraphicsContext, at t: Double, fit: (scale: Double, origin: CGPoint)) {
-        let half = AnimateLook.half(clip)
-        guard let path = clip.racket3D else { return }
-        let camera = path.camera
-        // The 3D racket: the shaft, and the head's rim round its middle.
-        if desk.showsRacket, let p = path.pose(at: t, half: half) {
-            let smear = desk.showsBlur && (p.blur ?? 0) > 0
-            let times = smear ? (0..<7).map { p.time + 2 * half * 0.75 * (p.blur ?? 0) * (Double($0) / 6 - 0.5) } : [p.time]
-            for time in times {
-                guard let q = smear ? path.interpolated(at: time) : p else { continue }
-                outline(&ctx, q, camera, fit, opacity: smear ? 0.3 : 1)
-            }
-            // How far each point drawn there is from where the 3D lands.
-            if desk.showsMisses, case .rig(let rig, _)? = clip.racketDrafts.first(where: { abs($0.key - t) < half })?.value,
-               let shown = RacketPath3D.shown(p.grip, p.along, p.across, camera) {
-                var ticks = Path()
-                for (a, b) in zip(RacketPath3D.drawn(rig), shown) { ticks.move(to: at(a, fit)); ticks.addLine(to: at(b, fit)) }
-                ctx.stroke(ticks, with: .color(.red), lineWidth: 2)
-            }
-        }
-        // Your 2D key here, dashed.
-        if desk.showsDrawn, case .rig(let rig, _)? = clip.racketDrafts.first(where: { abs($0.key - t) < half })?.value {
-            let d = RacketPath3D.drawn(rig).map { at($0, fit) }
-            var shape = Path()
-            shape.move(to: d[0]); shape.addLine(to: d[2])
-            let c = CGPoint(x: (d[1].x + d[2].x) / 2, y: (d[1].y + d[2].y) / 2)
-            let a = CGPoint(x: d[1].x - c.x, y: d[1].y - c.y), b = CGPoint(x: d[3].x - c.x, y: d[3].y - c.y)
-            for k in 0...40 {
-                let u = Double(k) / 40 * 2 * .pi
-                let p = CGPoint(x: c.x + a.x * cos(u) + b.x * sin(u), y: c.y + a.y * cos(u) + b.y * sin(u))
-                if k == 0 { shape.move(to: p) } else { shape.addLine(to: p) }
-            }
-            ctx.stroke(shape, with: .color(.yellow), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-        }
-    }
-
-    private func outline(_ ctx: inout GraphicsContext, _ p: RacketPath3D.Pose, _ camera: PictureCamera, _ fit: (scale: Double, origin: CGPoint), opacity: Double) {
-        let centre = p.grip + p.along * RacketPath3D.reach
-        var shape = Path()
-        if let butt = camera.project(p.butt), let throat = camera.project(centre - p.along * RacketPath3D.headAlong) {
-            shape.move(to: at(butt, fit)); shape.addLine(to: at(throat, fit))
-        }
-        var first = true
-        for k in 0...48 {
-            let u = Double(k) / 48 * 2 * .pi
-            guard let q = camera.project(centre + p.along * (RacketPath3D.headAlong * cos(u)) + p.across * (RacketPath3D.headAcross * sin(u))) else { first = true; continue }
-            if first { shape.move(to: at(q, fit)); first = false } else { shape.addLine(to: at(q, fit)) }
-        }
-        ctx.stroke(shape, with: .color(Theme.accent.opacity(opacity)), lineWidth: 2.5)
-    }
-}
-
-/// The clip's own player shown here as well (the same player: it plays and seeks with the clip).
-private struct AnimatePlayerLayer: NSViewRepresentable {
-    let player: AVPlayer
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        view.wantsLayer = true
-        let layer = AVPlayerLayer(player: player)
-        layer.videoGravity = .resizeAspect
-        view.layer = layer
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        (view.layer as? AVPlayerLayer)?.player = player
-    }
-}
-
 // MARK: - Inspector
 
 private struct AnimateInspector: View {
     @Bindable var desk: AnimateDesk
     let clip: Clip
     let host: AnimateHost
+    var otherHand: AnyView? = nil
+    var top: AnyView? = nil
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 10, paused: !clip.engine.isPlaying)) { _ in
             let t = AnimateLook.now(clip)
-            Form {
-                if let key = desk.chosenKey { keySection(key) }
-                checksSection(at: t)
-                racket(at: t)
-                swingSection(at: t)
-                poseSection(at: t)
-                bodySection(at: t)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let top { top }
+                    if let key = desk.chosenKey { keySection(key) }
+                    checksSection(at: t)
+                    racket(at: t)
+                    swingSection(at: t)
+                    poseSection(at: t)
+                    if let otherHand { AnimatePanelSection("Other hand") { otherHand } }
+                }
+                .padding(8)
             }
-            .formStyle(.grouped)
         }
     }
 
     @ViewBuilder private func racket(at t: Double) -> some View {
         let half = AnimateLook.half(clip)
-        Section("Racket · f \(Int((t / clip.frameLength).rounded()))") {
+        AnimatePanelSection("Racket · f \(Int((t / clip.frameLength).rounded()))") {
             let source: String = {
                 if clip.racket3DSet.keys.contains(where: { abs($0 - t) < half }) { return "Set in 3D" }
                 if case .rig? = clip.racketDrafts.first(where: { abs($0.key - t) < half })?.value { return "Your 2D key" }
@@ -868,7 +712,7 @@ private struct AnimateInspector: View {
     }
 
     @ViewBuilder private func bodySection(at t: Double) -> some View {
-        Section("Body") {
+        AnimatePanelSection("Body") {
             if let pose = AnimateLook.pose(clip, at: t) {
                 let side = clip.racketHand ?? .right
                 let angles: [(String, BodyAngle)] = side == .right
@@ -887,7 +731,7 @@ private struct AnimateInspector: View {
     @ViewBuilder private func checksSection(at t: Double) -> some View {
         let half = AnimateLook.half(clip)
         if let said = AnimateLook.checks(clip).first(where: { abs($0.key.time - t) < half })?.value {
-            Section("Check") {
+            AnimatePanelSection("Check") {
                 Label(said, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
                     .help("Worked out from the racket's 3D and the body as shown at this frame (the AI's with your turns).")
             }
@@ -897,7 +741,7 @@ private struct AnimateInspector: View {
     /// The swing: contact, the stretch the racket's held in the hand, your layers' mix.
     @ViewBuilder private func swingSection(at t: Double) -> some View {
         let phases = AnimateLook.phases(clip)
-        Section("Swing") {
+        AnimatePanelSection("Swing") {
             LabeledContent("Contact", value: phases[.contact].map { String(format: "f %d%@", Int(($0 / clip.frameLength).rounded()), clip.animate.contact == nil ? " (fastest)" : "") } ?? "—")
             HStack {
                 Button("Contact here") { AnimateEdit.setContact(desk, clip, t, host: host) }
@@ -957,7 +801,7 @@ private struct AnimateInspector: View {
 
     /// Posing a joint: three turns about its own axes, keyed at the frame shown as they're dragged.
     @ViewBuilder private func poseSection(at t: Double) -> some View {
-        Section("Pose") {
+        AnimatePanelSection("Pose") {
             Picker("Joint", selection: $desk.poseJoint) { ForEach(AnimateJoints.all, id: \.self) { Text($0).tag($0) } }
                 .help("The joint turned by the sliders below.")
             ForEach([("Turn X", 0), ("Turn Y", 1), ("Turn Z", 2)], id: \.1) { name, axis in
@@ -993,7 +837,7 @@ private struct AnimateInspector: View {
     }
 
     @ViewBuilder private func keySection(_ key: AnimateKey) -> some View {
-        Section("Key chosen") {
+        AnimatePanelSection("Key chosen") {
             LabeledContent("Kind", value: key.kind.rawValue)
             LabeledContent("At", value: String(format: "f %d · %.3f s", Int((key.time / clip.frameLength).rounded()), key.time))
             if [.drawn, .set3D].contains(key.kind) {

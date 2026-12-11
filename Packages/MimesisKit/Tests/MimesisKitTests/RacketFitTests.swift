@@ -98,4 +98,50 @@ struct RacketFitTests {
         let solved = try #require(RacketPath3D.bandSolve(a, b, band: band))
         for (s, t) in zip(solved, x) { #expect(abs(s - t) < 1e-9) }
     }
+
+    /// Match the hand, sized only: the path comes to the hand's distance, each handle staying on the
+    /// picture where it was, its posture the same.
+    @Test func matchingTheHandKeepsTheHandleOnThePicture() throws {
+        let camera = PictureCamera(focal: 1500, centre: SIMD2(960, -540), turn: matrix_identity_double3x3, place: .zero)
+        let poses = (0..<20).map { k -> RacketPath3D.Pose in
+            let t = Double(k) / 60, a = Double(k) * 0.1
+            return RacketPath3D.Pose(time: t, grip: SIMD3(0.3 * cos(a), 0.2 * sin(a), -4), along: simd_normalize(SIMD3(cos(a), sin(a), 0.2)),
+                                     across: SIMD3(0, 0, 1), miss: 0, lean: 1)
+        }
+        let path = RacketPath3D(poses: poses, camera: camera, mm35: 26, lensFrom: "test")
+        // (The hand on the same rays, 1.25 times as far.)
+        let hands = Dictionary(uniqueKeysWithValues: poses.map { ($0.time, $0.grip * 1.25) })
+        let match = try #require(path.matched(to: hands, onDrawings: true))
+        #expect(abs(match.size - 1.25) < 1e-6)
+        #expect(match.after < 1e-6)
+        for (a, b) in zip(path.poses, match.path.poses) {
+            let pa = try #require(camera.project(a.grip)), pb = try #require(camera.project(b.grip))
+            #expect(simd_distance(pa, pb) < 1e-6)
+            #expect(a.along == b.along && a.across == b.across)
+        }
+    }
+
+    /// Match the hand: the handle at the hand in every frame, the posture as it was; with a reach
+    /// (`within`), only brought that near, a frame near already left.
+    @Test func theHandleComesToTheHandEveryFrame() throws {
+        let camera = PictureCamera(focal: 1500, centre: SIMD2(960, -540), turn: matrix_identity_double3x3, place: .zero)
+        let poses = (0..<20).map { k -> RacketPath3D.Pose in
+            let a = Double(k) * 0.1
+            return RacketPath3D.Pose(time: Double(k) / 60, grip: SIMD3(0, 1, -4), along: simd_normalize(SIMD3(cos(a), sin(a), 0.2)), across: SIMD3(0, 0, 1), miss: 0, lean: 1)
+        }
+        let path = RacketPath3D(poses: poses, camera: camera, mm35: 26, lensFrom: "test")
+        let far = Dictionary(uniqueKeysWithValues: poses.map { ($0.time, SIMD3(0.4, 1.0, -3.6)) })
+        let held = try #require(path.held(by: far))
+        #expect(held.frames == 20 && held.worst < 1e-9)
+        // (Held at the bottom: the butt just inside the hand, along the racket.)
+        for (a, b) in zip(path.poses, held.path.poses) {
+            #expect(simd_distance(b.butt + b.along * RacketPath3D.palmFromButt, far[a.time]!) < 1e-9)
+        }
+        let near = try #require(path.held(by: far, within: 0.1))
+        #expect(near.worst <= 0.1 + 1e-9 && near.after > 0.09)
+        for (a, b) in zip(path.poses, held.path.poses) { #expect(a.along == b.along && a.across == b.across) }
+        let close = Dictionary(uniqueKeysWithValues: poses.map { ($0.time, $0.grip + SIMD3(0.03, 0, 0)) })
+        let left = try #require(path.held(by: close, within: 0.1))
+        for (a, b) in zip(path.poses, left.path.poses) { #expect(simd_distance(a.grip, b.grip) < 1e-9) }
+    }
 }

@@ -652,6 +652,8 @@ public struct ComparisonView: View {
                 .help(comparison.in3D
                       ? "The bodies in 3D, as the layout shows them: A | B a stage each, A or B alone, Overlay one in the other (on trial). Click for the videos (⌘5)."
                       : "The bodies in 3D in place of the videos, as the layout shows them (on trial) (⌘5)")
+                // (With 3D on: how the video and the 3D share the space.)
+                if comparison.in3D && anyLoaded { StageViewsButton() }
                 if bothLoaded {
                     Rectangle().fill(Color.white.opacity(0.15)).frame(width: 1, height: 16).padding(.horizontal, 3)
                     Button {
