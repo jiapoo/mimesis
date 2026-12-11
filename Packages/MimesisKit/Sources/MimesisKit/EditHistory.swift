@@ -40,7 +40,10 @@ final class EditHistory {
         var videoKeys: [Double]
         var drafts: [Double: RigDraft]
         var follow2D: [Double]
-        var body2D: [Double: [String: SIMD2<Float>]]
+        var draftsHidden: [Double: RigDraft]
+        var racket3D: RacketPath3D?
+        var racket3DSet: [Double: RacketPath3D.Pose]
+        var animate: AnimateData
         var detected: [RacketKey]
         var seen: [RacketFinder.Seen]
         var showsFound: Bool
@@ -59,7 +62,10 @@ final class EditHistory {
             videoKeys = clip.racketVideoKeys
             drafts = clip.racketDrafts
             follow2D = clip.racket2DFollow
-            body2D = clip.bodyDrafts
+            draftsHidden = clip.racketDraftsHidden
+            racket3D = clip.racket3D
+            racket3DSet = clip.racket3DSet
+            animate = clip.animate
             detected = clip.detectedRacket
             seen = clip.racketSeen
             showsFound = clip.showsFoundRacket
@@ -76,7 +82,7 @@ final class EditHistory {
 
         func same(as other: Adjusted) -> Bool {
             hold == other.hold && layers == other.layers && look == other.look && smooth == other.smooth
-                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && videoKeys == other.videoKeys && drafts == other.drafts && follow2D == other.follow2D && body2D == other.body2D && detected == other.detected && seen == other.seen && showsFound == other.showsFound && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
+                && reel?.withoutCameras == other.reel?.withoutCameras && marks == other.marks && keys == other.keys && smoothFrom == other.smoothFrom && hiddenKeys == other.hiddenKeys && videoKeys == other.videoKeys && drafts == other.drafts && follow2D == other.follow2D && draftsHidden == other.draftsHidden && racket3D == other.racket3D && racket3DSet == other.racket3DSet && animate == other.animate && detected == other.detected && seen == other.seen && showsFound == other.showsFound && hiddenJoints == other.hiddenJoints && supports == other.supports && span == other.span && hand == other.hand
         }
 
         @MainActor func apply(to clip: Clip) {
@@ -87,7 +93,10 @@ final class EditHistory {
             if clip.racketVideoKeys != videoKeys { clip.racketVideoKeys = videoKeys }
             if clip.racketDrafts != drafts { clip.racketDrafts = drafts }
             if clip.racket2DFollow != follow2D { clip.racket2DFollow = follow2D }
-            if clip.bodyDrafts != body2D { clip.bodyDrafts = body2D }
+            if clip.racketDraftsHidden != draftsHidden { clip.racketDraftsHidden = draftsHidden }
+            if clip.racket3D != racket3D { clip.racket3D = racket3D }
+            if clip.racket3DSet != racket3DSet { clip.racket3DSet = racket3DSet }
+            if clip.animate != animate { clip.animate = animate }
             if clip.detectedRacket != detected { clip.detectedRacket = detected }
             if clip.racketSeen != seen { clip.racketSeen = seen }
             if clip.showsFoundRacket != showsFound { clip.showsFoundRacket = showsFound }

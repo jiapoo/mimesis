@@ -171,6 +171,8 @@ final class FixLiveCache {
     var key = ""
     var edits: JointEdits = [:]
     var placed: RacketPlacement?
+    /// The racket on its own (not yet joined to the body), as drawn on the video at that frame.
+    var free: FreeRacket?
 }
 
 /// How the videos and the 3D share the space (the Views button).

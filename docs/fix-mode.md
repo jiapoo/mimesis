@@ -442,6 +442,42 @@ the window, before anything closes.
 If the clip has a racket set by hand in Adjust, it's hidden while fixing (the stage shows what Fix
 works out), and shows over it again after.
 
+### Detected and Keys, regrouped (11 December 2026)
+
+The body is no longer put right on the video: the 2D body marks, Finish body, Make 3D body, Check the
+body and the Body switch on the video are gone. Body marks in projects from before are dropped the next
+time the project is saved. Joints set in 3D (Body section, the stage) work as before.
+
+**Detected** has Edit on video, then two groups:
+
+- **Racket**: **Finish 2D** (⌘↩) works out the racket on the video between your 2D keys; **Clear 2D**
+  takes that away (the keys stay as drawn). **Finish 3D** (⌥⌘↩) works out the racket's own 3D movement
+  from it, not on the body (what *Racket alone in 3D* did), and keeps it with the clip (saved, undoable);
+  **Clear 3D** takes it away (asks first). **On the stage** shows it beside the body: a frame turned or
+  moved there is kept as set in 3D (saved), the frames round it worked out again, and **your 2D key there
+  isn't touched** (it used to be redrawn from the 3D).
+- **Body**: **Make 3D + racket** (⇧⌘↩) puts the racket from your 2D keys in the 3D body's hand, the arm
+  turned to hold the handle (the *Made from 2D* layer); **Clear 3D + racket** takes that away (asks
+  first). Your 2D keys and the racket's own 3D stay.
+
+**Keys** has three tabs: **2D racket**, **3D racket** (keys in the hand, and frames of the racket's own 3D
+set by hand), **Body** (joints set). Each row: its time, what's there in words, the eye (hide: kept, left
+out of the movement; for 2D keys too now) and the bin. No Edit button or kind icons. Between two racket
+keys: Smooth or Follow detected. ⌘-click and Shift-click choose rows; ⌫ deletes the chosen of that tab
+(asked first).
+
+**Find racket, by itself (11 December 2026, debug builds).** Find racket keeps only what the AI saw on
+the video: no racket is worked out in the body's hand. On the video, where there's no key or in-between,
+the outline and the path are the AI's own racket (its handle past the wrist, the top of its head where it
+was seen, its lean and face as its points showed); Follow detected bends that. The racket eye shows the
+racket's own 3D (Finish 3D) standing free beside the body; a racket in the hand comes only with **Make 3D
++ racket** (which also works out the AI's racket in the hand, its choices and unsure frames), and **Clear
+3D + racket** takes all of that away. Release builds still put the found racket in the hand at once.
+
+With **Live 3D** on while editing on the video, the racket drawn at the frame shown stands on its own in the 3D (worked out through the video's lens, as Finish 3D does), the body untouched; it goes in the hand only once Make 3D + racket has joined them.
+
+Still to come: the arm and racket worked out together over the whole swing.
+
 ## 1. What the finder gives now, and where it goes wrong
 
 For every frame, the finder looks at the video and gives:
@@ -631,3 +667,20 @@ through the same camera, the body's rig, the racket as a solid in the hand.
 - The racket's head always points out of the body: of the two ways a frame can be read (leaning
   towards the camera or away), the one that turns it back into the body is taken only if nothing else
   fits. A frame far nearer or further than those round it starts again from between them.
+
+## Finish 3D: the whole swing at once (11 December 2026)
+
+Finish 3D no longer lifts each frame to 3D alone and then evens them out. `RacketPath3D.fit` fits one smooth 3D movement to every frame between the first and last 2D key at once (Levenberg-Marquardt over each frame's grip and turn, a banded solve, about 0.1 s for 60 frames):
+
+- your 2D keys count fully; in Follow detected stretches the AI's racket counts a little (0.15); elsewhere nothing is drawn and the smooth movement fills in;
+- frames set in 3D are held;
+- smoothness: each frame's jolt against its two neighbours (grip and both ways of the racket), eased where the head is fast so contact isn't rounded off;
+- a second pass counts blurred non-key frames less.
+
+Afterwards the video's in-betweens are the 3D racket drawn back through the camera, so 2D and 3D agree. On a test swing with keys drawn 2 px off and AI frames 6 px off, the head came back 3 cm from the truth on average (each frame alone: 9 cm), and 18× smoother.
+
+**Blur.** Each pose carries `blur` (0–1): how far the head moves on the picture in a frame against its own length (none below a third). On the stage, with the Blur chip on, a blurred free racket is drawn as seven faint copies spread over the shutter time (up to ¾ of a frame), as a blurred video frame shows it (`FreeRacket.smear` in the engine).
+
+## Animate (11 December 2026)
+
+Animate opens inside the main window, over the 3D, from **Animate…** in Fix mode's Body group. It's built on this stage: the same figures, handle, trail and Finish 3D. Phases 1 (look) and 2 (choose, move, delete and add keys in the dope sheet, with auto refit) are done. The full plan, and what's next, is in [animate-plan.md](animate-plan.md).

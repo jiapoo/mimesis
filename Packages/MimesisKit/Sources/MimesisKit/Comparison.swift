@@ -3,6 +3,7 @@ import MotionCore
 import MotionKit
 import Foundation
 import Observation
+import simd
 
 /// One side of a comparison: a video, how it's trimmed, its sync points, its speed, and how it's shown.
 @MainActor @Observable
@@ -36,15 +37,17 @@ public final class Clip {
     /// The 2D keys whose stretch to the next follows what was detected (bent through both keys); the rest
     /// go smoothly through the keys alone. Kept.
     var racket2DFollow: [Double] = []
-    /// The body's joints put right on the video (Fix's 2D pass): at each frame, where each joint marked
-    /// really is in the picture (by `BodyJoint`'s name), exactly as put. Kept.
-    var bodyDrafts: [Double: [String: SIMD2<Float>]] = [:]
-    /// The body's 2D keys as they were at the last Finish, and the last Make 3D (not kept).
-    var fix2DBodyDone: [Double: [String: SIMD2<Float>]] = [:]
-    var fix3DBodyDone: [Double: [String: SIMD2<Float>]] = [:]
-    /// How far Make 3D's body lands from each frame's marks: the most any joint marked is off, in the
-    /// picture's pixels (not kept).
-    var fix3DBodyError: [Double: Float] = [:]
+    /// 2D keys hidden from the Keys list: kept as drawn, left out of the racket on the video. Kept.
+    var racketDraftsHidden: [Double: RigDraft] = [:]
+    /// The racket's own 3D movement worked out from the racket on the video alone (Fix's Finish 3D), not
+    /// on the body: kept, to build on (the body joined to it later).
+    var racket3D: RacketPath3D?
+    /// Frames of that movement set in 3D by hand (the stage's space): kept as set, the 2D keys not touched.
+    var racket3DSet: [Double: RacketPath3D.Pose] = [:]
+    /// Animate's own: eases, contact, phases, layer mix, the stretch held (`AnimateData`).
+    var animate = AnimateData()
+    /// The 2D keys as they were when the racket's own 3D was last worked out (not kept).
+    var fixPathDone: [Double: RigDraft]?
     /// The 2D keys as they were when the in-betweens were last worked out (Fix's Finish), and when the 3D
     /// was last made from them (Make 3D): those changed since are marked so (not kept).
     var fix2DDone: [Double: RigDraft] = [:]
@@ -113,7 +116,13 @@ public final class Clip {
     var racketMarks: [RacketMark] = []
 
     /// The joints turned by hand at `time`, every layer that's on stacked.
-    func edits(at time: Double) -> JointEdits { layers.edits(at: time) }
+    func edits(at time: Double) -> JointEdits {
+        let edits = layers.edits(at: time)
+        // (Your layers counted less in Animate: each turn eased back towards none, the AI's body.)
+        guard animate.mix < 0.999 else { return edits }
+        let w = Float(max(0, animate.mix))
+        return edits.mapValues { simd_slerp(simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), $0, w) }
+    }
 
     /// The racket at `time`: as set by hand where a layer sets it, else as found in the video (while
     /// that shows), else nil (as the grip holds it).
@@ -123,10 +132,10 @@ public final class Clip {
         return placed
     }
 
-    /// The body's been set by hand (marked on the video, or joints set in 3D): a racket's put in its hand
+    /// The body's been set by hand (joints set in 3D): a racket's put in its hand
     /// as the body has it, the arm moved no more than a touch to hold it (`RacketPlacement.keepsBody`).
     var keepsBody: Bool {
-        !bodyDrafts.isEmpty || userLayers.contains { !$0.joints.isEmpty || !$0.spans.isEmpty }
+        userLayers.contains { !$0.joints.isEmpty || !$0.spans.isEmpty }
     }
     public var showsSkeleton = false
     /// The video this clip showed before it was edited (turned, cropped, trimmed), to go back to.

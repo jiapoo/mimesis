@@ -1116,7 +1116,7 @@ public struct ComparisonView: View {
                 motion: StoredMotion(start: track.range.lowerBound, end: track.range.upperBound, mirrored: track.mirrored,
                                      motion: found, racketHand: clip.racketHand),
                 adjustments: StoredAdjustments(hold: clip.hold, layers: clip.layers, look: clip.racketLook, smooth: clip.bodySmooth, hiddenJoints: clip.hiddenJoints, supports: clip.supports),
-                racket: clip.detectedRacket.isEmpty && clip.racketKeys.isEmpty && clip.racketHiddenKeys.isEmpty && clip.racketMarks.isEmpty && clip.fixSpan == nil && clip.racketDrafts.isEmpty && clip.bodyDrafts.isEmpty ? nil
+                racket: clip.detectedRacket.isEmpty && clip.racketKeys.isEmpty && clip.racketHiddenKeys.isEmpty && clip.racketMarks.isEmpty && clip.fixSpan == nil && clip.racketDrafts.isEmpty && clip.racketDraftsHidden.isEmpty && clip.racket3D == nil && clip.racket3DSet.isEmpty && clip.animate.isEmpty ? nil
                     : StoredRacket(keys: clip.detectedRacket, shown: clip.showsFoundRacket,
                                    seen: clip.racketSeen.isEmpty ? nil : clip.racketSeen,
                                    marks: clip.racketMarks.isEmpty ? nil : clip.racketMarks,
@@ -1127,7 +1127,10 @@ public struct ComparisonView: View {
                                    videoKeys: clip.racketVideoKeys.isEmpty ? nil : clip.racketVideoKeys,
                                    drafts: clip.racketDrafts.isEmpty ? nil : clip.racketDrafts.map { StoredDraft(time: $0.key, draft: $0.value) },
                                    follow2D: clip.racket2DFollow.isEmpty ? nil : clip.racket2DFollow,
-                                   body2D: clip.bodyDrafts.isEmpty ? nil : clip.bodyDrafts.map { StoredBodyKey(time: $0.key, joints: $0.value) }))
+                                   draftsHidden: clip.racketDraftsHidden.isEmpty ? nil : clip.racketDraftsHidden.map { StoredDraft(time: $0.key, draft: $0.value) },
+                                   path3D: clip.racket3D,
+                                   set3D: clip.racket3DSet.isEmpty ? nil : clip.racket3DSet.values.sorted { $0.time < $1.time },
+                                   animate: clip.animate.isEmpty ? nil : clip.animate))
             try file.sealed().write(to: url, options: .atomic)
             var saved = url.lastPathComponent
             if includeVideo {
@@ -1187,7 +1190,10 @@ public struct ComparisonView: View {
                 clip.racketVideoKeys = racket.videoKeys ?? []
                 clip.racketDrafts = Dictionary((racket.drafts ?? []).map { ($0.time, $0.draft) }, uniquingKeysWith: { a, _ in a })
                 clip.racket2DFollow = racket.follow2D ?? []
-                clip.bodyDrafts = Dictionary((racket.body2D ?? []).map { ($0.time, $0.joints) }, uniquingKeysWith: { a, _ in a })
+                clip.racketDraftsHidden = Dictionary((racket.draftsHidden ?? []).map { ($0.time, $0.draft) }, uniquingKeysWith: { a, _ in a })
+                clip.racket3D = racket.path3D
+                clip.racket3DSet = Dictionary((racket.set3D ?? []).map { ($0.time, $0) }, uniquingKeysWith: { a, _ in a })
+                clip.animate = racket.animate ?? AnimateData()
                 clip.showsFoundRacket = racket.shown
                 clip.racketSeen = racket.seen ?? []
                 clip.racketMarks = racket.marks ?? []
@@ -1284,7 +1290,7 @@ public struct ComparisonView: View {
     /// Everything a saved comparison keeps, so a change to any of it is remembered.
     private var snapshot: String {
         let clips = comparison.clips.map { clip in
-            "\(clip.url?.path ?? "-")|\(clip.trimStart)|\(clip.trimEnd ?? -1)|\(clip.syncs)|\(clip.speed ?? -1)|\(clip.engine.mirroredHorizontally)|\(clip.drawings.hashValue)|\(clip.notes.map { "\($0.time)\($0.text)" })|\(clip.cutout?.state == .ready)|\(clip.cutout?.boxed == true)|\(clip.cutout?.pickedAt.map { "\($0.time),\($0.point.x)" } ?? "-")|\(clip.layers.hashValue)|\(clip.hold.hashValue)|\(clip.racketLook.hashValue)|\(clip.bodySmooth)|\(clip.reel?.hashValue ?? 0)|\(clip.racketMarks.hashValue)|\(clip.racketKeys.hashValue)|\(clip.racketHiddenKeys.hashValue)|\(clip.racketVideoKeys)|\(clip.racketDrafts.hashValue)|\(clip.racket2DFollow)|\(clip.bodyDrafts.hashValue)|\(clip.detectedRacket.hashValue)|\(clip.racketSeen.count)|\(clip.showsFoundRacket)|\(clip.hiddenJoints.hashValue)|\(clip.supports.hashValue)|\(clip.racketSmoothFrom)|\(clip.fixSpan.map { "\($0)" } ?? "-")|\(clip.racketHand?.rawValue ?? "-")"
+            "\(clip.url?.path ?? "-")|\(clip.trimStart)|\(clip.trimEnd ?? -1)|\(clip.syncs)|\(clip.speed ?? -1)|\(clip.engine.mirroredHorizontally)|\(clip.drawings.hashValue)|\(clip.notes.map { "\($0.time)\($0.text)" })|\(clip.cutout?.state == .ready)|\(clip.cutout?.boxed == true)|\(clip.cutout?.pickedAt.map { "\($0.time),\($0.point.x)" } ?? "-")|\(clip.layers.hashValue)|\(clip.hold.hashValue)|\(clip.racketLook.hashValue)|\(clip.bodySmooth)|\(clip.reel?.hashValue ?? 0)|\(clip.racketMarks.hashValue)|\(clip.racketKeys.hashValue)|\(clip.racketHiddenKeys.hashValue)|\(clip.racketVideoKeys)|\(clip.racketDrafts.hashValue)|\(clip.racket2DFollow)|\(clip.racket3D?.poses.count ?? -1)|\(clip.racket3DSet.keys.sorted())|\(clip.racket3DSet.values.map(\.grip.x).reduce(0, +))|\(clip.racketDraftsHidden.keys.sorted())|\(clip.animate.hashValue)|\(clip.detectedRacket.hashValue)|\(clip.racketSeen.count)|\(clip.showsFoundRacket)|\(clip.hiddenJoints.hashValue)|\(clip.supports.hashValue)|\(clip.racketSmoothFrom)|\(clip.fixSpan.map { "\($0)" } ?? "-")|\(clip.racketHand?.rawValue ?? "-")"
         }
         return clips.joined(separator: ";") + "|\(comparison.layout)|\(comparison.linked)|\(comparison.linkedSpeed)"
             + "|\(comparison.takes.map { $0.map(\.url.lastPathComponent) })\(comparison.takeIndex)"
