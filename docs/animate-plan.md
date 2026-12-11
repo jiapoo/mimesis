@@ -46,6 +46,7 @@ Animate is a workspace for designing the racket's and the body's movement by han
   - Red ticks show how far each point you drew is from where the 3D racket lands.
   - **Blur**, **Drawn** and **Misses** switch these on and off.
 - **Trail:** the racket head's path over the swing.
+- **Speed:** colours the trail by how fast the head goes (blue slow, red fast) and rings the frame shown.
 - **AI:** the AI's body alone, faint, beside yours.
 - **Onion:** the body and racket a few frames before (blue) and after (orange).
 - **Play:** Space plays. ← / → step a frame. ↑ / ↓ go to the next or previous key: of the chosen row, or of any row.
@@ -125,6 +126,8 @@ Each row is a channel; the marks show where each key came from:
   - choose a joint;
   - drag **Turn X / Y / Z**; the joint turns live and is keyed at this frame in your own layer (a layer called "Animate" is made if you have none);
   - the slider goes back to 0 when you let go, and the turn is kept.
+- **Auto key** (toolbar): on, every pose drag keys at once. Off, the turn is only a preview at this frame; **Add key** (I) keeps it, and moving to another frame drops it.
+- **Mirror pose (left ↔ right)** swaps your turns at this frame from one side of the body to the other, mirrored, so a right-hander's pose fits a left-hander.
 - **Take this joint's key out** removes its key at this frame.
 - **Your turns count** (Swing section) blends your layers over the AI's body: 0 shows the AI alone, 1 shows your turns in full. It's saved with the clip.
 - **Copy and paste a pose:** **⌥⌘C** copies the Keying set (racket and body groups) at this frame; **⌥⌘V** pastes it as keys at another frame.
@@ -138,6 +141,10 @@ Each row is a channel; the marks show where each key came from:
   - Round contact (±0.1 s)
 
   Outside that stretch the racket shows its own 3D, free of the hand. The arm keeps the turns Make 3D gave it.
+- **Into the hand over X s** eases the racket from its own 3D into the hand (and the arm into its holding turns) over that long at each end of the held stretch, instead of jumping.
+
+### Feet planted
+- **Feet planted** (Swing section) keeps the standing foot still on the ground: while a foot is slow and lowest, the whole body is moved so that foot doesn't slide. Saved with the clip; the AI's body itself isn't changed.
 
 ### Checks
 The **Checks** row and the inspector's **Check** section flag frames where:
@@ -145,11 +152,12 @@ The **Checks** row and the inspector's **Check** section flag frames where:
 - the racket head goes through the body (within 13 cm of the spine) or through the player's head;
 - the elbow bends past 25°, or a knee past 35°.
 
-These checks use the AI's body. Your turns on top aren't counted yet.
+The checks count your turns on top of the AI's body (and the mix).
 
 ### Undo and saving
 - **⌘Z** undoes each change, with a whole drag as one step.
-- Eases, contact, moved phases, the mix and the held stretch are saved with the clip. They go in the racket file as `animate`.
+- Every Animate edit is saved with the project and undoes and redoes with ⌘Z / ⇧⌘Z: keys moved or deleted, 3D keys, refits, poses and mirrors (in your layer), eases, contact, moved phases, the mix, the held stretch and its ease, and Feet planted. The Animate settings go in the racket file as `animate`.
+- Only an Auto key preview isn't saved: it's not a key until you add it.
 
 ### Keys at a glance
 
@@ -215,24 +223,24 @@ These checks use the AI's body. Your turns on top aren't counted yet.
 - [x] Your layers' mix (0–1), saved.
 - [x] AI ghost figure.
 - [x] Copy and paste a pose (body and racket).
-- [ ] Mirror a pose (left ↔ right). Left out because the rig's axes need checking first.
+- [x] Mirror a pose (left ↔ right): the rig's joints mirror as x, −y, −z.
 - [ ] Drag the racket and have the arm follow live: the joint arm-and-racket solve. Join covers the whole clip for now.
 
-### Phase 5: constraints and checks ✅ (mostly)
+### Phase 5: constraints and checks ✅
 - [x] Checks: head into the court, head through the body or head, elbow and knee limits. Shown in a dope-sheet row and the inspector.
 - [x] Phase ruler: worked out, draggable, go-to and loop.
 - [x] Onion skins (±1–4, every 1–5 frames).
 - [x] The trail on the stage (Fix's, with your keys).
-- [ ] Racket in hand as a weight eased from 0 to 1 (today it's a held stretch, on or off).
-- [ ] Feet kept planted by a solve, not just checked.
-- [ ] Checks that count your turns (today they use the AI's body).
-- [ ] A trail coloured by speed.
+- [x] Racket in hand as a weight eased from 0 to 1 (Into the hand over X s).
+- [x] Feet kept planted by a solve, not just checked.
+- [x] Checks that count your turns.
+- [x] A trail coloured by speed.
 
-### Phase 6: polish ✅ (mostly)
+### Phase 6: polish ✅ 
 - [x] Keying set: what I and ⌥⌘C take.
 - [x] Zoom on the dope sheet and graph.
 - [x] Shortcuts: G, ⌥I, Tab, ⌥⌘C / ⌥⌘V.
-- [ ] Auto key off (today every pose and handle drag keys).
+- [x] Auto key off (preview, then Add key).
 - [ ] Decide: replace Fix mode's Keys tabs with the dope sheet, or keep both.
 - [ ] Release builds: Animate outside DEBUG, once Fix mode ships.
 
@@ -245,4 +253,30 @@ These checks use the AI's body. Your turns on top aren't counted yet.
 - the mix eases your turns back to the AI's;
 - posing keys your layer, and copy and paste work.
 
+- every Animate edit undoes and redoes;
+- mirror swaps sides and the movement mirrors;
+- the racket eases into the hand.
+
 `RacketFitTests` covers the whole-swing fit.
+
+## The racket's 3D path, tested on your project
+`Tests/MimesisKitTests/ProjectTrajectoryTests.swift` fits your own project's racket as Finish 3D does (your 2D keys, Finish 2D's in-betweens as light guides, no body) and measures it. It runs only when told which project:
+
+```bash
+cd Packages/MimesisKit && MIMESIS_PROJECT="/Volumes/APPS/work/tennis reels/3d/alcaraz-right.mimesis" MIMESIS_CONTACT=4.975 MIMESIS_OUT=../../docs/trajectory/alcaraz-right.csv swift test -c release --filter ProjectTrajectoryTests
+```
+
+Options: `MIMESIS_VIDEO` (which video), `MIMESIS_CONTACT` (contact time, as set in Animate), `MIMESIS_LENS=1` (tries lenses), `MIMESIS_SMOOTH=1` (tries smoothness), `MIMESIS_OUT` (CSV of every frame).
+
+How the fit treats your keys: they're guides, not measurements. A key the smooth movement can't meet counts less (one 10 px off counts half), the lean you drew is a hint, the racket can't turn faster than 2,500°/s, and depth (the least sure thing in a drawing) is smoothed 4× more than across the picture. Your keys are never changed.
+
+Alcaraz right forehand (142 keys, 353 frames, 26 mm, contact 4.975 s), in `docs/trajectory/`:
+
+| | each frame alone | whole swing |
+|---|---|---|
+| keys off (mean / p95) | 7.9 / 15.0 px | 8.9 / 22.9 px |
+| jolt frame to frame (mean / worst) | 10.8 / 61.6 cm | 2.1 / 30.3 cm |
+| depth jump (worst) | 26.6 cm | 14.8 cm |
+| lean flips | 0 | 0 |
+| fastest turn | 1,187°/s | 1,721°/s (at contact) |
+| peak head speed | 23 m/s | 21 m/s (at contact) |

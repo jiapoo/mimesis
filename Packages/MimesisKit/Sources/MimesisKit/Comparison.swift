@@ -46,6 +46,8 @@ public final class Clip {
     var racket3DSet: [Double: RacketPath3D.Pose] = [:]
     /// Animate's own: eases, contact, phases, layer mix, the stretch held (`AnimateData`).
     var animate = AnimateData()
+    /// Feet planted's shifts, worked out once for the clip's movement (`plantOffset`).
+    @ObservationIgnored var plantCache: (key: String, shifts: [(time: Double, by: Vec3)]) = ("", [])
     /// The 2D keys as they were when the racket's own 3D was last worked out (not kept).
     var fixPathDone: [Double: RigDraft]?
     /// The 2D keys as they were when the in-betweens were last worked out (Fix's Finish), and when the 3D

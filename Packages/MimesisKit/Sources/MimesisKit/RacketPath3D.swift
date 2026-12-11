@@ -39,6 +39,8 @@ struct RacketPath3D: Equatable, Codable {
     /// The racket's measures (metres): from the grip to the middle of the strings, the grip above the
     /// butt, the head's half length and half width.
     static let reach = 0.686 - 0.17 - 0.07, below = 0.07
+    /// How fast a racket can turn (degrees a second): a pro's round contact is about 2,000.
+    static let maxTurnRate = 2500.0
     static let headAlong = Double(RacketRig2D.headAlong), headAcross = Double(RacketRig2D.headAcross)
 
     var meanMiss: Double { poses.isEmpty ? 0 : poses.reduce(0) { $0 + $1.miss } / Double(poses.count) }
@@ -117,13 +119,17 @@ struct RacketPath3D: Equatable, Codable {
         // can't flip over between two frames); at your keys, the lean you drew counts too.
         let out = frames.map { outward($0.time).map { simd_normalize($0) } }
         func cost(_ p: Pose, _ k: Int) -> Double {
-            var c = p.miss + (frames[k].key && p.lean != frames[k].rig.lean ? 15 : 0)
+            // (The lean you drew is only a hint: a foreshortened racket's is easily misread.)
+            var c = p.miss + (frames[k].key && p.lean != frames[k].rig.lean ? 6 : 0)
             if let o = out[k] { c += 120 * max(0, -simd_dot(p.along, o) + 0.05) }
             return c
         }
+        // (A racket turns at most about 2,500° a second, even round contact: faster than that between two
+        // frames is a lean read the wrong way, and costs far more than any drawing's lean.)
         func turn(_ a: Pose, _ b: Pose) -> Double {
             let d1 = acos(min(1, max(-1, simd_dot(a.along, b.along)))), d2 = acos(min(1, max(-1, simd_dot(a.face, b.face))))
-            return (d1 + d2) * 180 / .pi * 0.4
+            let degrees = (d1 + d2) * 180 / .pi, dt = max(1e-3, abs(b.time - a.time))
+            return degrees * 0.4 + 3 * max(0, d1 * 180 / .pi - maxTurnRate * dt)
         }
         var total = both[0].map { cost($0, 0) }, back: [[Int]] = [both[0].map { _ in 0 }]
         for k in 1..<max(1, both.count) where both.count > 1 {
@@ -276,6 +282,12 @@ extension RacketPath3D {
     /// from where its neighbours' straight line would put it), and a degree of turn's jolt; eased where
     /// the racket's fast (`fast`, m/s), so contact isn't rounded off.
     static let joltPerCm = 1.5, joltPerDegree = 2.0, fast = 8.0
+    /// How far (pixels) a drawing can be off the smooth movement before it counts only half.
+    static let keySoftness = 10.0
+    /// How much smoother the racket moves towards and away from the camera than across the picture: depth
+    /// comes only from how big a drawn head looks (the least sure thing in a drawing, worse through a
+    /// long lens), across and up from where it's drawn.
+    static let depthStiffness = 4.0
 
     /// The racket over the whole swing at once: one smooth 3D movement fitted to every frame drawn, each
     /// by how much it counts, through the video's lens; frames set in 3D (`fixed`) held as set. Started
@@ -310,13 +322,25 @@ extension RacketPath3D {
         }
         func fixedAt(_ t: Double) -> Pose? { fixed.first { abs($0.key - t) < 1e-4 }?.value }
         for k in poses.indices { if let set = fixedAt(frames[k].time) { poses[k] = set } }
-        // Twice: once as drawn, then with blurred frames counting less (keys as much as ever).
-        var weights = frames.map(\.weight)
+        // Drawings are guides, not measurements (a lean misread, a foreshortened head): solved once as
+        // drawn, then again with each frame counting less the further the smooth movement had to stay
+        // from it (robust, Cauchy: a frame `keySoftness` px off counts half), and blurred frames less.
+        let base = frames.map(\.weight)
+        var weights = base
         poses = solve(poses, frames: frames, weights: weights, camera: camera, fixed: fixedAt, smoothness: smoothness)
         var blur = blurs(poses, camera: camera)
-        for k in frames.indices where !frames[k].key { weights[k] *= 1 - 0.8 * blur[k] }
-        poses = solve(poses, frames: frames, weights: weights, camera: camera, fixed: fixedAt, smoothness: smoothness)
-        blur = blurs(poses, camera: camera)
+        for _ in 0..<3 {
+            for k in frames.indices {
+                var miss = 0.0
+                if let rig = frames[k].rig, let q = shown(poses[k].grip, poses[k].along, poses[k].across, camera) {
+                    miss = zip(q, RacketPath3D.drawn(rig)).reduce(0) { $0 + simd_distance($1.0, $1.1) } / 5
+                }
+                let r = miss / keySoftness
+                weights[k] = base[k] / (1 + r * r) * (1 - (frames[k].key ? 0.5 : 0.8) * blur[k])
+            }
+            poses = solve(poses, frames: frames, weights: weights, camera: camera, fixed: fixedAt, smoothness: smoothness)
+            blur = blurs(poses, camera: camera)
+        }
         for k in poses.indices {
             poses[k].blur = blur[k]
             poses[k].miss = 0
@@ -382,6 +406,9 @@ extension RacketPath3D {
             return simd_distance(ha, hb) / max(1e-6, start[b].time - start[a].time)
         }
         let gripJolt = joltPerCm * 100 * smoothness, turnJolt = joltPerDegree * 180 / .pi * smoothness
+        // (The camera's own depth way, in the racket's space; a jolt along it counts `depthStiffness` times.)
+        let zc = simd_normalize(SIMD3(camera.turn[0, 2], camera.turn[1, 2], camera.turn[2, 2]))
+        func deep(_ g: SIMD3<Double>) -> SIMD3<Double> { g + zc * ((depthStiffness - 1) * simd_dot(g, zc)) }
         func moved(_ p: Pose, _ s: ArraySlice<Double>) -> Pose {
             var out = p
             let i = s.startIndex
@@ -413,7 +440,7 @@ extension RacketPath3D {
         }
         func joltResiduals(_ k: Int, _ poses: [Pose]) -> [Double] {
             let (c, scale) = jolt(k, poses)
-            let g = (poses[k - 1].grip * c[0] + poses[k].grip * c[1] + poses[k + 1].grip * c[2]) * gripJolt * scale
+            let g = deep((poses[k - 1].grip * c[0] + poses[k].grip * c[1] + poses[k + 1].grip * c[2]) * gripJolt * scale)
             let u = (poses[k - 1].along * c[0] + poses[k].along * c[1] + poses[k + 1].along * c[2]) * turnJolt * scale
             let v = (poses[k - 1].across * c[0] + poses[k].across * c[1] + poses[k + 1].across * c[2]) * turnJolt * scale
             return [g.x, g.y, g.z, u.x, u.y, u.z, v.x, v.y, v.z]
@@ -475,7 +502,8 @@ extension RacketPath3D {
                     for (m, frame) in [k - 1, k, k + 1].enumerated() {
                         var jac = [[Double]](repeating: [Double](repeating: 0, count: 6), count: 9)
                         let a = gripJolt * scale * c[m], b = turnJolt * scale * c[m]
-                        for i in 0..<3 { jac[i][i] = a }
+                        // (I + (k-1) zc zcᵀ, scaled.)
+                        for i in 0..<3 { for j in 0..<3 { jac[i][j] = a * ((i == j ? 1 : 0) + (depthStiffness - 1) * zc[i] * zc[j]) } }
                         // (Turned by w, a way moves by w × it: -skew(it) w.)
                         let su = skew(poses[frame].along), sv = skew(poses[frame].across)
                         for i in 0..<3 { for j in 0..<3 { jac[3 + i][3 + j] = -b * su[i][j]; jac[6 + i][3 + j] = -b * sv[i][j] } }

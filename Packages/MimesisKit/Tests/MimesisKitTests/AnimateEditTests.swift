@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import MotionCore
 import MotionKit
 import SwiftUI
 import Testing
@@ -91,6 +92,71 @@ extension AnimateEditTests {
         #expect(abs((clip.edits(at: 0)["RightArm"]?.angle ?? 0) - 1) < 1e-4)
         clip.animate.mix = 0.5
         #expect(abs((clip.edits(at: 0)["RightArm"]?.angle ?? 0) - 0.5) < 1e-4)
+    }
+
+    @Test func mirrorSwapsSidesAndTheMovementMirrors() throws {
+        let c = try #require(BodyCharacter.mannequin)
+        func p(_ name: String) -> Vec3 { let b = c.bindPlace(of: name)!; return Vec3(Double(b.x), Double(b.y), Double(b.z)) }
+        let hips = (p("LeftUpLeg") + p("RightUpLeg")) * 0.5
+        var joints: [BodyJoint: Vec3] = [.root: hips, .leftHip: p("LeftUpLeg"), .rightHip: p("RightUpLeg"), .leftKnee: p("LeftLeg"), .rightKnee: p("RightLeg"),
+                                         .leftAnkle: p("LeftFoot"), .rightAnkle: p("RightFoot"), .spine: p("Spine1"), .centerShoulder: p("Neck"),
+                                         .centerHead: p("Head"), .topHead: p("HeadTop_End"), .leftShoulder: p("LeftArm"), .rightShoulder: p("RightArm"),
+                                         .leftElbow: p("LeftForeArm"), .rightElbow: p("RightForeArm"), .leftWrist: p("LeftHand"), .rightWrist: p("RightHand")]
+        for (j, at) in joints { joints[j] = at - hips }
+        let pose = Pose3D(joints: joints)
+        let q = simd_quatf(angle: 0.9, axis: simd_normalize(SIMD3(0.2, 0.7, -0.6)))
+        let right: JointEdits = ["RightArm": q, "RightForeArm": q, "RightUpLeg": q]
+        let mirrored = Dictionary(uniqueKeysWithValues: right.map { (AnimateEdit.partner($0.key), AnimateEdit.mirrored($0.value)) })
+        for (a, b) in [("RightHand", "LeftHand"), ("RightFoot", "LeftFoot")] {
+            let moved = try #require(c.place(of: a, pose, grip: nil, hold: nil, edits: right)) - (try #require(c.place(of: a, pose, grip: nil, hold: nil)))
+            let other = try #require(c.place(of: b, pose, grip: nil, hold: nil, edits: mirrored)) - (try #require(c.place(of: b, pose, grip: nil, hold: nil)))
+            #expect(simd_distance(other, SIMD3(-moved.x, moved.y, moved.z)) < 0.01, "\(b) moved \(other), wanted the mirror of \(moved)")
+        }
+        #expect(AnimateEdit.partner("Spine2") == "Spine2" && AnimateEdit.partner("LeftForeArm") == "RightForeArm")
+    }
+
+    @Test func theRacketEasesIntoTheHand() {
+        var data = AnimateData()
+        #expect(data.holdWeight(at: 5) == 1)
+        data.held = 1...2
+        data.heldEase = 0.2
+        #expect(data.holdWeight(at: 0.7) == 0)
+        #expect(data.holdWeight(at: 1.5) == 1)
+        #expect(abs(data.holdWeight(at: 0.9) - 0.5) < 1e-9)
+        #expect(data.holdWeight(at: 2.05) > 0 && data.holdWeight(at: 2.05) < 1)
+        #expect(data.holdWeight(at: 2.3) == 0)
+    }
+
+    /// Every Animate edit is in the app's undo history: undo takes it back, redo puts it back.
+    @Test func animateEditsUndoAndRedo() {
+        let comparison = Comparison(), clip = comparison.clips[0], desk = AnimateDesk(), refits = Counter()
+        clip.trimEnd = 2
+        desk.open(clip)
+        let history = comparison.history
+        history.record(comparison)
+        let f = clip.frameLength
+        clip.racketDrafts = [10 * f: .rig(rig(10), fit)]
+        history.record(comparison)
+        desk.selected = [AnimateKey(kind: .drawn, time: 10 * f, channel: .racket2D)]
+        AnimateEdit.move(desk, clip, by: 3 * f, host: host(refits))
+        history.record(comparison)
+        AnimateEdit.pose(desk, clip, joint: "RightArm", base: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), delta: SIMD3(20, 0, 0), at: 0.5)
+        history.record(comparison)
+        clip.animate.contact = 0.4
+        clip.animate.plant = true
+        history.record(comparison)
+        history.undo(comparison)
+        #expect(clip.animate.contact == nil && !clip.animate.plant)
+        history.undo(comparison)
+        #expect(clip.layers.allSatisfy { $0.joints["RightArm"] == nil })
+        history.undo(comparison)
+        #expect(clip.racketDrafts.keys.contains { abs($0 - 10 * f) < 1e-6 })
+        history.redo(comparison)
+        history.redo(comparison)
+        history.redo(comparison)
+        #expect(clip.racketDrafts.keys.contains { abs($0 - 13 * f) < 1e-6 })
+        #expect(clip.layers.contains { $0.joints["RightArm"] != nil })
+        #expect(clip.animate.contact == 0.4 && clip.animate.plant)
     }
 
     @Test func posingKeysYourLayerAndCopyPastes() {

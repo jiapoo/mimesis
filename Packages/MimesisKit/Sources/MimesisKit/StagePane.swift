@@ -3889,8 +3889,11 @@ struct StagePane: View {
             let from = keys.last { $0.time < t }?.time
             let follows = from.map { f in clip.racket2DFollow.contains { abs($0 - f) < half } } ?? false
             let seen = clip.racketSeen.filter { abs($0.time - t) < half }.min { abs($0.time - t) < abs($1.time - t) }
-            let rig = follows && seen?.filled == false ? fixSeenRig(clip, at: t) : nil
-            frames.append(RacketPath3D.Frame(time: t, rig: rig, weight: 0.15, key: false))
+            // (Between your keys: the AI's outline where you said to follow it, else Finish 2D's in-between:
+            // a light guide the smooth movement leans on, never held to.)
+            let rig = follows && seen?.filled == false ? fixSeenRig(clip, at: t)
+                : RacketRig2D.between(keys, follow: Set(clip.racket2DFollow), at: t, base: { fixSeenRig(clip, at: $0) })
+            frames.append(RacketPath3D.Frame(time: t, rig: rig, weight: follows ? 0.15 : 0.08, key: false))
         }
         // Animate's eases and contact: smoothing let go at a sharp key and round contact; a held 3D key
         // kept still till the next key.
@@ -5375,11 +5378,22 @@ struct StagePane: View {
         #endif
     }
 
+    /// What's drawn over the stage: Fix mode's trail, and Animate's speed trail over it.
+    private func stageOverlay(_ items: [(index: Int, clip: Clip)]) -> ((StageProjection) -> AnyView)? {
+        #if DEBUG && os(macOS)
+        let fix = fixTrailOverlay, speed = animateTrail(items)
+        guard fix != nil || speed != nil else { return nil }
+        return { projection in AnyView(ZStack { fix?(projection); speed?(projection) }) }
+        #else
+        return fixTrailOverlay
+        #endif
+    }
+
     /// A stage with these clips' bodies on it.
     private func stage(_ items: [(index: Int, clip: Clip)]) -> some View {
         HStack(spacing: 1) {
             MotionStage(figures: figures(items), camera: $camera, editing: fixEditing, slides: slides, floor: look.floor,
-                        floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot, court: look.court, overlay: fixTrailOverlay, overlayTaps: fixTrailOverlay != nil)
+                        floorTurn: look.courtTurn * .pi / 180, floorSpot: look.courtSpot, court: look.court, overlay: stageOverlay(items), overlayTaps: fixTrailOverlay != nil)
                 .background(Color(red: 0.02, green: 0.04, blue: 0.09))
                 // While a clip is set by hand: its player cut out over the stage, to set against.
                 .overlay {
@@ -6829,10 +6843,31 @@ struct StagePane: View {
                 figure.freeRacket = free
                 figure.placed = nil
             }
-            // Animate: held only over its stretch; its own 3D outside it.
-            if fixing == items[at].index, let held = clip.animate.held, !held.contains(t), figure.placed != nil, let free = fixFreeAt(clip, t) {
-                figure.freeRacket = free
-                figure.placed = nil
+            // Animate: held over its stretch, eased into the hand and out of it; its own 3D outside it.
+            if fixing == items[at].index, clip.animate.held != nil, figure.placed != nil, let free = fixFreeAt(clip, t) {
+                let w = clip.animate.holdWeight(at: t)
+                if w < 0.999 {
+                    figure.freeRacket = free
+                    figure.holdWeight = Float(w)
+                }
+            }
+            // Animate: feet planted (the body slid to keep the planted foot still; its own racket stays put).
+            if fixing == items[at].index, clip.animate.plant {
+                let by = clip.plantOffset(at: t)
+                figure.shift = figure.shift + by
+                let f = SIMD3<Float>(Float(by.x), Float(by.y), Float(by.z))
+                if var free = figure.freeRacket {
+                    free.butt -= f
+                    free.smear = free.smear.map { var s = $0; s.butt -= f; return s }
+                    figure.freeRacket = free
+                }
+            }
+            #endif
+            #if DEBUG && os(macOS)
+            // Animate's pose not yet keyed (Auto key off): shown at its frame.
+            if fixing == items[at].index, animating == items[at].index, let preview = AnimateDesk.shared.preview,
+               abs(preview.time - t) < halfFrame(clip) {
+                figure.edits[preview.joint] = preview.turn
             }
             #endif
             // (A body set by hand kept as set, the racket fitted to it.)
@@ -6907,7 +6942,7 @@ struct StagePane: View {
         let desk = AnimateDesk.shared, t = now(clip)
         var out: [StageFigure] = []
         if desk.showsGhost {
-            var ghost = StageFigure(id: "animate-ai", pose: pose(clip, at: t), color: .white, opacity: 0.22, shift: travel(clip, at: t),
+            var ghost = StageFigure(id: "animate-ai", pose: pose(clip, at: t), color: .white, opacity: 0.22, shift: travel(clip, at: t) + clip.plantOffset(at: t),
                                     character: BodyCharacter.mannequin)
             ghost.skin = .grid
             out.append(ghost)
@@ -6919,14 +6954,43 @@ struct StagePane: View {
                     guard at >= clip.trimStart, at <= clip.end, let p = pose(clip, at: at) else { continue }
                     var skin = StageFigure(id: "animate-onion-\(side < 0 ? "b" : "a")\(k)", pose: p,
                                            color: side < 0 ? Color(red: 0.35, green: 0.6, blue: 1) : .orange,
-                                           opacity: 0.32 / Double(k), shift: travel(clip, at: at), character: BodyCharacter.mannequin)
+                                           opacity: 0.32 / Double(k), shift: travel(clip, at: at) + clip.plantOffset(at: at), character: BodyCharacter.mannequin)
                     skin.edits = clip.edits(at: at)
-                    skin.freeRacket = fixFreeAt(clip, at).map { FreeRacket(butt: $0.butt, along: $0.along, face: $0.face) }
+                    let by = clip.plantOffset(at: at), f = SIMD3<Float>(Float(by.x), Float(by.y), Float(by.z))
+                    skin.freeRacket = fixFreeAt(clip, at).map { FreeRacket(butt: $0.butt - f, along: $0.along, face: $0.face) }
                     out.append(skin)
                 }
             }
         }
         return out
+    }
+
+    /// Animate's trail of the racket's own 3D: its head over the swing, coloured by how fast it goes
+    /// (blue slow, through yellow, to red at its fastest), the frame shown ringed.
+    private func animateTrail(_ items: [(index: Int, clip: Clip)]) -> ((StageProjection) -> AnyView)? {
+        guard AnimateDesk.shared.speedTrail, let index = animating, let item = items.first(where: { $0.index == index }),
+              let path = item.clip.racket3D, path.poses.count > 2 else { return nil }
+        let clip = item.clip, t = now(clip), figure = index == 0 ? "A" : "B"
+        let v = travel(clip, at: t) + clip.plantOffset(at: t), by = SIMD3<Double>(v.x, v.y, v.z)
+        let speeds = AnimateLook.speeds(path).map(\.speed), top = max(1e-6, speeds.max() ?? 1)
+        let heads = path.poses.map { p -> SIMD3<Float> in let h = p.head - by; return SIMD3(Float(h.x), Float(h.y), Float(h.z)) }
+        let nowIndex = path.poses.indices.min { abs(path.poses[$0].time - t) < abs(path.poses[$1].time - t) } ?? 0
+        return { projection in
+            let points = heads.map { projection.world(own: $0, of: figure).flatMap { projection.screen($0) } }
+            return AnyView(ZStack {
+                ForEach(1..<points.count, id: \.self) { k in
+                    if let a = points[k - 1], let b = points[k] {
+                        let u = speeds.indices.contains(k) ? speeds[k] / top : 0
+                        Path { p in p.move(to: a); p.addLine(to: b) }
+                            .stroke(Color(hue: 0.62 * (1 - u), saturation: 0.9, brightness: 1), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    }
+                }
+                if let here = points[nowIndex] {
+                    Circle().stroke(Color.white, lineWidth: 2).frame(width: 12, height: 12).position(here)
+                }
+            }
+            .allowsHitTesting(false))
+        }
     }
     #endif
 

@@ -53,6 +53,12 @@ public final class AnimateDesk {
     var poseBase: simd_quatf?
     /// A pose copied (⌥⌘C), to paste at another frame (⌥⌘V).
     var copied: AnimateCopy?
+    /// Posing keys as you drag (on), or only shows the turn till I keys it (off: Blender's auto key).
+    var autoKey = true
+    /// A joint's turn shown but not keyed yet (Auto key off).
+    var preview: AnimatePreview?
+    /// The racket's own trail on the stage, coloured by speed.
+    var speedTrail = true
     var tab: AnimateTab = .dope
     var range: AnimateRange = .swing
     /// What the viewport shows.
@@ -84,6 +90,12 @@ struct AnimateHost {
     var unjoin: () -> Void
     /// The racket's trail on the stage.
     var trail: Binding<Bool>
+}
+
+struct AnimatePreview: Equatable {
+    var joint: String
+    var time: Double
+    var turn: simd_quatf
 }
 
 struct AnimateGraphDrag: Equatable {
@@ -359,37 +371,52 @@ enum AnimateLook {
     }
 
     /// Frames that look wrong: the racket's head through the court or the body, a joint bent past what
-    /// a body does (the AI's body; your turns on top not counted).
+    /// a body does. The body as shown: the AI's with your turns (and their mix), through the character,
+    /// in the same space as the racket's own 3D. Worked out once for each racket, turns and settings.
     static func checks(_ clip: Clip) -> [AnimateKey: String] {
-        guard let path = clip.racket3D else { return [:] }
+        guard let path = clip.racket3D, let character = BodyCharacter.mannequin else { return [:] }
+        let key = "\(ObjectIdentifier(clip))|\(path.poses.count)|\(path.poses.map(\.grip.x).reduce(0, +))|\(clip.layers.hashValue)|\(clip.animate.hashValue)"
+        if let kept = checksCache[key] { return kept }
         var out: [AnimateKey: String] = [:]
-        let side = clip.racketHand ?? .right
+        let side = clip.racketHand ?? .right, hand = side == .right ? "Right" : "Left"
         for p in path.poses {
             guard let body = pose(clip, at: p.time) else { continue }
+            let edits = clip.edits(at: p.time)
+            func at(_ name: String) -> SIMD3<Double>? {
+                character.place(of: name, body, grip: nil, hold: nil, edits: edits).map { SIMD3(Double($0.x), Double($0.y), Double($0.z)) }
+            }
             let v = travel(clip, at: p.time), by = SIMD3<Double>(v.x, v.y, v.z)
             let centre = p.grip + p.along * RacketPath3D.reach - by
-            func j(_ b: BodyJoint) -> SIMD3<Double>? { body.joints[b].map { SIMD3($0.x, $0.y, $0.z) } }
             var said: [String] = []
-            if let l = j(.leftAnkle), let r = j(.rightAnkle) {
-                let floor = min(l.y, r.y) - 0.08
+            let toes = ["LeftToeBase", "RightToeBase", "LeftFoot", "RightFoot"].compactMap(at)
+            if let floor = toes.map(\.y).min().map({ $0 - 0.03 }) {
                 let lowest = (0..<12).map { k -> Double in
                     let u = Double(k) / 12 * 2 * .pi
                     return (centre + p.along * (RacketPath3D.headAlong * cos(u)) + p.across * (RacketPath3D.headAcross * sin(u))).y
                 }.min() ?? centre.y
                 if lowest < floor - 0.01 { said.append(String(format: "head %.0f cm into the court", (floor - lowest) * 100)) }
             }
-            if let a = j(.root), let b = j(.centerShoulder) {
+            if let a = at("Hips"), let b = at("Neck") {
                 let ab = b - a, s = max(0, min(1, simd_dot(centre - a, ab) / max(1e-9, simd_dot(ab, ab))))
                 let d = simd_distance(centre, a + ab * s)
                 if d < 0.13 { said.append(String(format: "head through the body (%.0f cm from the spine)", d * 100)) }
             }
-            if let h = j(.centerHead), simd_distance(centre, h) < 0.12 { said.append("head through the player's head") }
-            if let e = body.degrees(side == .right ? .rightElbow : .leftElbow), e < 25 { said.append(String(format: "elbow bent to %.0f°", e)) }
-            for knee in [BodyAngle.leftKnee, .rightKnee] { if let k = body.degrees(knee), k < 35 { said.append(String(format: "knee bent to %.0f°", k)) } }
+            if let h = at("Head"), simd_distance(centre, h) < 0.12 { said.append("head through the player's head") }
+            func angle(_ a: String, _ b: String, _ c: String) -> Double? {
+                guard let pa = at(a), let pb = at(b), let pc = at(c) else { return nil }
+                let u = simd_normalize(pa - pb), w = simd_normalize(pc - pb)
+                return acos(max(-1, min(1, simd_dot(u, w)))) * 180 / .pi
+            }
+            if let e = angle(hand + "Arm", hand + "ForeArm", hand + "Hand"), e < 25 { said.append(String(format: "elbow bent to %.0f°", e)) }
+            for leg in ["Left", "Right"] { if let k = angle(leg + "UpLeg", leg + "Leg", leg + "Foot"), k < 35 { said.append(String(format: "%@ knee bent to %.0f°", leg.lowercased(), k)) } }
             if !said.isEmpty { out[AnimateKey(kind: .check, time: p.time, channel: .checks)] = said.joined(separator: "; ") }
         }
+        if checksCache.count > 20 { checksCache.removeAll() }
+        checksCache[key] = out
         return out
     }
+
+    private static var checksCache: [String: [AnimateKey: String]] = [:]
 
     /// The span shown: the swing or clip, zoomed in round the frame shown.
     static func shown(_ clip: Clip, _ desk: AnimateDesk) -> ClosedRange<Double> {
@@ -457,6 +484,12 @@ private struct AnimateToolbar: View {
             } label: { Label("Phases", systemImage: "flag") }
                 .menuStyle(.borderlessButton).fixedSize()
                 .help("The swing's phases (Ready, Take-back, Drop, Contact, Finish): go to one, or loop the playback between two. Move them by dragging their flags on the dope sheet's ruler.")
+            Toggle(isOn: $desk.speedTrail) { Label("Speed", systemImage: "speedometer") }
+                .toggleStyle(.button).controlSize(.small)
+                .help("The racket head's own path over the swing on the stage, coloured by its speed: blue slow, yellow, red at its fastest. The frame shown is ringed.")
+            Toggle(isOn: $desk.autoKey) { Label("Auto key", systemImage: "record.circle") }
+                .toggleStyle(.button).controlSize(.small)
+                .help("Auto key on: turning a joint keys it as you drag. Off: the turn's only shown, till I keys it (moving to another frame lets it go).")
             Toggle(isOn: host.trail) { Label("Trail", systemImage: "scribble") }
                 .toggleStyle(.button).controlSize(.small)
                 .help("The racket's trail on the stage (its head and grip over the swing, your keys marked).")
@@ -856,7 +889,7 @@ private struct AnimateInspector: View {
         if let said = AnimateLook.checks(clip).first(where: { abs($0.key.time - t) < half })?.value {
             Section("Check") {
                 Label(said, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
-                    .help("Worked out from the racket's 3D and the AI's body at this frame.")
+                    .help("Worked out from the racket's 3D and the body as shown at this frame (the AI's with your turns).")
             }
         }
     }
@@ -889,6 +922,15 @@ private struct AnimateInspector: View {
             }
             .disabled(clip.foundRacket.isEmpty)
             .help("Once joined: where the racket's in the hand. Outside it, its own 3D, free of the body.")
+            if clip.animate.held != nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(format: "Into the hand over %.2f s", clip.animate.heldEase)).font(.caption)
+                    Slider(value: Binding(get: { clip.animate.heldEase }, set: { clip.animate.heldEase = $0 }), in: 0.01...0.4)
+                }
+                .help("How long the racket takes to go into the hand (and out of it) at the held stretch's ends: the racket and the arm eased between their own and held.")
+            }
+            Toggle("Feet planted", isOn: Binding(get: { clip.animate.plant }, set: { clip.animate.plant = $0 }))
+                .help("While a foot's still on the court, the body's slide across the floor is put right so that foot stays where it landed (the racket's own 3D stays where it is).")
             VStack(alignment: .leading, spacing: 2) {
                 Text(String(format: "Your turns count %.0f%%", clip.animate.mix * 100)).font(.caption)
                 Slider(value: Binding(get: { clip.animate.mix }, set: { clip.animate.mix = $0 }), in: 0...1)
@@ -922,9 +964,18 @@ private struct AnimateInspector: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(String(format: "%@ %+.0f°", name, desk.poseDelta[axis])).font(.caption).monospacedDigit()
                     Slider(value: Binding(get: { desk.poseDelta[axis] }, set: { v in
-                        if desk.poseBase == nil { desk.poseBase = AnimateEdit.ownTurn(clip, desk.poseJoint, at: t) }
+                        if desk.poseBase == nil {
+                            desk.poseBase = desk.preview.flatMap { $0.joint == desk.poseJoint && abs($0.time - t) < AnimateLook.half(clip) ? $0.turn : nil }
+                                ?? AnimateEdit.ownTurn(clip, desk.poseJoint, at: t)
+                        }
                         desk.poseDelta[axis] = v
-                        AnimateEdit.pose(desk, clip, joint: desk.poseJoint, base: desk.poseBase!, delta: desk.poseDelta, at: t)
+                        if desk.autoKey {
+                            AnimateEdit.pose(desk, clip, joint: desk.poseJoint, base: desk.poseBase!, delta: desk.poseDelta, at: t)
+                        } else {
+                            desk.preview = AnimatePreview(joint: desk.poseJoint, time: AnimateEdit.snap(clip, t),
+                                                          turn: AnimateEdit.turned(desk.poseBase!, by: desk.poseDelta))
+                            desk.status = "\(desk.poseJoint) turned, not keyed: press I to key it"
+                        }
                     }), in: -120...120) { editing in
                         if !editing { desk.poseDelta = .zero; desk.poseBase = nil }
                     }
@@ -934,8 +985,11 @@ private struct AnimateInspector: View {
             Button("Take this joint's key out") { AnimateEdit.unpose(desk, clip, joint: desk.poseJoint, at: t) }
                 .controlSize(.small)
                 .help("Take the chosen joint's key at this frame out of your layers (the AI's body underneath stays).")
+            Button("Mirror pose (left ↔ right)") { AnimateEdit.mirror(desk, clip, at: t) }
+                .controlSize(.small)
+                .help("Your turns at this frame mirrored: each left joint gets its right one's turn, mirrored, and the other way round; the spine's mirrored in place. Keyed at this frame.")
         }
-        .onChange(of: desk.poseJoint) { _, _ in desk.poseDelta = .zero; desk.poseBase = nil }
+        .onChange(of: desk.poseJoint) { _, _ in desk.poseDelta = .zero; desk.poseBase = nil; desk.preview = nil }
     }
 
     @ViewBuilder private func keySection(_ key: AnimateKey) -> some View {
@@ -1391,6 +1445,12 @@ enum AnimateEdit {
     /// the body's turns by hand for the joints of that group that have any (in your first layer).
     static func insert(_ desk: AnimateDesk, _ clip: Clip, at t: Double, host: AnimateHost) {
         let half = AnimateLook.half(clip)
+        // A turn shown but not keyed (Auto key off): keyed.
+        if let preview = desk.preview, abs(preview.time - t) < half {
+            pose(desk, clip, joint: preview.joint, base: preview.turn, delta: .zero, at: preview.time)
+            desk.preview = nil
+            return
+        }
         switch desk.chosen {
         case .racket3D?, .fitted?:
             guard let pose = clip.racket3D?.pose(at: t, half: half) else { desk.status = "No 3D racket here: Finish 3D first"; return }
@@ -1476,9 +1536,8 @@ enum AnimateEdit {
 
     /// Posing: `joint` turned by `delta` (degrees about its own x, y, z) from `base`, keyed at `t`.
     static func pose(_ desk: AnimateDesk, _ clip: Clip, joint: String, base: simd_quatf, delta: SIMD3<Double>, at t: Double) {
-        let at = snap(clip, t), half = AnimateLook.half(clip), r = Float.pi / 180
-        let turn = base * simd_quatf(angle: Float(delta.x) * r, axis: SIMD3(1, 0, 0)) * simd_quatf(angle: Float(delta.y) * r, axis: SIMD3(0, 1, 0))
-            * simd_quatf(angle: Float(delta.z) * r, axis: SIMD3(0, 0, 1))
+        let at = snap(clip, t), half = AnimateLook.half(clip)
+        let turn = turned(base, by: delta)
         let l = ownLayer(clip)
         var keys = clip.layers[l].joints[joint] ?? []
         keys.removeAll { abs($0.time - at) < half }
@@ -1486,6 +1545,39 @@ enum AnimateEdit {
         keys.sort { $0.time < $1.time }
         clip.layers[l].joints[joint] = keys
         desk.status = String(format: "%@ keyed at f %d (%+.0f°, %+.0f°, %+.0f°)", joint, Int((at / clip.frameLength).rounded()), delta.x, delta.y, delta.z)
+    }
+
+    /// `base` turned by `delta` (degrees about its own x, y, z).
+    static func turned(_ base: simd_quatf, by delta: SIMD3<Double>) -> simd_quatf {
+        let r = Float.pi / 180
+        return base * simd_quatf(angle: Float(delta.x) * r, axis: SIMD3(1, 0, 0)) * simd_quatf(angle: Float(delta.y) * r, axis: SIMD3(0, 1, 0))
+            * simd_quatf(angle: Float(delta.z) * r, axis: SIMD3(0, 0, 1))
+    }
+
+    /// A turn mirrored left to right (the character's joints mirror as (x, -y, -z)).
+    static func mirrored(_ q: simd_quatf) -> simd_quatf { simd_quatf(ix: q.imag.x, iy: -q.imag.y, iz: -q.imag.z, r: q.real) }
+
+    /// The other side's joint (`LeftArm` ↔ `RightArm`); the spine's own.
+    static func partner(_ name: String) -> String {
+        if name.hasPrefix("Left") { return "Right" + name.dropFirst(4) }
+        if name.hasPrefix("Right") { return "Left" + name.dropFirst(5) }
+        return name
+    }
+
+    /// Your turns at `t` mirrored, keyed there: each joint takes its partner's turn, mirrored.
+    static func mirror(_ desk: AnimateDesk, _ clip: Clip, at t: Double) {
+        let at = snap(clip, t), half = AnimateLook.half(clip)
+        let l = ownLayer(clip)
+        let names = Set(clip.layers[l].joints.keys).union(clip.layers[l].joints.keys.map(partner))
+        let now = Dictionary(uniqueKeysWithValues: names.map { ($0, ownTurn(clip, $0, at: at)) })
+        for name in names {
+            var keys = clip.layers[l].joints[name] ?? []
+            keys.removeAll { abs($0.time - at) < half }
+            keys.append(TurnKey(time: at, turn: mirrored(now[partner(name)] ?? simd_quatf(ix: 0, iy: 0, iz: 0, r: 1))))
+            keys.sort { $0.time < $1.time }
+            clip.layers[l].joints[name] = keys
+        }
+        desk.status = "Pose mirrored at f \(Int((at / clip.frameLength).rounded())) (\(names.count) joints)"
     }
 
     /// The turn `joint` has at `t` in your own layer (none: as the AI has it).
