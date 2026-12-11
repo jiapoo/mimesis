@@ -6,7 +6,7 @@ import simd
 /// The camera that filmed the clip, as a real one: a pinhole at a place and turned a way, its focal length
 /// in the picture's pixels. Parts nearer it show bigger (which the straight, far-off `PictureFit` can't
 /// show). Fitted to where the AI saw the body in the picture against the 3D body (`fit`).
-struct PictureCamera: Equatable {
+struct PictureCamera: Equatable, Codable {
     /// The focal length, in the picture's pixels.
     var focal: Double
     /// Where the lens's axis meets the picture (its middle), in the picture's coordinates (y up from the
@@ -16,6 +16,32 @@ struct PictureCamera: Equatable {
     /// its -z.
     var turn: simd_double3x3
     var place: SIMD3<Double>
+
+    init(focal: Double, centre: SIMD2<Double>, turn: simd_double3x3, place: SIMD3<Double>) {
+        self.focal = focal
+        self.centre = centre
+        self.turn = turn
+        self.place = place
+    }
+
+    // (Kept: the turn by its three columns.)
+    private enum CodingKeys: String, CodingKey { case focal, centre, turn, place }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        focal = try c.decode(Double.self, forKey: .focal)
+        centre = try c.decode(SIMD2<Double>.self, forKey: .centre)
+        let columns = try c.decode([SIMD3<Double>].self, forKey: .turn)
+        guard columns.count == 3 else { throw DecodingError.dataCorruptedError(forKey: .turn, in: c, debugDescription: "three columns") }
+        turn = simd_double3x3(columns: (columns[0], columns[1], columns[2]))
+        place = try c.decode(SIMD3<Double>.self, forKey: .place)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(focal, forKey: .focal)
+        try c.encode(centre, forKey: .centre)
+        try c.encode([turn.columns.0, turn.columns.1, turn.columns.2], forKey: .turn)
+        try c.encode(place, forKey: .place)
+    }
 
     /// A point of the stage's space in the picture (nil: behind the camera).
     func project(_ p: SIMD3<Double>) -> SIMD2<Double>? {

@@ -1,0 +1,101 @@
+import Foundation
+import Testing
+import simd
+@testable import MimesisKit
+
+/// The whole swing fitted at once (Finish 3D): from keys drawn a few pixels off and the AI's racket
+/// between them further off, it comes back nearer the true swing than each frame read alone, smooth,
+/// your keys still where you drew them, a frame set in 3D held.
+struct RacketFitTests {
+    let size = CGSize(width: 1920, height: 1080)
+    let camera = PictureCamera(focal: PictureCamera.focal(mm35: 52, size: CGSize(width: 1920, height: 1080)), centre: SIMD2(960, -540),
+                               turn: matrix_identity_double3x3, place: .zero)
+
+    /// A forehand-like swing 7 m from the camera, 60 frames a second, faster in the middle.
+    func swing() -> [(time: Double, grip: SIMD3<Double>, along: SIMD3<Double>, across: SIMD3<Double>)] {
+        (0..<60).map { k in
+            let u = Double(k) / 59, s = u - sin(2 * .pi * u) / (2 * .pi), a = -2.2 + 3.6 * s
+            let grip = SIMD3(0.45 * sin(a), 1.0 + 0.25 * s, -7 + 0.45 * cos(a))
+            let along = simd_normalize(SIMD3(sin(a + 0.6), 0.35 + 0.4 * s, cos(a + 0.6)))
+            var across = simd_cross(along, SIMD3(0, 1, 0))
+            across = simd_normalize(across - along * simd_dot(across, along))
+            return (Double(k) / 60, grip, along, across)
+        }
+    }
+
+    func rig(_ t: (time: Double, grip: SIMD3<Double>, along: SIMD3<Double>, across: SIMD3<Double>), noise: Float, seed: inout UInt64) -> RacketRig2D {
+        func jitter() -> SIMD2<Float> {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let a = Float((seed >> 33) % 10_000) / 10_000, b = Float((seed >> 13) % 10_000) / 10_000
+            return SIMD2(a - 0.5, b - 0.5) * 2 * noise
+        }
+        let q = RacketPath3D.shown(t.grip, t.along, t.across, camera)!.map { SIMD2(Float($0.x), Float($0.y)) }
+        return RacketRig2D(grip: q[0] + jitter(), top: q[1] + jitter(), bottom: q[2] + jitter(), side: (q[3] - q[4]) / 2 + jitter(), lean: t.along.z >= 0 ? 1 : -1)
+    }
+
+    /// The jolt of the head's path (mean of how far each frame is off its neighbours' line, metres).
+    func jolt(_ heads: [SIMD3<Double>]) -> Double {
+        (1..<(heads.count - 1)).map { simd_length(heads[$0 - 1] - 2 * heads[$0] + heads[$0 + 1]) }.reduce(0, +) / Double(heads.count - 2)
+    }
+
+    @Test func noisyDrawingsComeBackSmoothAndClose() throws {
+        let truth = swing()
+        var seed: UInt64 = 7
+        let frames = truth.enumerated().map { k, t in
+            k % 8 == 0 || k == truth.count - 1
+                ? RacketPath3D.Frame(time: t.time, rig: rig(t, noise: 2, seed: &seed), weight: 1, key: true)
+                : RacketPath3D.Frame(time: t.time, rig: rig(t, noise: 6, seed: &seed), weight: 0.15, key: false)
+        }
+        let alone = try #require(RacketPath3D.make(frames.map { ($0.time, $0.rig!, $0.key) }, size: size, mm35: 52, lensFrom: "test"))
+        let fitted = try #require(RacketPath3D.fit(frames, size: size, mm35: 52, lensFrom: "test"))
+        #expect(fitted.poses.count == truth.count)
+        func off(_ path: RacketPath3D) -> Double {
+            zip(path.poses, truth).map { simd_distance($0.head, $1.grip + $1.along * RacketPath3D.reach) }.reduce(0, +) / Double(truth.count)
+        }
+        let trueJolt = jolt(truth.map { $0.grip + $0.along * RacketPath3D.reach })
+        print("head off: alone \(off(alone)) m, fitted \(off(fitted)) m; jolt: alone \(jolt(alone.poses.map(\.head))), fitted \(jolt(fitted.poses.map(\.head))), true \(trueJolt)")
+        #expect(off(fitted) < off(alone))
+        #expect(off(fitted) < 0.06, "head \(off(fitted)) m off on average")
+        #expect(jolt(fitted.poses.map(\.head)) < jolt(alone.poses.map(\.head)) * 0.6)
+        // Your keys: still where you drew them, within a few pixels.
+        for (p, f) in zip(fitted.poses, frames) where f.key { #expect(p.miss < 5, "key at \(f.time) lands \(p.miss) px off") }
+    }
+
+    @Test func gapsAreFilledSmoothlyAndASetFrameHolds() throws {
+        let truth = swing()
+        var seed: UInt64 = 3
+        let frames = truth.enumerated().map { k, t in
+            RacketPath3D.Frame(time: t.time, rig: k % 10 == 0 || k == truth.count - 1 ? rig(t, noise: 1, seed: &seed) : nil, weight: 1, key: true)
+        }
+        let t = truth[25]
+        let set = RacketPath3D.Pose(time: t.time, grip: t.grip + SIMD3(0, 0.03, 0), along: t.along, across: t.across, miss: 0, lean: 1)
+        let fitted = try #require(RacketPath3D.fit(frames, size: size, mm35: 52, lensFrom: "test", fixed: [t.time: set]))
+        #expect(fitted.poses.count == truth.count)
+        #expect(simd_distance(fitted.poses[25].grip, set.grip) < 0.002)
+        let off = zip(fitted.poses, truth).map { simd_distance($0.head, $1.grip + $1.along * RacketPath3D.reach) }.max() ?? 1
+        #expect(off < 0.15, "worst head \(off) m off with keys only every 10 frames")
+    }
+
+    @Test func fastFramesAreBlurred() throws {
+        let truth = swing()
+        var seed: UInt64 = 1
+        let frames = truth.map { RacketPath3D.Frame(time: $0.time, rig: rig($0, noise: 0.5, seed: &seed), weight: 1, key: true) }
+        let fitted = try #require(RacketPath3D.fit(frames, size: size, mm35: 52, lensFrom: "test"))
+        let blur = fitted.poses.map { $0.blur ?? 0 }
+        #expect(blur[30] > blur[1], "middle \(blur[30]) start \(blur[1])")
+        let middle = try #require(fitted.interpolated(at: (truth[30].time + truth[31].time) / 2))
+        #expect(simd_distance(middle.grip, (fitted.poses[30].grip + fitted.poses[31].grip) / 2) < 1e-6)
+    }
+
+    @Test func bandSolveMatchesDense() throws {
+        // A tridiagonal-ish positive definite system.
+        let n = 12, band = 2
+        var a = [[Double]](repeating: [Double](repeating: 0, count: band + 1), count: n)
+        for i in 0..<n { a[i][0] = 4; if i >= 1 { a[i][1] = -1 }; if i >= 2 { a[i][2] = 0.5 } }
+        let x = (0..<n).map { Double($0) - 3 }
+        var b = [Double](repeating: 0, count: n)
+        for i in 0..<n { for d in 0...band where i - d >= 0 { b[i] += a[i][d] * x[i - d]; if d > 0 { b[i - d] += a[i][d] * x[i] } } }
+        let solved = try #require(RacketPath3D.bandSolve(a, b, band: band))
+        for (s, t) in zip(solved, x) { #expect(abs(s - t) < 1e-9) }
+    }
+}

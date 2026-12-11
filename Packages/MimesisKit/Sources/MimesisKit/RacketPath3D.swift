@@ -9,8 +9,8 @@ import simd
 ///
 /// The camera's space: x along the picture's x, y up it, the camera at the origin looking down -z. A
 /// camera held level (as filming tennis) has y up from the ground.
-struct RacketPath3D: Equatable {
-    struct Pose: Equatable {
+struct RacketPath3D: Equatable, Codable {
+    struct Pose: Equatable, Codable {
         var time: Double
         /// Where it's held (metres, the camera's space).
         var grip: SIMD3<Double>
@@ -21,6 +21,9 @@ struct RacketPath3D: Equatable {
         var miss: Double
         /// The lean the drawing's oval was read with (±1, as `RacketRig2D.lean`).
         var lean: Float
+        /// How blurred the video is here (0 sharp, 1 a smear as long as the head): the racket moving
+        /// fast for the camera's shutter. Shown blurred in 3D too.
+        var blur: Double? = nil
 
         var face: SIMD3<Double> { simd_normalize(simd_cross(along, across)) }
         var head: SIMD3<Double> { grip + along * RacketPath3D.reach }
@@ -251,5 +254,287 @@ struct RacketPath3D: Equatable {
             p.miss = zip(q, target).reduce(0) { $0 + simd_distance($1.0, $1.1) } / Double(target.count)
         }
         return p
+    }
+}
+
+// MARK: The whole swing at once
+
+extension RacketPath3D {
+    /// A frame of the swing to fit: what's drawn there (nil: nothing, the curve goes through), how much it
+    /// counts (your keys 1, what the AI saw a little), whether it's one of your keys.
+    struct Frame {
+        var time: Double
+        var rig: RacketRig2D?
+        var weight: Double
+        var key: Bool
+        /// How much smoothness counts here (1 as usual; less lets the movement turn a corner: a sharp
+        /// key, contact).
+        var jolt: Double = 1
+    }
+
+    /// How hard the swing is kept smooth: pixels a centimetre of jolt costs (a jolt: how far a frame is
+    /// from where its neighbours' straight line would put it), and a degree of turn's jolt; eased where
+    /// the racket's fast (`fast`, m/s), so contact isn't rounded off.
+    static let joltPerCm = 1.5, joltPerDegree = 2.0, fast = 8.0
+
+    /// The racket over the whole swing at once: one smooth 3D movement fitted to every frame drawn, each
+    /// by how much it counts, through the video's lens; frames set in 3D (`fixed`) held as set. Started
+    /// from each frame read alone (`make`, over the frames drawn), the frames between filled in, then put
+    /// right all together (Levenberg-Marquardt): where each lands on the picture against how smoothly the
+    /// racket moves and turns. Between drawn frames it goes where the smooth movement takes it, so a change
+    /// at one frame carries to the frames round it. The blur (`Pose.blur`): from how far the head moves
+    /// on the picture in a frame against its own length.
+    static func fit(_ frames: [Frame], outward: (Double) -> SIMD3<Double>? = { _ in nil }, size: CGSize, mm35: Double, lensFrom: String,
+                    stage: PictureCamera? = nil, anchor: SIMD3<Double>? = nil, fixed: [Double: Pose] = [:], smoothness: Double = 1) -> RacketPath3D? {
+        let frames = frames.sorted { $0.time < $1.time }
+        let drawn = frames.compactMap { f in f.rig.map { (time: f.time, rig: $0, key: f.key) } }
+        guard drawn.count >= 2, let start = make(drawn, outward: outward, size: size, mm35: mm35, lensFrom: lensFrom, stage: stage, anchor: anchor, fixed: fixed)
+        else { return nil }
+        let camera = start.camera
+        // Every frame's start: as read where drawn, else between the frames read either side.
+        var poses = frames.map { f -> Pose in
+            if let p = start.poses.first(where: { abs($0.time - f.time) < 1e-6 }) { return p }
+            let before = start.poses.last { $0.time < f.time }, after = start.poses.first { $0.time > f.time }
+            var p: Pose
+            if let a = before, let b = after {
+                let s = (f.time - a.time) / (b.time - a.time)
+                let along = simd_normalize(a.along * (1 - s) + b.along * s)
+                let across = a.across * (1 - s) + b.across * s
+                p = Pose(time: f.time, grip: a.grip * (1 - s) + b.grip * s, along: along,
+                         across: simd_normalize(across - along * simd_dot(across, along)), miss: 0, lean: s < 0.5 ? a.lean : b.lean)
+            } else {
+                p = before ?? after!
+                p.time = f.time
+            }
+            return p
+        }
+        func fixedAt(_ t: Double) -> Pose? { fixed.first { abs($0.key - t) < 1e-4 }?.value }
+        for k in poses.indices { if let set = fixedAt(frames[k].time) { poses[k] = set } }
+        // Twice: once as drawn, then with blurred frames counting less (keys as much as ever).
+        var weights = frames.map(\.weight)
+        poses = solve(poses, frames: frames, weights: weights, camera: camera, fixed: fixedAt, smoothness: smoothness)
+        var blur = blurs(poses, camera: camera)
+        for k in frames.indices where !frames[k].key { weights[k] *= 1 - 0.8 * blur[k] }
+        poses = solve(poses, frames: frames, weights: weights, camera: camera, fixed: fixedAt, smoothness: smoothness)
+        blur = blurs(poses, camera: camera)
+        for k in poses.indices {
+            poses[k].blur = blur[k]
+            poses[k].miss = 0
+            if let rig = frames[k].rig, let q = shown(poses[k].grip, poses[k].along, poses[k].across, camera) {
+                poses[k].miss = zip(q, RacketPath3D.drawn(rig)).reduce(0) { $0 + simd_distance($1.0, $1.1) } / 5
+            }
+        }
+        return RacketPath3D(poses: poses, camera: camera, mm35: mm35, lensFrom: lensFrom)
+    }
+
+    /// How blurred each frame is: how far the head's middle moves on the picture over a frame (half to the
+    /// frame before, half to the one after), against the head's own length there; 0 below a third of it.
+    static func blurs(_ poses: [Pose], camera: PictureCamera) -> [Double] {
+        let heads = poses.map { p -> (SIMD2<Double>, Double)? in
+            let c = p.grip + p.along * reach
+            guard let m = camera.project(c), let top = camera.project(c + p.along * headAlong), let bottom = camera.project(c - p.along * headAlong),
+                  let right = camera.project(c + p.across * headAcross), let left = camera.project(c - p.across * headAcross) else { return nil }
+            return (m, max(simd_distance(top, bottom), simd_distance(right, left)))
+        }
+        return poses.indices.map { k in
+            guard let (m, length) = heads[k], length > 1 else { return 0 }
+            var moved: [Double] = []
+            if k > 0, let (a, _) = heads[k - 1] { moved.append(simd_distance(a, m)) }
+            if k + 1 < poses.count, let (b, _) = heads[k + 1] { moved.append(simd_distance(b, m)) }
+            guard !moved.isEmpty else { return 0 }
+            let streak = moved.reduce(0, +) / Double(moved.count) / length
+            return min(1, max(0, (streak - 0.33) / 0.67))
+        }
+    }
+
+    /// The pose at `t` between the frames either side (where it is, and how it's turned, in between).
+    func interpolated(at t: Double) -> Pose? {
+        guard let first = poses.first, let last = poses.last else { return nil }
+        if t <= first.time { return first }
+        if t >= last.time { return last }
+        guard let i = poses.firstIndex(where: { $0.time >= t }), i > 0 else { return nil }
+        let a = poses[i - 1], b = poses[i], s = (t - a.time) / max(1e-9, b.time - a.time)
+        let along = simd_normalize(a.along * (1 - s) + b.along * s), across = a.across * (1 - s) + b.across * s
+        var p = s < 0.5 ? a : b
+        p.time = t
+        p.grip = a.grip * (1 - s) + b.grip * s
+        p.along = along
+        p.across = simd_normalize(across - along * simd_dot(across, along))
+        return p
+    }
+
+    /// Levenberg-Marquardt over every frame at once: each frame's grip (3) and turn (3); residuals, each
+    /// drawn frame's five points on the picture (by its weight), a frame set in 3D held, and the jolt of
+    /// the grip and of the racket's two ways at each frame against the two either side. The system is
+    /// banded (a frame only touches its neighbours), solved as such: quick for a whole clip.
+    static func solve(_ start: [Pose], frames: [Frame], weights: [Double], camera: PictureCamera, fixed: (Double) -> Pose?, smoothness: Double) -> [Pose] {
+        let n = start.count
+        guard n >= 3 else { return start }
+        let targets = frames.map { $0.rig.map(drawn) }
+        let sets = frames.map { fixed($0.time) }
+        // (The frames' spacing, for the jolt where frames aren't evenly apart; a typical gap's its unit.)
+        let gaps = (1..<n).map { start[$0].time - start[$0 - 1].time }.sorted()
+        let unit = max(1e-4, gaps[gaps.count / 2])
+        // (Slower where the racket's fast: its speed at each frame, from where it starts.)
+        let speed: [Double] = (0..<n).map { k in
+            let a = max(0, k - 1), b = min(n - 1, k + 1)
+            let ha = start[a].grip + start[a].along * reach, hb = start[b].grip + start[b].along * reach
+            return simd_distance(ha, hb) / max(1e-6, start[b].time - start[a].time)
+        }
+        let gripJolt = joltPerCm * 100 * smoothness, turnJolt = joltPerDegree * 180 / .pi * smoothness
+        func moved(_ p: Pose, _ s: ArraySlice<Double>) -> Pose {
+            var out = p
+            let i = s.startIndex
+            out.grip += SIMD3(s[i], s[i + 1], s[i + 2])
+            let w = SIMD3(s[i + 3], s[i + 4], s[i + 5]), angle = simd_length(w)
+            if angle > 1e-12 {
+                let q = simd_quatd(angle: angle, axis: w / angle)
+                out.along = simd_normalize(q.act(p.along))
+                let x = q.act(p.across)
+                out.across = simd_normalize(x - out.along * simd_dot(x, out.along))
+            }
+            return out
+        }
+        // The jolt's weights at frame k (1...n-2) for k-1, k, k+1.
+        func jolt(_ k: Int, _ poses: [Pose]) -> (c: [Double], scale: Double) {
+            let h1 = poses[k].time - poses[k - 1].time, h2 = poses[k + 1].time - poses[k].time
+            let a = 2 * unit * unit / ((h1 + h2) * max(1e-9, h1)), b = 2 * unit * unit / ((h1 + h2) * max(1e-9, h2))
+            return ([a, -(a + b), b], frames[k].jolt / (1 + speed[k] / fast))
+        }
+        func pointResiduals(_ p: Pose, _ k: Int) -> [Double] {
+            guard let target = targets[k], weights[k] > 0, let q = shown(p.grip, p.along, p.across, camera) else { return [] }
+            let w = weights[k].squareRoot()
+            return zip(q, target).flatMap { [w * ($0.x - $1.x), w * ($0.y - $1.y)] }
+        }
+        func setResiduals(_ p: Pose, _ k: Int) -> [Double] {
+            guard let set = sets[k] else { return [] }
+            let g = (p.grip - set.grip) * 1e5, u = (p.along - set.along) * 1e4, v = (p.across - set.across) * 1e4
+            return [g.x, g.y, g.z, u.x, u.y, u.z, v.x, v.y, v.z]
+        }
+        func joltResiduals(_ k: Int, _ poses: [Pose]) -> [Double] {
+            let (c, scale) = jolt(k, poses)
+            let g = (poses[k - 1].grip * c[0] + poses[k].grip * c[1] + poses[k + 1].grip * c[2]) * gripJolt * scale
+            let u = (poses[k - 1].along * c[0] + poses[k].along * c[1] + poses[k + 1].along * c[2]) * turnJolt * scale
+            let v = (poses[k - 1].across * c[0] + poses[k].across * c[1] + poses[k + 1].across * c[2]) * turnJolt * scale
+            return [g.x, g.y, g.z, u.x, u.y, u.z, v.x, v.y, v.z]
+        }
+        func cost(_ poses: [Pose]) -> Double {
+            var total = 0.0
+            for k in 0..<n {
+                for r in pointResiduals(poses[k], k) + setResiduals(poses[k], k) { total += r * r }
+                if k > 0 && k < n - 1 { for r in joltResiduals(k, poses) { total += r * r } }
+            }
+            return total
+        }
+        func skew(_ a: SIMD3<Double>) -> [[Double]] { [[0, -a.z, a.y], [a.z, 0, -a.x], [-a.y, a.x, 0]] }
+
+        var poses = start, lambda = 1e-3, now = cost(poses)
+        let size = 6 * n, band = 17
+        for _ in 0..<20 {
+            // The normal equations, banded: h[i][d] = H(i, i - d).
+            var h = [[Double]](repeating: [Double](repeating: 0, count: band + 1), count: size)
+            var g = [Double](repeating: 0, count: size)
+            // (A residual block over frames `at`, its rows `r`, and for each frame its 6 columns.)
+            func add(_ r: [Double], _ blocks: [(frame: Int, jac: [[Double]])]) {
+                for (fa, ja) in blocks {
+                    for i in 0..<6 {
+                        let gi = 6 * fa + i
+                        var dot = 0.0
+                        for row in r.indices { dot += ja[row][i] * r[row] }
+                        g[gi] += dot
+                        for (fb, jb) in blocks {
+                            for j in 0..<6 {
+                                let gj = 6 * fb + j
+                                guard gj <= gi, gi - gj <= band else { continue }
+                                var s = 0.0
+                                for row in r.indices { s += ja[row][i] * jb[row][j] }
+                                h[gi][gi - gj] += s
+                            }
+                        }
+                    }
+                }
+            }
+            for k in 0..<n {
+                // The points on the picture, and the frame set in 3D: their own frame alone (numerically).
+                let r0 = pointResiduals(poses[k], k) + setResiduals(poses[k], k)
+                if !r0.isEmpty {
+                    var jac = [[Double]](repeating: [Double](repeating: 0, count: 6), count: r0.count)
+                    for i in 0..<6 {
+                        var step = [Double](repeating: 0, count: 6); step[i] = 1e-6
+                        let p = moved(poses[k], step[...])
+                        let r1 = pointResiduals(p, k) + setResiduals(p, k)
+                        guard r1.count == r0.count else { continue }
+                        for row in r0.indices { jac[row][i] = (r1[row] - r0[row]) / 1e-6 }
+                    }
+                    add(r0, [(k, jac)])
+                }
+                // The jolt: three frames, worked out exactly.
+                if k > 0 && k < n - 1 {
+                    let r = joltResiduals(k, poses), (c, scale) = jolt(k, poses)
+                    var blocks: [(frame: Int, jac: [[Double]])] = []
+                    for (m, frame) in [k - 1, k, k + 1].enumerated() {
+                        var jac = [[Double]](repeating: [Double](repeating: 0, count: 6), count: 9)
+                        let a = gripJolt * scale * c[m], b = turnJolt * scale * c[m]
+                        for i in 0..<3 { jac[i][i] = a }
+                        // (Turned by w, a way moves by w × it: -skew(it) w.)
+                        let su = skew(poses[frame].along), sv = skew(poses[frame].across)
+                        for i in 0..<3 { for j in 0..<3 { jac[3 + i][3 + j] = -b * su[i][j]; jac[6 + i][3 + j] = -b * sv[i][j] } }
+                        blocks.append((frame, jac))
+                    }
+                    add(r, blocks)
+                }
+            }
+            // Damped, then solved by its band (Cholesky).
+            var improved = false
+            while lambda < 1e9 {
+                var a = h
+                for i in 0..<size { a[i][0] = h[i][0] * (1 + lambda) + 1e-9 }
+                guard let step = bandSolve(a, g.map { -$0 }, band: band) else { lambda *= 10; continue }
+                let tried = (0..<n).map { moved(poses[$0], step[(6 * $0)..<(6 * $0 + 6)]) }
+                let c = cost(tried)
+                if c < now {
+                    let gain = (now - c) / max(now, 1e-12)
+                    poses = tried; now = c; lambda = max(1e-7, lambda / 3); improved = true
+                    if gain < 1e-6 { return poses }
+                    break
+                }
+                lambda *= 4
+            }
+            if !improved { break }
+        }
+        return poses
+    }
+
+    /// `a x = b` for a symmetric banded `a` (`a[i][d]` = A(i, i - d), d ≤ `band`), by Cholesky; nil if it
+    /// isn't positive definite.
+    static func bandSolve(_ a: [[Double]], _ b: [Double], band: Int) -> [Double]? {
+        let n = b.count
+        var l = a
+        for i in 0..<n {
+            for d in stride(from: min(i, band), through: 0, by: -1) {
+                let j = i - d
+                var s = l[i][d]
+                for k in max(0, i - band)..<j where j - k <= band { s -= l[i][i - k] * l[j][j - k] }
+                if d == 0 {
+                    guard s > 1e-15 else { return nil }
+                    l[i][0] = s.squareRoot()
+                } else {
+                    l[i][d] = s / l[j][0]
+                }
+            }
+        }
+        var y = b
+        for i in 0..<n {
+            var s = y[i]
+            for k in max(0, i - band)..<i { s -= l[i][i - k] * y[k] }
+            y[i] = s / l[i][0]
+        }
+        var x = y
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            var s = x[i]
+            for k in (i + 1)..<min(n, i + band + 1) { s -= l[k][k - i] * x[k] }
+            x[i] = s / l[i][0]
+        }
+        return x
     }
 }
